@@ -1,0 +1,386 @@
+# Multi-host bridge
+
+Make the Pi-only extension host-neutral: one shared relay, one host-neutral core that
+starts and supervises it, and a thin adapter per agent host that only registers models
+and talks to the relay. First new host: opencode. CPAMC follows later.
+
+Status: T1 in progress. Owner decisions recorded in `## Log`.
+
+## Specs
+
+**S1 — El relay no se duplica ni se reescribe.**
+Es el mismo binario o el mismo `relay.mjs` que usa Pi hoy. Ningún host tiene un relay
+propio, un fork ni una copia del código.
+
+**S2 — El arranque es idéntico al de Pi.**
+Con Bun presente corre con Bun; sin Bun usa el binario compilado; sin ninguno de los
+dos, la extensión ofrece instalarlo.
+
+> «que se lebante con bun si existe o exija el binario compilado tal cual como en pi»
+
+**S3 — Una sola instancia compartida por entorno.**
+Dentro de un mismo entorno de ejecución, el primer host que arranca levanta el relay y los
+demás lo encuentran por health probe en el mismo puerto y lo reutilizan: nunca dos relays
+escuchando en el mismo entorno.
+
+Los entornos son independientes y cada uno tiene lo suyo:
+
+| Entorno | Relay | WARP | Registro de IPs |
+| --- | --- | --- | --- |
+| Host | uno solo, compartido por Pi y opencode | el del host | compartido entre Pi y opencode |
+| Contenedor (CPAMC) | uno propio | propio, adentro | propio |
+
+Una versión anterior de S3 decía «una sola instancia» sin acotar el entorno. Se corrige: la
+propiedad vale dentro de cada entorno, no entre entornos.
+
+**S13 — CPAMC es autocontenido: relay y WARP dentro del contenedor.**
+CPAMC corre en Docker y lleva **su propio relay y su propio WARP** adentro de la imagen. Eso
+exige `--cap-add NET_ADMIN` y `--device /dev/net/tun`, más el cliente WARP instalado en la
+imagen; `installWarpBinary` ya resuelve Linux y se reusa sin escribir código nuevo.
+
+Consecuencias obligatorias:
+
+1. **El contenedor usa un volumen propio, nunca el `~/.free-bridge` del host.** Montar el
+directorio del host haría que dos relays distintos compartan config y ledger, resucitando la
+confusión que S10 elimina.
+2. **El puntero de S10 aplica por entorno**, sin cambios: dentro del contenedor hay un solo
+`~/.free-bridge/config.json` y una sola migración posible. Como el contenedor es una
+instalación nueva, su bootstrap resuelve a nuevo y no migra nunca.
+3. **CPAMC no necesita cruzar red ni montar archivos del host.** Relay y WARP están en el
+mismo contenedor: `127.0.0.1:8788` y `127.0.0.1:8789` funcionan tal como en el host.
+4. **Lo que pide es lo mismo que Pi:** estado (`GET /health`) y reciclar (`POST /warp/recycle`),
+que ya existe. El catálogo necesita además un alias `GET /v1/models`, porque hoy el relay sólo
+atiende `GET /models` y un `GET /v1/models` cae en 404 (`relay.mjs:4777,4790`).
+5. **Instalar o actualizar binarios no se expone por HTTP.** Siguen siendo acciones locales
+en el host; en el contenedor se resuelven construyendo la imagen.
+
+**S14 — El adaptador no asume contenedor: funciona también instalado sin Docker.**
+Es el mismo código en los dos modos. Lo único que cambia es el entorno que ve y el `stateDir`
+que resuelve el puntero de S10:
+
+| Modo | CPAMC corre | Relay que usa | Registro de IPs |
+| --- | --- | --- | --- |
+| Nativo | en el host | el compartido de Pi y opencode | el mismo |
+| Contenedor | en Docker | el propio de adentro (S13) | propio |
+
+En los dos casos el adaptador hace lo mismo: (a) asegura que el relay del entorno esté
+corriendo, usando el core; (b) registra los modelos en la config de CPAMC apuntando a
+`127.0.0.1:8788`; (c) dispara recycle y muestra estado por HTTP. En modo nativo además puede
+instalar y actualizar binarios localmente, como Pi.
+
+**Docker es empaquetado, no requisito: T4 tiene que funcionar sin T5.**
+
+**S4 — La extensión de cada host hace exactamente dos cosas.**
+
+> «la extension solo seria para registrar los modelos en la plataforma y manejar o comunicarse con el relay , lo mismo que en pi»
+
+Es decir: (a) registrar los modelos en la plataforma del host; (b) manejar o comunicarse
+con el relay. Nada más.
+
+**S5 — Hosts objetivo.**
+Pi (ya existe, y su comportamiento visible no cambia) y opencode. Codex queda
+explícitamente fuera. CPAMC queda pendiente y se decide después de opencode.
+
+> «no quiero codex, quiero opencode»
+
+**S6 — Estado compartido en `~/.free-bridge/`, sólo para instalaciones nuevas.**
+Layout: `config.json`, `bin/`, `run/`. Una instalación nueva escribe ahí. Un usuario que
+ya tiene el puente instalado NO se muda.
+
+**S7 — Retrocompatibilidad de lectura y migración en la actualización de la extensión de Pi.**
+Mientras exista el layout viejo, se lee. Al actualizarse y arrancar la extensión de **Pi** —dueña
+legítima de esos datos, porque de ahí salieron— ésta migra una sola vez a `~/.free-bridge/`.
+Después, todo queda estándar y el respaldo deja de aplicarse. Quien actualiza no vuelve a
+bajar el binario, no deja 110 MB huérfanos y no aparecen dos relays peleando por el puerto.
+
+**S10 — La ubicación se lee, nunca se deduce.**
+El riesgo a eliminar: que una extensión crea que la otra usa el layout viejo o el nuevo por
+error. Con heurísticas por proceso eso no se evita, porque dos procesos pueden dar respuestas
+distintas en el mismo instante.
+
+Reglas:
+
+1. El puntero vive **siempre** en `~/.free-bridge/config.json` y nunca se mueve.
+2. Ese puntero declara `stateDir` (viejo o nuevo) y opcionalmente la ruta legacy. Ninguna
+extensión deduce la ubicación por su cuenta: la lee. Todas leen el mismo archivo.
+3. Leer el puntero no requiere lock (el rename es atómico). **Escribirlo siempre toma el lock.**
+4. La migración sólo procede con el relay detenido. Si está corriendo desde el layout viejo,
+se suelta el lock y se difiere al próximo arranque. Nunca se le saca el archivo de abajo a
+un proceso en ejecución.
+5. Orden obligatorio: copiar → verificar (checksums del binario, config parseable) → escribir
+el nuevo config al lado → `rename` atómico. Antes del rename todos ven el viejo, después
+todos ven el nuevo; no existe un estado intermedio visible.
+6. El layout viejo **no se borra** en la misma corrida. Queda como resto; se retira después
+o por menú.
+7. Una migración interrumpida se rehace entera en la próxima corrida, sin duplicar y sin
+perder nada.
+8. El único momento en que se deduce algo es cuando el puntero no existe todavía (primera
+instalación), y ocurre una sola vez bajo lock. **La ubicación la manda el directorio, no el
+JSON:**
+   - paso 1, ¿existe `~/.pi/agent/pi-free-bridge/` (el directorio)? sí → `stateDir` = viejo;
+     no → `stateDir` = `~/.free-bridge`.
+   - paso 2, ¿existe `~/.pi/agent/pi-free-bridge.json` (la config)? sí → leerlo;
+     si declara `relayBin`, respetar esa ruta; si no declara ninguna ruta, no es un error y
+     no cambia nada: la ubicación ya la dio el directorio, y sólo se toma el wire mode.
+     no → config por defecto y el binario se resuelve dentro del directorio.
+   - paso 3, escribir el puntero con el `stateDir` del paso 1 y la config del paso 2.
+
+   `stateDir` y `relayBin` son campos distintos y nunca se pisan: el primero es ubicación del
+   layout, el segundo es la ruta del ejecutable. Los cinco casos posibles:
+
+   | Directorio | JSON | Qué pasó | `stateDir` |
+   | --- | --- | --- | --- |
+   | sí | sí, con `relayBin` | instalación vieja normal | viejo |
+   | sí | sí, sin ruta | Pi no se actualizó; el JSON es anterior a la carpeta neutra | viejo |
+   | sí | no | config perdida, estado presente | viejo, config por defecto |
+   | no | sí, con `relayBin` | config huérfana, directorio borrado | nuevo, conservando `relayBin` |
+   | no | no | instalación nueva | nuevo |
+9. Ninguna corrida puede terminar con el usuario sin relay. Si algo no verifica, se aborta y
+se sigue con el layout viejo como si nada.
+10. Si alguien instala sólo un host nuevo y nunca actualiza la extensión de Pi, el layout
+viejo permanece y el respaldo lo cubre: funciona, pero «todo estándar» no llega para ese
+caso.
+11. Un puntero existente **manda siempre**, incluso si el layout al que apunta no está: se
+obedece y se recrea vacío en esa ubicación. **Nunca se cae al otro layout**, porque eso
+reintroduce la ambigüedad que S10 elimina. Si el puntero existe pero no parsea, se trata
+como ausente y se hace bootstrap bajo lock.
+12. Una vez escrito el puntero, la pregunta «¿existe el layout viejo?» deja de existir como
+rama en el código. No se evalúa ni se ignora: no está. Esa es la propiedad que impide que
+dos procesos discrepen.
+
+> «podemos tener retrocompatibilidad con la ruta asi si alguien actualiza no cambia nada»
+
+**S8 — Ningún cambio puede matar el relay en uso.**
+El owner y el agente que lo asiste corren sobre estos modelos. Ningún test, script o
+comando de verificación puede tocar el relay vivo ni los puertos 8788/8789. El guard de
+`test/relay.test.mjs` es la garantía y no se debilita.
+
+> «psi matas el proceso debes arrancarlo nuevamente porque tu usas esos modelos»
+
+**S9 — Dónde vive el `relay.mjs` cuando corre con Bun.**
+El paquete npm trae su copia: es la carga útil y sigue viajando adentro. En la máquina, la
+copia que se ejecuta vive en `~/.free-bridge/relay.mjs`, una sola para todos los hosts. La
+extensión la materializa al arrancar: si no existe, la copia desde el paquete; si existe y
+la del paquete es más nueva, la reemplaza con escritura atómica; si es igual o más nueva, no
+la toca. Nunca se sobrescribe el archivo que un proceso está ejecutando: se escribe al lado,
+se cambia el nombre atómicamente y el proceso se reinicia sólo cuando no hay nada corriendo.
+**No se usa `postinstall`**: depende de que los lifecycle scripts estén habilitados, no
+coordina dos instalaciones simultáneas y no puede aplicar «gana el más nuevo».
+
+**S11 — Endurecimiento obligatorio del puntero y de la migración.**
+
+Los siguientes puntos no son higiene opcional: cada uno es una forma concreta de quedar sin
+relay o con dos relays.
+
+1. **Lock explícito**: creación exclusiva (`O_EXCL`), con el PID adentro, y staleness: si el
+PID ya no vive, se rompe el lock y se sigue. Un lock huérfano sin staleness bloquea todo
+para siempre.
+2. **Double-checked locking**: después de tomar el lock se **relee el puntero**; si ya
+existe, se obedece y se suelta. Sin esto, dos procesos que vieron «no hay puntero» escriben
+los dos y el segundo pisa al primero.
+3. **La migración y el arranque del relay comparten el lock**: un relay no puede nacer en el
+layout viejo durante una migración.
+4. **El ledger de cuotas por IP es estado vivo**: lo escribe el relay mientras corre
+(`relay.mjs:2005-2416`). Por eso la migración exige el relay detenido: no es precaución, es
+que otro proceso está escribiendo ese archivo. Perderlo significa volver a comerse 429 en
+las mismas IPs.
+5. **`rename` con retry y backoff**: en Windows puede fallar si el destino está abierto, y
+un antivirus lo abre sin preguntar. Un solo intento no alcanza.
+6. **Copiar a `~/.free-bridge.tmp/` y renombrar el directorio entero.** Nunca copiar en el
+lugar: una copia cortada a la mitad deja un directorio a medias.
+7. **Verificar que el relay arranca en la ubicación nueva**; si no, revertir el flip (los dos
+son atómicos) y quedarse en el viejo. Verificar los archivos no prueba que funcionen.
+8. **El puntero lleva `version`.** Sin campo de versión el formato no puede evolucionar.
+9. **Un solo archivo: el puntero ES la config** (`version`, `stateDir`, `relayBin`, wire
+mode). `~/.pi/agent/pi-free-bridge.json` se lee **sólo en el bootstrap** y nunca se pisa.
+Dos archivos de config son dos verdades.
+10. **Canonicalizar `stateDir`**: `~` expandido, ruta absoluta, symlinks resueltos.
+11. **`doctor` informa**: ruta del puntero, `stateDir`, modo (viejo/nuevo) y si hay migración
+pendiente. Sin eso el diagnóstico es adivinanza.
+
+**S12 — Sólo la extensión de Pi migra.**
+Son dos operaciones distintas y no se mezclan:
+
+- **Bootstrap** — crear el puntero si no existe. No mueve nada, es idempotente y lo puede
+hacer cualquier extensión, una vez, bajo lock.
+- **Migración** — mover el layout viejo al canónico. **Sólo la extensión de Pi.** Ninguna
+otra, nunca.
+
+Razón: Pi escribió ese layout y es la única que conoce su formato, sabe qué archivos debería
+haber y puede verificar que la copia quedó completa. Una extensión no puede validar lo que
+no escribió.
+
+Consecuencia: opencode y CPAMC leen el puntero, lo obedecen y, si falta, hacen bootstrap.
+No tienen código de migración, así que no pueden dejar la máquina a medias.
+
+## Tasks
+
+| ID | Qué | Specs | Ruta | Commit |
+| --- | --- | --- | --- | --- |
+| T0 | Línea base registrada: 449/449 en `relay.test.mjs`, `gate-tools.mjs` y `settings.mjs` en verde. | S8 | parent | — |
+| T1a | Andamio de `core/` en `.mjs` puro + ciclo de vida del relay (con su estado), health y catálogo, **más la clausura exacta que esas funciones necesitan** (camino de arranque de WARP y `resolveRelayCommand`). El resto de WARP queda para T1b y el resto del swap para T1c. Rutas sin cambios. | S1, S2, S3, S4 | writer | pendiente |
+| T1b | **WARP** (el proxy de IPs limpias, con su propio binario `warp`) pasa a `core/`: stop, update, install, recycle y reporte de tráfico. El arranque ya se fué en T1a. Mueve **código**, no archivos. | S1, S4 | writer | pendiente |
+| T1c | **El relay**: descarga, checksums y swap versionado del binario pasan a `core/`, y se materializa `relay.mjs` en la carpeta compartida al arrancar (sin `postinstall`). Mueve **código**, no archivos. | S1, S4, S9 | writer | pendiente |
+| T2 | **La migración en disco**: puntero en `~/.free-bridge/config.json` con `stateDir`, lock, y migración disparada por la actualización de la extensión de Pi. Es la única tarea que mueve archivos instalados de un lado a otro. Sin borrar el layout viejo. | S6, S7, S10, S11, S12 | writer | pendiente |
+| T3 | Paquete `packages/opencode/`: adaptador que registra modelos con `ctx.provider.transform` y maneja el relay. **No incluye código de migración.** | S3, S4, S5, S8, S12 | writer | pendiente |
+| T4 | Paquete `packages/cpamc/`: adaptador de CPAMC. Registra los modelos en CPAMC por config, dispara recycle y muestra estado por HTTP. Funciona nativo y en contenedor sin cambiar de código. Sin plugin nativo. | S4, S5, S13, S14 | writer | pendiente |
+| T5 | Empaquetado opcional: imagen Docker de CPAMC con el relay y WARP adentro: `NET_ADMIN`, `/dev/net/tun`, volumen propio para el estado, y arranque del relay al levantar. Primero un spike que pruebe que WARP arranca en un contenedor. | S13 | writer | pendiente |
+| T6 | Alias `GET /v1/models` en el relay, para que los clientes OpenAI-compatible encuentren el catálogo. | S13 | writer | pendiente |
+
+### Cobertura: por qué T1 se parte y qué se puede probar
+
+La suite actual **no cubre el código que T1 mueve**: `relay.test.mjs` y `gate-tools.mjs`
+prueban `relay.mjs`, que no se toca; `settings.mjs` prueba `enabledModels`, que se queda en
+`index.ts`. Ninguna de las ~40 funciones a extraer tiene test. Un verde de 449 no prueba
+que el arranque del relay siga funcionando.
+
+Por eso el core sale como `.mjs` puro (sólo builtins de Node): Node puede importarlo, y
+cada slice agrega un test que importa el módulo y ejercita la función movida contra estado
+aislado (`HOME` y `TMPDIR` en un `mktemp -d`, puertos efímeros, nunca 8788/8789). El
+criterio de aceptación de cada slice es: **la suite sigue en 449 verdes más los tests
+nuevos, y `index.ts` no cambia de comportamiento**.
+
+### T1 en detalle
+
+Se mueve a `core/`, sin importar nada de Pi (sólo builtins de Node):
+
+- ciclo de vida del relay: `relayEnv:692`, `startRelay:745`, `adoptOrReleaseStaleRelay:820`,
+  `identifyAndKillPortOwner:844`, `relayKey:899`, `ensureRelay:903`, `stopRelay:978`,
+  `isPidAlive:1001`, `stopRelayByHealthPid:1017`
+- diagnóstico y catálogo: `describeRelay:1043`, `fetchRelayHealth:1070`,
+  `parseRelayCatalog:1144`, `fetchRelayCatalog:1176`, `freeFromUpstreamPayload:1209`
+- WARP completo: `parseListen:1540` … `ensureWarpWithDeps:2776`
+- descarga y swap del binario: `formatDownloadProgress:2907`, `swapRelayBinary:3356`,
+  `parseChecksums:3549`, `verifyRelayChecksum:3577`, `resolveRelayCommand:3797`,
+  `migrateRelayBinConfig:3834`
+- gate puro: `resolveToolNames:1388`
+
+Se queda en `index.ts` (atado a Pi):
+
+- `pi.registerProvider` (`:4295`), `gateStreamSimple` (`:1474`) y su import de
+  `@earendil-works/pi-ai/compat` (`:1441`)
+- menús y `ctx.ui.*` (`:4138`, `:4180`, `:5102`, `:5199-5216`)
+- reparación de `enabledModels` (`SETTINGS_PATH:46`, `repairEnabledModels:242`)
+- `buildPiModels:1266`, que traduce al shape de `ProviderConfig`
+
+**Criterio de aceptación de T1: la suite completa en verde, con el mismo conteo que la
+línea base, y sin cambio de comportamiento visible en Pi.**
+
+## Log
+
+**L1** — «quiero expandir esta extension, quieor una extension para codex u otra para cpamc osea las funciones que tiene solo la extension que son para comunicarse conel relay tenerlas en cada extension»
+
+**L2** — «no quiero codex, quiero opencode, es contraintuitivo pero con la extension se usa el warp pero directo no»
+
+Corrección del owner sobre L1: Codex queda descartado. opencode entra. La razón de fondo:
+opencode ya tiene modelos gratis, pero yendo directo no hay WARP, y sin WARP no hay IPs
+limpias que rotar, así que se choca con el límite del free tier. Con el relay sí hay WARP
+y cuenta de IPs quemadas por 429.
+
+**L3** — «psi matas el proceso debes arrancarlo nuevamente porque tu usas esos modelos»
+
+Restricción operativa: el agente corre sobre estos modelos. Matar el relay sin levantarlo
+en el mismo movimiento deja al owner y al agente sin motor.
+
+**L4** — «la idea es que el relay sea el mismo, que se lebante con bun si existe o exija el binario compilado tal cual como en pi , la extension solo seria para registrar los modelos en la plataforma y manejar o comunicarse con el relay , lo mismo que en pi»
+
+Decisión de arquitectura: relay único y compartido; core neutral dueño del arranque; el
+adaptador sólo registra modelos y maneja el relay.
+
+**L5** — Decisión del owner sobre la ubicación del estado: `~/.free-bridge/`, con
+`config.json`, `bin/` y `run/`.
+
+**L6** — «pero podemos tener retrocompatibilidad con la ruta asi si alguien actualiza no cambia nada, crees uqe es necesario?»
+
+Decisión: sí a la compatibilidad de lectura; no a la migración automática. La carpeta
+nueva es sólo para instalaciones nuevas. Mudanza manual, si se quiere, como fila de menú
+más adelante.
+
+**L7** — Evidencia, no decisión. Verificado contra la instalación real `@opencode/plugin@2.0.4`
+(no el cache 2.3.0 de `.git/cache/opencode/`): `Plugin { id, setup(ctx) }`,
+`ProviderEditor.add({info, models})`, `ProviderEditor.models.set/update/remove`,
+`ProviderDomain { transform, reload }`, y `Context` con `provider`, `model`, `session`,
+`storage`, `tool`, `command`, `shell`. La tool de lectura de opencode se llama exactamente
+`read` (`packages/core/src/tool/plugin/read.ts:22`), que es la que el gate inspecciona.
+opencode nombra su tool de shell `shell`, no `bash`; es irrelevante para el gate.
+
+**L8** — Hallazgo del worker en el primer intento de T1a, y decisión tomada.
+
+`relayEnv`, `startRelay` y `ensureRelay` no se pueden mover solos: llaman a
+`resolveWarpTarget:1602`, `ensureWarp:2837` (todo el camino de arranque de WARP) y
+`resolveRelayCommand:3797` (del bloque del binario). Un `.mjs` no puede importar de `index.ts`.
+Y `relayState`/`relayPending`/`relayWarpProxy` (`index.ts:491-494`) son estado compartido
+entre arranque, parada y descripción: mover la parada y dejar el arranque produce dos
+variables independientes y el menú ya no puede matar el proceso que levantó.
+
+Decisión: T1a se define **por clausura**, no por lista. Mueve el ciclo de vida completo con
+su estado más exactamente lo que esas funciones referencian, incluidos el camino de arranque
+de WARP y `resolveRelayCommand`. El resto de WARP (stop, update, install, swap, recycle,
+menús) queda en `index.ts` para T1b, y el resto de descarga y swap para T1c. Se descarta
+partir T1a por función: mover de más es más seguro que mover de menos, porque un módulo o
+carga o no carga, mientras que un estado partido falla en silencio.
+
+**L9** — «si asi me cierra - El paquete lo trae (como hoy). - La carpeta compartida lo tiene (nuevo). - La extensión lo copia al arrancar (el mecanismo). - postinstall: no (frágil y descoordinado).»
+
+Confirmación del owner. Queda como S9. Motivos para descartar `postinstall`: depende de que
+los lifecycle scripts estén habilitados (mucha gente instala con `--ignore-scripts`), no
+coordina dos instalaciones simultáneas que escriben el mismo archivo, no puede aplicar
+«gana el más nuevo» porque sólo ve su propia versión, y este paquete no se instala con
+`npm install` a secas sino con `pi install`/`gentle-shell install`, donde correr lifecycle
+scripts no está garantizado.
+
+**L10** — «entonces tenemos el falback si alguien instala otra extension para compatibilidad pero cuando actualicen la extension de pi ahi se migra y despues queda todo estandar, me entiendes?»
+
+Cambio de requisito sobre S7: el respaldo de lectura es **transitorio**, no permanente. La
+migración la dispara la actualización de la extensión de Pi, que es la dueña legítima de los
+datos del layout viejo. Después de migrar, todo queda estándar. Esto reemplaza la decisión
+anterior de «sin migración automática», que habría dejado el dual-path para siempre.
+
+**L11** — «si, lo que no se es como no se va a confundir la ligracion, no quiero que una extension entienda que la otra usa la nueva o la vieja por error»
+
+Requisito de corrección: ninguna extensión puede deducir por su cuenta qué layout usa otra.
+Se resuelve con S10: un puntero único en `~/.free-bridge/config.json` que declara `stateDir`,
+leído por todos y escrito sólo bajo lock con `rename` atómico. Se elimina la heurística por
+proceso; el único cálculo ocurre una vez, en el bootstrap con el puntero ausente.
+
+**L12** — Corrección del owner sobre el orden del bootstrap. Cita textual de la corrección
+(el resto del mensaje reproducía el árbol que yo había propuesto):
+
+> «al reves, primero verificar ¿Existe ~/.pi/agent/pi-free-bridge/? despues  existe su  .json, si es si leerlo si no dice nada de la ruta significa que no esta actualizado pi asi que usar si existe la ruta usar la ruta, analicemos esto»
+
+Corrección aceptada: el bootstrap va **directorio primero, JSON después**. La distinción que
+faltaba: el directorio `~/.pi/agent/pi-free-bridge/` es **el estado** y es la evidencia de
+*dónde*; el `~/.pi/agent/pi-free-bridge.json` es **configuración** y dice *cómo*. Un JSON sin
+campo de ruta no es un JSON roto: es uno escrito por una versión de Pi anterior a la carpeta
+neutra, y en ese caso la ubicación la da el directorio. `stateDir` y `relayBin` son campos
+distintos y nunca se pisan. Ver la tabla de cinco casos en S10 regla 8.
+
+**L13** — «pero la idea es que la extension de pi que es la mas vieja sea la que migre»
+
+Requisito: **sólo la extensión de Pi migra.** Queda como S12. La razón es de conocimiento, no
+de jerarquía: Pi escribió el layout viejo y es la única que sabe qué debería haber adentro y
+puede verificar que la copia quedó completa. Las extensiones de los hosts nuevos sólo leen el
+puntero, lo obedecen y, si falta, hacen bootstrap; nunca migran. De ahí sale la separación
+entre bootstrap (no destructivo, cualquiera) y migración (sólo Pi), y el endurecimiento
+obligatorio de S11.
+
+**L14** — «si quiero cpac y lo que quiero es que en cpamc maneje como pi y se comunique con el relay sabes que en pi se pueden mandar a hacer recile y eso es la idea , cpamc corre en doker»
+
+CPAMC **entra en el plan**, y lo que se busca es paridad de gestión con Pi: estado y reciclar
+WARP. Dato nuevo y decisivo: **CPAMC corre en Docker**.
+
+**L15** — Decisión del owner sobre el despliegue: «Relay y WARP los dos dentro del contenedor».
+
+Consecuencias aceptadas: CPAMC es autocontenido (S13). S3 se corrige a *una instancia
+compartida por entorno*: host y contenedor son independientes, cada uno con su relay, su WARP
+y su registro de IPs. El contenedor usa volumen propio y nunca monta el `~/.free-bridge` del
+host. Aparecen T5 (imagen con relay y WARP) y T6 (alias `GET /v1/models`). La decisión anterior
+del owner sobre montar `~/.free-bridge:/free-bridge` queda superada: con relay propio adentro,
+el volumen es del contenedor, no del host.
+
+**L16** — «osea pero tambien que funcione si todo esta instalado sin doker»
+
+Requisito: CPAMC tiene que funcionar también en instalación nativa, sin Docker. Queda como
+S14: el adaptador es el mismo código en los dos modos; cambia sólo el entorno que ve y el
+`stateDir` que resuelve el puntero. Nativo → se suma al relay compartido de Pi y opencode.
+Contenedor → usa el suyo. Docker es empaquetado, no requisito: T4 debe funcionar sin T5.
