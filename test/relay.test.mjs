@@ -5186,17 +5186,26 @@ test("the extension never names an installed relay after a version (S1)", () => 
 	// The container run that reported bin/relay-linux-x64.v0.5.0 was running the
 	// published 0.5.1, whose namer was relayBinaryFilename(asset, tag). This guard
 	// exists so that behaviour cannot come back: one namer, no version in a name.
-	const source = readFileSync(new URL("../index.ts", import.meta.url), "utf8");
-	assert.doesNotMatch(source, /relayBinaryFilename/, "the version-in-filename namer must not exist");
+	//
+	// T1c moved the download and the swap into core/relay-install.mjs, so the
+	// sweep follows the code instead of pinning it to the adapter file.
+	const sources = [
+		readFileSync(new URL("../index.ts", import.meta.url), "utf8"),
+		...readdirSync(new URL("../core/", import.meta.url))
+			.filter((name) => name.endsWith(".mjs"))
+			.map((name) => readFileSync(new URL(`../core/${name}`, import.meta.url), "utf8")),
+	];
+	const all = sources.join("\n");
+	assert.doesNotMatch(all, /relayBinaryFilename/, "the version-in-filename namer must not exist");
 	assert.doesNotMatch(
-		source,
+		all,
 		/\.v\$\{/,
 		"no path may interpolate a version into a file name",
 	);
 
 	// Every write of a binary goes through the two-name layout: the staged file is
 	// hand-built here and nowhere else.
-	const staged = source.match(/const staged = [^\n]+/g) ?? [];
+	const staged = all.match(/const staged = [^\n]+/g) ?? [];
 	assert.equal(staged.length, 1, "exactly one place stages a downloaded binary");
 	assert.match(staged[0], /relayBinaryPath\(RELAY_INSTALL_DIR/, staged[0]);
 
