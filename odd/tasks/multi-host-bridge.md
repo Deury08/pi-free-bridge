@@ -218,8 +218,8 @@ No tienen código de migración, así que no pueden dejar la máquina a medias.
 | ID | Qué | Specs | Ruta | Commit |
 | --- | --- | --- | --- | --- |
 | T0 | Línea base registrada: 449/449 en `relay.test.mjs`, `gate-tools.mjs` y `settings.mjs` en verde. | S8 | parent | — |
-| T1a | Andamio de `core/` en `.mjs` puro + ciclo de vida del relay (con su estado), health y catálogo, **más la clausura exacta que esas funciones necesitan** (camino de arranque de WARP y `resolveRelayCommand`). El resto de WARP queda para T1b y el resto del swap para T1c. Rutas sin cambios. | S1, S2, S3, S4 | writer | pendiente |
-| T1b | **WARP** (el proxy de IPs limpias, con su propio binario `warp`) pasa a `core/`: stop, update, install, recycle y reporte de tráfico. El arranque ya se fué en T1a. Mueve **código**, no archivos. | S1, S4 | writer | pendiente |
+| T1a | Andamio de `core/` en `.mjs` puro + ciclo de vida del relay (con su estado), health y catálogo, **más la clausura exacta que esas funciones necesitan** (camino de arranque de WARP y `resolveRelayCommand`). El resto de WARP queda para T1b y el resto del swap para T1c. Rutas sin cambios. | S1, S2, S3, S4 | writer | hecho — `a3176eb`. `index.ts` 5.280 → 88 nombres de superficie intactos, 449 + 19 tests. |
+| T1b | **WARP** (el proxy de IPs limpias, con su propio binario `warp`) pasa a `core/`: stop, update, install, recycle y reporte de tráfico. El arranque ya se fué en T1a. Mueve **código**, no archivos. | S1, S4 | writer | hecho — `a3176eb`. `core/warp.mjs` + `core/download.mjs`; `index.ts` 4.018 → 2.812. 449 + 19 + 24 tests. Verificado: 181 nombres de HEAD ninguno perdido, 68 imports de `core/` todos resuelven. |
 | T1c | **El relay**: descarga, checksums y swap versionado del binario pasan a `core/`, y se materializa `relay.mjs` en la carpeta compartida al arrancar (sin `postinstall`). Mueve **código**, no archivos. | S1, S4, S9 | writer | pendiente |
 | T2 | **La migración en disco**: puntero en `~/.free-bridge/config.json` con `stateDir`, lock, y migración disparada por la actualización de la extensión de Pi. Es la única tarea que mueve archivos instalados de un lado a otro. Sin borrar el layout viejo. | S6, S7, S10, S11, S12 | writer | pendiente |
 | T3 | Paquete `packages/opencode/`: adaptador que registra modelos con `ctx.provider.transform` y maneja el relay. **No incluye código de migración.** | S3, S4, S5, S8, S12 | writer | pendiente |
@@ -384,3 +384,18 @@ Requisito: CPAMC tiene que funcionar también en instalación nativa, sin Docker
 S14: el adaptador es el mismo código en los dos modos; cambia sólo el entorno que ve y el
 `stateDir` que resuelve el puntero. Nativo → se suma al relay compartido de Pi y opencode.
 Contenedor → usa el suyo. Docker es empaquetado, no requisito: T4 debe funcionar sin T5.
+
+**L17** — T1b terminó con el worker sin cuota. El árbol quedó a medio verificar, no roto: los tres
+`core/*.mjs` parseaban y 448/449 + 23/24 pasaban. Los dos fallos eran **de los tests, que
+apuntaban a archivos fijos**:
+
+1. `test/relay.test.mjs` recorría sólo `index.ts` buscando las dos llamadas a `readDownloadBody`.
+   Una de las dos sedes de instalación se mudó a `core/warp.mjs`, así que el barrido ahora lee
+   `index.ts` + `core/*.mjs`.
+2. `test/core-warp.test.mjs` prohibía la cadena `index.ts` en todo el archivo, y
+   `core/download.mjs` la **nombra en un comentario**. Ahora revisa los *specifiers* de import:
+   un comentario no acopla nada, un import sí.
+
+Verificación independiente, que el worker no llegó a hacer: de los 181 nombres declarados en
+`HEAD:index.ts` no falta ninguno, y los 68 nombres que `index.ts` importa desde `core/` existen
+todos. Commits `a3176eb` (extracción) y `73dc76c` (este documento) en `feat/multi-host-bridge`.
