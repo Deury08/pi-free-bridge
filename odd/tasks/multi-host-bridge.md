@@ -227,7 +227,8 @@ No tienen código de migración, así que no pueden dejar la máquina a medias.
 | T1a | Andamio de `core/` en `.mjs` puro + ciclo de vida del relay (con su estado), health y catálogo, **más la clausura exacta que esas funciones necesitan** (camino de arranque de WARP y `resolveRelayCommand`). El resto de WARP queda para T1b y el resto del swap para T1c. Rutas sin cambios. | S1, S2, S3, S4 | writer | hecho — `a3176eb`. `index.ts` 5.280 → 88 nombres de superficie intactos, 449 + 19 tests. |
 | T1b | **WARP** (el proxy de IPs limpias, con su propio binario `warp`) pasa a `core/`: stop, update, install, recycle y reporte de tráfico. El arranque ya se fué en T1a. Mueve **código**, no archivos. | S1, S4 | writer | hecho — `a3176eb`. `core/warp.mjs` + `core/download.mjs`; `index.ts` 4.018 → 2.812. 449 + 19 + 24 tests. Verificado: 181 nombres de HEAD ninguno perdido, 68 imports de `core/` todos resuelven. |
 | T1c | **El relay**: descarga, checksums y swap versionado del binario pasan a `core/`, y se materializa `relay.mjs` en la carpeta compartida al arrancar (sin `postinstall`). Mueve **código**, no archivos. | S1, S4, S9 | writer | hecho — `core/relay-install.mjs` (727 líneas) + 16 tests nuevos. `index.ts` 2.812 → 2.311. Verificado: 449 + 19 + 24 + 16, 181 nombres de 0.7.5 ninguno perdido, 79 imports resueltos. El spawn del relay **sigue** usando el script del paquete: repuntarlo es T2. |
-| T2 | **La migración en disco**: puntero en `~/.free-bridge/config.json` con `stateDir`, lock, y migración disparada por la actualización de la extensión de Pi. Es la única tarea que mueve archivos instalados de un lado a otro. Sin borrar el layout viejo. | S6, S7, S10, S11, S12 | writer | pendiente |
+| T2a | **El puntero** en `core/state.mjs`: leer `~/.free-bridge/config.json` sin lock (rename atómico), escribir siempre bajo lock `O_EXCL` con PID y detección de lock viejo, doble verificación después del lock, canonicalizar `stateDir`, deducción de bootstrap **una sola vez**, puntero ilegible = ausente, puntero existente gana siempre. Informe de `doctor`. **No mueve archivos.** | S6, S7, S10, S11 | writer | hecho — `core/state.mjs` (605 líneas) + 21 tests. `index.ts` 2.311 → 2.367. Verificado: 449 + 19 + 24 + 16 + 21, 181 nombres de 0.7.5 ninguno perdido. En la máquina del owner creó `~/.free-bridge/config.json` con `stateDir` = layout viejo y `version: 1`: no movió nada. |
+| T2b | **La migración en disco**: mover el estado de `~/.pi/agent/` al `stateDir`, sólo disparada por la extensión de Pi (S12), con relay detenido y bajo el mismo lock. Copiar → verificar → renombrar, reintentos ante archivo bloqueado en Windows, migración interrumpida se rehace, **sin borrar el layout viejo en la misma corrida**, y repuntar `RELAY_SCRIPT` al script compartido sólo si el relay arranca desde ahí; si no, volver atrás. Es la única tarea que mueve archivos instalados. | S6, S7, S10, S11, S12 | writer | pendiente |
 | T3 | Paquete `packages/opencode/`: adaptador que registra modelos con `ctx.provider.transform` y maneja el relay. **No incluye código de migración.** | S3, S4, S5, S8, S12 | writer | pendiente |
 | T4 | Paquete `packages/cpamc/`: adaptador de CPAMC. Registra los modelos en CPAMC por config, dispara recycle y muestra estado por HTTP. Funciona nativo y en contenedor sin cambiar de código. Sin plugin nativo. | S4, S5, S13, S14 | writer | pendiente |
 | T5 | Empaquetado opcional: imagen Docker de CPAMC con el relay y WARP adentro: `NET_ADMIN`, `/dev/net/tun`, volumen propio para el estado, y arranque del relay al levantar. Primero un spike que pruebe que WARP arranca en un contenedor. | S13 | writer | pendiente |
@@ -422,3 +423,27 @@ evidencia de migración, sólo `config.json` lo es.
 Queda deliberadamente sin hacer en T1c, y pasa a T2: repuntar `RELAY_SCRIPT` al script
 compartido. Hoy el archivo se coloca pero no se ejecuta, a propósito, porque cambiar de dónde
 se lanza el relay puede tumbarlo y merece hacerse junto con el puntero.
+
+**L19** — T2a hecho: `core/state.mjs` con el puntero, el lock y la deducción de bootstrap.
+No movió un archivo. Verificado con los mismos cinco conjuntos (449 + 19 + 24 + 16 + 21) y el
+diferencial contra 0.7.5: 181 nombres, ninguno perdido.
+
+**Estado real del owner tras T2a:** `~/.free-bridge/config.json` ya existe (02:54) y declara
+`stateDir: ~/.pi/agent/pi-free-bridge` con `version: 1`. Es el estado «migración pendiente»
+correcto: dedujo el layout viejo porque existe, copió la config y no tocó nada instalado.
+
+**T2b tiene tres obligaciones nuevas, que salen de T2a:**
+
+1. **Cerrar la doble verdad.** Hoy hay dos archivos con la misma config:
+`~/.pi/agent/pi-free-bridge.json` (vivo, lo escribe la extensión) y `~/.free-bridge/config.json`
+(la copia que tomó el bootstrap). El puntero dice ser la config, pero los accesores siguen
+apuntando al JSON viejo, así que el snapshot queda viejo en cuanto el owner cambie un ajuste
+en Pi. Es benigno sólo porque todavía nada autoritativo lee el snapshot. T2b no puede quedar a
+medio camino: o el puntero es la config, o no lo es.
+2. **No confiar en el snapshot al migrar.** T2b tiene que **releer el JSON viejo en el momento
+de migrar**, no usar la copia que guardó el bootstrap, porque la copia puede tener horas.
+3. **Decidir cuándo corre la migración de verdad.** S12 dice que la dispara la actualización de
+la extensión de Pi. Pero tal cual está, la próxima recarga de Pi movería el estado instalado del
+owner y podría tumbar el relay que está usando. Es una decisión del owner, no del agente:
+migrar sola al arrancar, o detectar y avisar y migrar sólo con una acción explícita.
+---

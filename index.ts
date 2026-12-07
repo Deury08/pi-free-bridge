@@ -178,6 +178,12 @@ import {
 	swapRelayBinary,
 } from "./core/relay-install.mjs";
 
+// The pointer that says where the state lives (T2a, S10/S11). Every host reads
+// the same file and obeys it; only a missing pointer is ever deduced, once, under
+// the lock. This slice writes the pointer and reports it — moving the installed
+// files it names is T2b.
+import { describeState, ensureStateDir, resolveStateDir } from "./core/state.mjs";
+
 // The surface this file has always exported, kept whole across the move.
 export {
 	FAILED_LOG_MAX_LINES,
@@ -1325,6 +1331,34 @@ export default async function (pi: ExtensionAPI) {
 
 	const session = resolveSessionId();
 
+	// S10/S11: the state pointer is read once, here — never deduced anywhere else.
+	// A missing pointer is deduced a single time under the lock; an existing one is
+	// obeyed even when the directory it names is gone (recreated empty, never a
+	// fallback to the other layout). The dry run reads without deducing, so a
+	// diagnostic start cannot create one in a user's home.
+	//
+	// This slice does not consume `stateDir` for any path yet: repointing the
+	// materialization target and `RELAY_SCRIPT` at it is T2b, which is the part
+	// that can take a live relay down. Reporting the failure and carrying on is
+	// deliberate — the pointer must never be able to keep Pi from booting.
+	if (process.env.PI_FREE_BRIDGE_DRY_RUN !== "1") {
+		try {
+			const resolved = await resolveStateDir();
+			if (resolved.status === "failed" || resolved.status === "busy") {
+				console.error(`pi-free-bridge: could not resolve ${resolved.path} — ${resolved.reason}`);
+			} else if (resolved.stateDir) {
+				// S10.11: an existing pointer wins, and the state directory it names is
+				// recreated empty rather than replaced by the other layout.
+				const ensured = ensureStateDir(resolved.stateDir);
+				if (ensured.status === "failed") {
+					console.error(`pi-free-bridge: could not create ${ensured.path} — ${ensured.reason}`);
+				}
+			}
+		} catch (err) {
+			console.error(`pi-free-bridge: could not resolve the state pointer — ${(err as Error).message}`);
+		}
+	}
+
 	// S9: the packaged `relay.mjs` travels to the shared home at startup — one
 	// script for every host on this machine — with no `postinstall`. A copy that
 	// cannot be placed is reported, never thrown: it must not take Pi down, and
@@ -2250,6 +2284,9 @@ export default async function (pi: ExtensionAPI) {
 			// S34: the effective id lives on the wire, so read it from the relay.
 			const health = await fetchRelayHealth(RELAY_PORT);
 			const warpTarget = resolveWarpTarget();
+			// S11.11: without these three lines the diagnosis is a guess. Read-only on
+			// purpose — `doctor` reports the pointer, it never writes or deduces one.
+			const state = describeState();
 			const lines = [
 				"pi-free-bridge doctor",
 				`  provider:   ${PROVIDER}`,
@@ -2270,6 +2307,25 @@ export default async function (pi: ExtensionAPI) {
 				`  warp target: ${describeWarpTarget(warpTarget)}`,
 				`  warp health: ${warpTarget.healthUrl}`,
 				`  upstream:   ${UPSTREAM_URL}`,
+				`  state file: ${state.pointerPath}${
+					state.pointerStatus === "ok" ? "" : ` (${state.pointerStatus}${state.reason ? `: ${state.reason}` : ""})`
+				}`,
+				`  state dir:  ${
+					state.stateDir
+						? `${state.stateDir} (${state.mode === "legacy" ? "old layout" : "canonical layout"})`
+						: "unresolved — no pointer yet"
+				}`,
+				// Rule 12: this line answers from `config.json` alone. `~/.free-bridge/`
+				// existing proves nothing — S9 creates it before any migration happens.
+				`  migration:  ${
+					state.pointerStatus !== "ok"
+						? state.migrationPending
+							? "pending — the legacy layout is still in place; the next start writes the pointer"
+							: "not needed — a new installation, nothing to migrate"
+						: state.migrationPending
+							? "pending — the pointer names the legacy layout, which still has to be moved"
+							: "done — the pointer names the canonical layout"
+				}`,
 				// The catalog is the only source of ids now: the snapshot and the
 				// config field that used to answer this are gone, so the count the
 				// relay publishes is what the report can state.
