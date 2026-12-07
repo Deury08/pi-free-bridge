@@ -70,6 +70,28 @@ instalar y actualizar binarios localmente, como Pi.
 
 **Docker es empaquetado, no requisito: T4 tiene que funcionar sin T5.**
 
+**S15 — La migración copia, cambia el puntero y no toca el relay que está corriendo.**
+
+> «copiar y escribir la neva ruta en el archivo asi en la nueva corrida todos toman la nueva ruta»
+
+1. **Copiar, no mover.** `~/.pi/agent/pi-free-bridge/` se copia al `stateDir` nuevo. El layout
+viejo queda intacto: es la red de seguridad.
+2. **Copiar con el relay de pie es seguro** porque el proceso conserva su inodo. Lo que nunca se
+hace es mover ni reemplazar en el lugar el binario que un proceso está ejecutando.
+3. **Después de copiar, se escribe el puntero** con el `stateDir` nuevo, por rename atómico, bajo
+el lock. Ese orden importa: si la copia falla, el puntero no se escribe y nada cambia.
+4. **El relay no se detiene ni se reinicia en ese momento.** La corrida siguiente ya arranca
+desde la ruta nueva, que es lo que el owner pidió: en la nueva corrida todos toman la ruta nueva.
+5. **Mientras el relay siga corriendo desde la ruta vieja, la config viva es la vieja.** La
+extensión escribe en la ruta que usa el relay que corre, no en la del puntero. Cuando el relay se
+reinicie, pasa sola a la nueva. Así no hay doble escritura y tampoco divergencia.
+6. **El registro de IPs quemadas puede quedar ilegible al copiarlo** si el relay lo está
+escribiendo. Si la copia no parsea, se descarta y el lado nuevo arranca con el registro vacío. Es
+una caché de heuristicas, no un dato que no se pueda reconstruir.
+7. **Si la copia se corta a la mitad, el puntero no se escribe** y se reintenta en la corrida
+siguiente. El layout viejo sigue siendo el que funciona.
+8. **El layout viejo no se borra nunca en la corrida de la migración.**
+
 **S4 — La extensión de cada host hace exactamente dos cosas.**
 
 > «la extension solo seria para registrar los modelos en la plataforma y manejar o comunicarse con el relay , lo mismo que en pi»
@@ -228,7 +250,7 @@ No tienen código de migración, así que no pueden dejar la máquina a medias.
 | T1b | **WARP** (el proxy de IPs limpias, con su propio binario `warp`) pasa a `core/`: stop, update, install, recycle y reporte de tráfico. El arranque ya se fué en T1a. Mueve **código**, no archivos. | S1, S4 | writer | hecho — `a3176eb`. `core/warp.mjs` + `core/download.mjs`; `index.ts` 4.018 → 2.812. 449 + 19 + 24 tests. Verificado: 181 nombres de HEAD ninguno perdido, 68 imports de `core/` todos resuelven. |
 | T1c | **El relay**: descarga, checksums y swap versionado del binario pasan a `core/`, y se materializa `relay.mjs` en la carpeta compartida al arrancar (sin `postinstall`). Mueve **código**, no archivos. | S1, S4, S9 | writer | hecho — `core/relay-install.mjs` (727 líneas) + 16 tests nuevos. `index.ts` 2.812 → 2.311. Verificado: 449 + 19 + 24 + 16, 181 nombres de 0.7.5 ninguno perdido, 79 imports resueltos. El spawn del relay **sigue** usando el script del paquete: repuntarlo es T2. |
 | T2a | **El puntero** en `core/state.mjs`: leer `~/.free-bridge/config.json` sin lock (rename atómico), escribir siempre bajo lock `O_EXCL` con PID y detección de lock viejo, doble verificación después del lock, canonicalizar `stateDir`, deducción de bootstrap **una sola vez**, puntero ilegible = ausente, puntero existente gana siempre. Informe de `doctor`. **No mueve archivos.** | S6, S7, S10, S11 | writer | hecho — `core/state.mjs` (605 líneas) + 21 tests. `index.ts` 2.311 → 2.367. Verificado: 449 + 19 + 24 + 16 + 21, 181 nombres de 0.7.5 ninguno perdido. En la máquina del owner creó `~/.free-bridge/config.json` con `stateDir` = layout viejo y `version: 1`: no movió nada. |
-| T2b | **La migración en disco**: mover el estado de `~/.pi/agent/` al `stateDir`, sólo disparada por la extensión de Pi (S12), con relay detenido y bajo el mismo lock. Copiar → verificar → renombrar, reintentos ante archivo bloqueado en Windows, migración interrumpida se rehace, **sin borrar el layout viejo en la misma corrida**, y repuntar `RELAY_SCRIPT` al script compartido sólo si el relay arranca desde ahí; si no, volver atrás. Es la única tarea que mueve archivos instalados. | S6, S7, S10, S11, S12 | writer | pendiente |
+| T2b | **La migración en disco**: copiar `~/.pi/agent/pi-free-bridge/` al `stateDir` nuevo, escribir el puntero con la ruta nueva y **no tocar el relay que corre** (S15). Repuntar `RELAY_SCRIPT` y los accesores de config para cerrar la doble verdad. Sin borrar el layout viejo. | S6, S7, S10, S11, S12, S15, L19 | writer | pendiente |
 | T3 | Paquete `packages/opencode/`: adaptador que registra modelos con `ctx.provider.transform` y maneja el relay. **No incluye código de migración.** | S3, S4, S5, S8, S12 | writer | pendiente |
 | T4 | Paquete `packages/cpamc/`: adaptador de CPAMC. Registra los modelos en CPAMC por config, dispara recycle y muestra estado por HTTP. Funciona nativo y en contenedor sin cambiar de código. Sin plugin nativo. | S4, S5, S13, S14 | writer | pendiente |
 | T5 | Empaquetado opcional: imagen Docker de CPAMC con el relay y WARP adentro: `NET_ADMIN`, `/dev/net/tun`, volumen propio para el estado, y arranque del relay al levantar. Primero un spike que pruebe que WARP arranca en un contenedor. | S13 | writer | pendiente |
@@ -447,3 +469,15 @@ la extensión de Pi. Pero tal cual está, la próxima recarga de Pi movería el 
 owner y podría tumbar el relay que está usando. Es una decisión del owner, no del agente:
 migrar sola al arrancar, o detectar y avisar y migrar sólo con una acción explícita.
 ---
+
+**L20** — Decisión del owner sobre cuándo migra: «copiar y escribir la neva ruta en el archivo asi
+en la nueva corrida todos toman la nueva ruta».
+
+Queda como S15 y **reemplaza** lo que S10, S11 y S12 decían de mover el estado con el relay
+detenido. Ahora: copiar al `stateDir` nuevo, escribir el puntero recién cuando la copia terminó,
+y no tocar el relay que está corriendo. La corrida siguiente arranca desde la ruta nueva porque el
+puntero ya la nombra, y el layout viejo nunca se borra en esa corrida.
+
+Consecuencia que hay que sostener en código: mientras el relay siga corriendo desde la ruta
+vieja, la config viva es la vieja. La extensión escribe donde el relay que corre lee, no donde
+apunta el puntero. Eso evita la doble escritura y la divergencia al mismo tiempo.
