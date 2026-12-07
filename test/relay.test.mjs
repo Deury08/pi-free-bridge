@@ -7184,13 +7184,21 @@ test("readDownloadBody: a response with no body is a failed download", async () 
 	);
 });
 
-test("every file download in index.ts streams through readDownloadBody", () => {
+test("every file download streams through readDownloadBody", () => {
 	// Two install sites (warp-minimal, relay) download a binary off the network.
 	// Buffering one of them with `arrayBuffer()` would silently lose its progress.
-	const source = readFileSync(new URL("../index.ts", import.meta.url), "utf8");
-	assert.doesNotMatch(source, /arrayBuffer\(\)/, "no download may buffer a body without progress");
+	// T1b moved the warp-minimal site into core/warp.mjs, so the sweep follows the
+	// code instead of hardcoding index.ts.
+	const sources = [
+		readFileSync(new URL("../index.ts", import.meta.url), "utf8"),
+		...readdirSync(new URL("../core/", import.meta.url))
+			.filter((name) => name.endsWith(".mjs"))
+			.map((name) => readFileSync(new URL(`../core/${name}`, import.meta.url), "utf8")),
+	];
+	const all = sources.join("\n");
+	assert.doesNotMatch(all, /arrayBuffer\(\)/, "no download may buffer a body without progress");
 	assert.equal(
-		(source.match(/await readDownloadBody\(/g) ?? []).length,
+		(all.match(/await readDownloadBody\(/g) ?? []).length,
 		2,
 		"both install sites report progress",
 	);
