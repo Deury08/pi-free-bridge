@@ -4787,7 +4787,11 @@ export async function handle(req, res, config) {
 	// The extension's only door to the vendor catalog. It goes through the relay
 	// because the relay is what carries the wire headers and the egress; a second
 	// direct path from the extension would be a second door to the same vendor.
-	if (req.method === "GET" && pathname === "/models") {
+	//
+	// /v1/models is the same answer under the spelling every OpenAI-compatible
+	// client asks for. Without it a standard client discovers this service as
+	// "no models", which is a different fact from "the catalog is unreachable".
+	if (req.method === "GET" && (pathname === "/models" || pathname === "/v1/models")) {
 		const catalog = await relayCatalog(config);
 		// 502, not 200-with-empty-list: a vendor that failed and a vendor that
 		// genuinely offers nothing free are different answers to different

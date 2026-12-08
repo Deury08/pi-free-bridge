@@ -9826,3 +9826,48 @@ test("enrollment window: a refused round does not enrol, and the reset clears th
 	assert.equal(relayApi.enrollmentsInWindow(10), 0);
 	assert.equal(relayApi.enrollmentWindowOpen(10), true);
 });
+
+test("the relay answers GET /v1/models exactly like GET /models (S13, T6)", async () => {
+	// OpenAI-compatible clients discover a catalog at /v1/models. The relay only
+	// answered /models, so a client asking the standard way got a bare 404 and
+	// concluded this service had no models at all -- the opposite of the truth.
+	const upstream = createServer((req, res) => {
+		res.writeHead(200, { "content-type": "application/json" });
+		res.end(
+			JSON.stringify({
+				data: [
+					{
+						id: "free-one",
+						cost: { input: 0, output: 0 },
+						limit: {},
+						modalities: {},
+						capabilities: {},
+					},
+				],
+			}),
+		);
+	});
+	await new Promise((done) => upstream.listen(0, "127.0.0.1", done));
+	const relay = createServer((req, res) => {
+		void relayApi.handle(req, res, {
+			...WARP_CONFIG,
+			upstream: `http://127.0.0.1:${upstream.address().port}`,
+			warpMode: "off",
+		});
+	});
+	await new Promise((done) => relay.listen(0, "127.0.0.1", done));
+	const get = async (path) => {
+		const res = await fetch(`http://127.0.0.1:${relay.address().port}${path}`);
+		return { status: res.status, body: await res.json() };
+	};
+	try {
+		const canonical = await get("/models");
+		const openai = await get("/v1/models");
+		assert.equal(canonical.status, 200, "the canonical route serves the catalog");
+		assert.deepEqual(openai, canonical, "both spellings answer the same catalog");
+		assert.ok(Array.isArray(openai.body.models), "and it is a catalog, not an error");
+	} finally {
+		await new Promise((done) => relay.close(done));
+		await new Promise((done) => upstream.close(done));
+	}
+});

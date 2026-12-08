@@ -254,7 +254,7 @@ No tienen código de migración, así que no pueden dejar la máquina a medias.
 | T3 | Paquete `packages/opencode/`: adaptador que registra modelos con `ctx.provider.transform` y maneja el relay. **No incluye código de migración.** | S3, S4, S5, S8, S12 | writer | pendiente |
 | T4 | Paquete `packages/cpamc/`: adaptador de CPAMC. Registra los modelos en CPAMC por config, dispara recycle y muestra estado por HTTP. Funciona nativo y en contenedor sin cambiar de código. Sin plugin nativo. | S4, S5, S13, S14 | writer | pendiente |
 | T5 | Empaquetado opcional: imagen Docker de CPAMC con el relay y WARP adentro: `NET_ADMIN`, `/dev/net/tun`, volumen propio para el estado, y arranque del relay al levantar. Primero un spike que pruebe que WARP arranca en un contenedor. | S13 | writer | pendiente |
-| T6 | Alias `GET /v1/models` en el relay, para que los clientes OpenAI-compatible encuentren el catálogo. | S13 | writer | pendiente |
+| T6 | Alias `GET /v1/models` en el relay, para que los clientes OpenAI-compatible encuentren el catálogo. | S13 | inline | hecho — 450/450. `GET /v1/models` cae en la misma rama que `/models`; el test fija que las dos rutas responden el mismo catálogo. |
 
 ### Cobertura: por qué T1 se parte y qué se puede probar
 
@@ -481,3 +481,9 @@ puntero ya la nombra, y el layout viejo nunca se borra en esa corrida.
 Consecuencia que hay que sostener en código: mientras el relay siga corriendo desde la ruta
 vieja, la config viva es la vieja. La extensión escribe donde el relay que corre lee, no donde
 apunta el puntero. Eso evita la doble escritura y la divergencia al mismo tiempo.
+
+**L21** — T6 hecho inline, porque el worker está sin cuota. `GET /v1/models` ahora entra en la
+misma rama que `GET /models` (`relay.mjs:4790`). Antes un cliente OpenAI-compatible que descubría
+el catálogo como manda el estándar recibía un 404 y concluía «este servicio no tiene modelos»,
+que es un hecho distinto de «el catálogo no se pudo leer». RED observado: 404 real contra un
+upstream de prueba; GREEN: 450/450 con el test que fija que las dos rutas dan el mismo catálogo.
