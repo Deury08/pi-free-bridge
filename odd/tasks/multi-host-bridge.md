@@ -250,7 +250,9 @@ No tienen código de migración, así que no pueden dejar la máquina a medias.
 | T1b | **WARP** (el proxy de IPs limpias, con su propio binario `warp`) pasa a `core/`: stop, update, install, recycle y reporte de tráfico. El arranque ya se fué en T1a. Mueve **código**, no archivos. | S1, S4 | writer | hecho — `a3176eb`. `core/warp.mjs` + `core/download.mjs`; `index.ts` 4.018 → 2.812. 449 + 19 + 24 tests. Verificado: 181 nombres de HEAD ninguno perdido, 68 imports de `core/` todos resuelven. |
 | T1c | **El relay**: descarga, checksums y swap versionado del binario pasan a `core/`, y se materializa `relay.mjs` en la carpeta compartida al arrancar (sin `postinstall`). Mueve **código**, no archivos. | S1, S4, S9 | writer | hecho — `core/relay-install.mjs` (727 líneas) + 16 tests nuevos. `index.ts` 2.812 → 2.311. Verificado: 449 + 19 + 24 + 16, 181 nombres de 0.7.5 ninguno perdido, 79 imports resueltos. El spawn del relay **sigue** usando el script del paquete: repuntarlo es T2. |
 | T2a | **El puntero** en `core/state.mjs`: leer `~/.free-bridge/config.json` sin lock (rename atómico), escribir siempre bajo lock `O_EXCL` con PID y detección de lock viejo, doble verificación después del lock, canonicalizar `stateDir`, deducción de bootstrap **una sola vez**, puntero ilegible = ausente, puntero existente gana siempre. Informe de `doctor`. **No mueve archivos.** | S6, S7, S10, S11 | writer | hecho — `core/state.mjs` (605 líneas) + 21 tests. `index.ts` 2.311 → 2.367. Verificado: 449 + 19 + 24 + 16 + 21, 181 nombres de 0.7.5 ninguno perdido. En la máquina del owner creó `~/.free-bridge/config.json` con `stateDir` = layout viejo y `version: 1`: no movió nada. |
-| T2b | **La migración en disco**: copiar `~/.pi/agent/pi-free-bridge/` al `stateDir` nuevo, escribir el puntero con la ruta nueva y **no tocar el relay que corre** (S15). Repuntar `RELAY_SCRIPT` y los accesores de config para cerrar la doble verdad. Sin borrar el layout viejo. | S6, S7, S10, S11, S12, S15, L19 | writer | pendiente |
+| T2b1 | **La copia del estado**, como módulo `core/migrate.mjs` y con tests, **sin cablear al arranque**. Copia `stateDir` → `stateDir` nuevo verificando el resultado, tolera un registro de IPs cortado, no borra nada, y se puede reintentar. Cero riesgo vivo: nadie la llama todavía. | S15 | writer | hecho — 512 líneas + 10 tests. 450 + 19 + 24 + 16 + 21 + 10, `index.ts` sin tocar, 181 nombres de 0.7.5 ninguno perdido. |
+| T2b2 | **Todo sigue al puntero, sin cambiar nada observable**: la ruta de la config se deriva del puntero (`stateDir` legacy → el JSON viejo, por compatibilidad S7; `stateDir` canónico → `<stateDir>/config.json`) y `RELAY_SCRIPT` resuelve a `<stateDir>/relay.mjs` si existe, si no al del paquete. Hoy el puntero dice legacy, así que el comportamiento no cambia: es lo que hace que T2b3 sea un solo interruptor. | S7, S15, L19 | writer | pendiente |
+| T2b3 | **Encender la migración**: al arrancar, si hay migración pendiente, copiar con `copyStateLayout` —**incluyendo el ledger hermano `~/.pi/agent/pi-free-bridge-quota.json`, que la copia del directorio no ve**— y recién entonces escribir el puntero con la ruta nueva. Sin borrar nada y sin tocar el relay. | S15, L22 | writer | pendiente |
 | T3 | Paquete `packages/opencode/`: adaptador que registra modelos con `ctx.provider.transform` y maneja el relay. **No incluye código de migración.** | S3, S4, S5, S8, S12 | writer | pendiente |
 | T4 | Paquete `packages/cpamc/`: adaptador de CPAMC. Registra los modelos en CPAMC por config, dispara recycle y muestra estado por HTTP. Funciona nativo y en contenedor sin cambiar de código. Sin plugin nativo. | S4, S5, S13, S14 | writer | pendiente |
 | T5 | Empaquetado opcional: imagen Docker de CPAMC con el relay y WARP adentro: `NET_ADMIN`, `/dev/net/tun`, volumen propio para el estado, y arranque del relay al levantar. Primero un spike que pruebe que WARP arranca en un contenedor. | S13 | writer | pendiente |
@@ -487,3 +489,17 @@ misma rama que `GET /models` (`relay.mjs:4790`). Antes un cliente OpenAI-compati
 el catálogo como manda el estándar recibía un 404 y concluía «este servicio no tiene modelos»,
 que es un hecho distinto de «el catálogo no se pudo leer». RED observado: 404 real contra un
 upstream de prueba; GREEN: 450/450 con el test que fija que las dos rutas dan el mismo catálogo.
+
+**L22** — T2b1 hecho: `core/migrate.mjs` copia el layout de estado sin mover, sin borrar, sin señalar
+procesos y sin tocar el puntero. 10 tests, uno por regla de S15.
+
+**Hallazgo que reordena el resto:** el registro de IPs quemadas vive en
+`~/.pi/agent/pi-free-bridge-quota.json`, **hermano** del directorio de estado, no adentro. La copia del
+directorio no lo ve. Si T2b3 migrara sólo el directorio, el lado nuevo arrancaría con el registro
+vacío **siempre**, no sólo cuando la copia sale cortada, y el owner se comería una ráfaga de 429 que
+el registro viejo ya sabía evitar. T2b3 tiene que copiarlo aparte.
+
+**T2b2 se separa para que T2b3 sea un solo interruptor.** T2b2 hace que la config y el script del
+relay se resuelvan desde el puntero, y como hoy el puntero nombra el layout viejo, no cambia nada
+observable. T2b3 es entonces la única corrida que mueve algo, y si sale mal se revierte borrando la
+carpeta nueva: el layout viejo sigue intacto.
