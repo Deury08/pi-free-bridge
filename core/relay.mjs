@@ -17,6 +17,11 @@ import { homedir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
+// The pointer that says where the state (and therefore the live config) is
+// (T2a, S10). Importing it is one-way: `core/state.mjs` imports no sibling, so
+// this cannot pull the relay lifecycle into the module every adapter loads first.
+import { resolveBridgeConfigPath, resolveStateLayout } from "./state.mjs";
+
 // ---------------------------------------------------------------------------
 // Constants
 // ---------------------------------------------------------------------------
@@ -39,10 +44,16 @@ export const API_KEY = "public";
  *  the gate at all. */
 const FALLBACK_USER_AGENT = "opencode/1.19.3 ai-sdk/provider-utils/4.0.23 runtime/bun/1.3.14";
 
-/** Optional user config: `{ "sessionId": "ses_…" }`. `liveIds` used to live
- *  here as the local half of the registered-set invariant; the catalog is now
- *  the relay's, so nothing reads it and the field was removed. */
-export const BRIDGE_CONFIG_PATH = join(homedir(), ".pi", "agent", "pi-free-bridge.json");
+/** The live config file (T2b2, S7, S15 rule 5): `~/.pi/agent/pi-free-bridge.json`
+ *  while the pointer names the legacy layout — the compatibility read S7 keeps —
+ *  and `<stateDir>/config.json` otherwise. A missing or broken pointer falls back
+ *  to the legacy path inside the resolver, so this never throws and never names a
+ *  directory nobody prepared.
+ *
+ *  It is a function, not a constant, because the pointer decides and no path may
+ *  be deduced here (S10). The name is the one every caller and every message
+ *  already uses. */
+export const BRIDGE_CONFIG_PATH = resolveBridgeConfigPath;
 
 /** Models the surface advertises but cannot serve over chat/completions:
  *  400 ModelProtocolUnsupported on /inference/v1, 403 on /messages (HANDOFF D5). */
@@ -66,9 +77,10 @@ export const EXCLUDED_MODELS = new Set([
 
 /** @returns {BridgeConfig} the persisted config, or `{}` when absent/malformed. */
 export function readBridgeConfig() {
-	if (!existsSync(BRIDGE_CONFIG_PATH)) return {};
+	const path = BRIDGE_CONFIG_PATH();
+	if (!existsSync(path)) return {};
 	try {
-		const raw = readFileSync(BRIDGE_CONFIG_PATH, "utf-8");
+		const raw = readFileSync(path, "utf-8");
 		// Windows editors leave a UTF-8 BOM; JSON.parse rejects it.
 		const cfg = JSON.parse(raw.startsWith("﻿") ? raw.slice(1) : raw);
 		return cfg && typeof cfg === "object" ? cfg : {};
@@ -83,12 +95,13 @@ export function readBridgeConfig() {
  *  @param {BridgeConfig} patch
  *  @returns {boolean} whether the file was written. */
 export function writeBridgeConfig(patch) {
+	const path = BRIDGE_CONFIG_PATH();
 	const merged = { ...readBridgeConfig(), ...patch };
 	try {
-		writeFileSync(BRIDGE_CONFIG_PATH, `${JSON.stringify(merged, null, 2)}\n`, "utf-8");
+		writeFileSync(path, `${JSON.stringify(merged, null, 2)}\n`, "utf-8");
 		return true;
 	} catch (err) {
-		console.error(`pi-free-bridge: could not write ${BRIDGE_CONFIG_PATH}: ${err.message}`);
+		console.error(`pi-free-bridge: could not write ${path}: ${err.message}`);
 		return false;
 	}
 }
@@ -133,9 +146,35 @@ const RELAY_DEFAULT_PORT = 8788;
 export const RELAY_HOST = "127.0.0.1";
 const RELAY_SERVICE = "pi-free-bridge-relay";
 
-/** The relay ships one level above this file, at the package root (see
- *  `package.json → files`); this module sits in `core/`. */
+/** The copy this package ships: the relay sits one level above this file, at the
+ *  package root (see `package.json → files`). Never executed from here when a
+ *  shared copy exists. */
 const RELAY_SCRIPT = join(dirname(fileURLToPath(import.meta.url)), "..", "relay.mjs");
+
+/**
+ * Where the relay script is executed from (S9, T2b2): `<stateDir>/relay.mjs` — the
+ * one copy S9 materializes for every host — when that file exists, the packaged
+ * copy otherwise. The packaged script is the floor: a state directory that cannot
+ * be inspected costs a resolver call, never the relay.
+ *
+ * Today the pointer names the legacy layout, that directory holds no `relay.mjs`,
+ * so the packaged script runs — exactly what happened before this change.
+ * @param {{ stateDir?: string, shared?: string, packaged?: string,
+ *   exists?: (path: string) => boolean, path?: string, legacyStateDir?: string,
+ *   read?: Function }} [options]
+ * @returns {string}
+ */
+export function relayScriptPath(options = {}) {
+	const packaged = options.packaged ?? RELAY_SCRIPT;
+	const stateDir = options.stateDir ?? resolveStateLayout(options).stateDir;
+	if (!stateDir) return packaged;
+	const shared = options.shared ?? join(stateDir, "relay.mjs");
+	try {
+		return (options.exists ?? existsSync)(shared) ? shared : packaged;
+	} catch {
+		return packaged;
+	}
+}
 
 /** How long the relay may take to print its listening line. */
 const RELAY_START_TIMEOUT_MS = 5000;
@@ -335,7 +374,7 @@ export function relayEnv(options) {
 		// relay-warp-hot-reload: the relay resolves the warp mode per request from
 		// this file; RELAY_WARP_MODE is only injected when PI_FREE_BRIDGE_WARP_MODE
 		// is a real env override (absolute precedence preserved, by design).
-		RELAY_CONFIG_PATH: BRIDGE_CONFIG_PATH,
+		RELAY_CONFIG_PATH: BRIDGE_CONFIG_PATH(),
 	};
 
 	// The relay must never inherit a stale proxy URL from process.env: clear it
@@ -393,7 +432,7 @@ async function startRelay(options, key) {
 		// S26: a foreign service on the port is a hard error with actionable text.
 		throw new Error(
 			`pi-free-bridge: port ${options.port} is already used by another service; ` +
-				`set PI_FREE_BRIDGE_RELAY_PORT (or "relayPort" in ${BRIDGE_CONFIG_PATH}) to a free port.`,
+				`set PI_FREE_BRIDGE_RELAY_PORT (or "relayPort" in ${BRIDGE_CONFIG_PATH()}) to a free port.`,
 		);
 	}
 
@@ -414,7 +453,7 @@ async function startRelay(options, key) {
 
 	const child =
 		command.kind === "bun"
-			? spawn(command.path, [RELAY_SCRIPT], { stdio: ["pipe", "pipe", "pipe"], env: relayEnv(options) })
+			? spawn(command.path, [relayScriptPath()], { stdio: ["pipe", "pipe", "pipe"], env: relayEnv(options) })
 			: spawn(command.path, [], { stdio: ["pipe", "pipe", "pipe"], env: relayEnv(options) });
 
 	try {

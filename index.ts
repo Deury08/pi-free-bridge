@@ -1072,13 +1072,13 @@ async function ensureWarpWithPrompt(ctx: WarpPromptContext): Promise<boolean> {
 				`and install it to ${WARP_INSTALL_DIR}?`
 			: `WARP is not running and no warp-minimal binary is installed.\n\n` +
 				`No release asset is reachable right now.\n\n` +
-				`Configure the path manually with warpBin in ${BRIDGE_CONFIG_PATH}\n` +
+				`Configure the path manually with warpBin in ${BRIDGE_CONFIG_PATH()}\n` +
 				`or set PI_FREE_BRIDGE_WARP_BIN.`,
 	);
 	if (!consent) return false;
 	if (!asset) {
 		ctx.ui.notify(
-			`No release asset is reachable right now. Configure warpBin in\n${BRIDGE_CONFIG_PATH}, or set PI_FREE_BRIDGE_WARP_BIN.`,
+			`No release asset is reachable right now. Configure warpBin in\n${BRIDGE_CONFIG_PATH()}, or set PI_FREE_BRIDGE_WARP_BIN.`,
 			"warning",
 		);
 		return false;
@@ -1089,7 +1089,7 @@ async function ensureWarpWithPrompt(ctx: WarpPromptContext): Promise<boolean> {
 	if (!installed) {
 		ctx.ui.notify(
 			`warp-minimal install failed — see the Pi error log.\n` +
-				`You can still configure the path manually: warpBin in\n${BRIDGE_CONFIG_PATH}, or PI_FREE_BRIDGE_WARP_BIN.`,
+				`You can still configure the path manually: warpBin in\n${BRIDGE_CONFIG_PATH()}, or PI_FREE_BRIDGE_WARP_BIN.`,
 			"warning",
 		);
 		return false;
@@ -1337,9 +1337,9 @@ export default async function (pi: ExtensionAPI) {
 	// fallback to the other layout). The dry run reads without deducing, so a
 	// diagnostic start cannot create one in a user's home.
 	//
-	// This slice does not consume `stateDir` for any path yet: repointing the
-	// materialization target and `RELAY_SCRIPT` at it is T2b, which is the part
-	// that can take a live relay down. Reporting the failure and carrying on is
+	// This slice moves nothing: the live config and the relay script already resolve
+	// through the pointer inside the core (T2b2, S7), but the materialization target
+	// and the migration itself are T2b3. Reporting the failure and carrying on is
 	// deliberate — the pointer must never be able to keep Pi from booting.
 	if (process.env.PI_FREE_BRIDGE_DRY_RUN !== "1") {
 		try {
@@ -1641,7 +1641,7 @@ export default async function (pi: ExtensionAPI) {
 					"",
 					"The running proxy is not the binary this command owns, so swapping the file",
 					"here would leave the old process serving the old build. Point warpBin (in",
-					`${BRIDGE_CONFIG_PATH}) or PI_FREE_BRIDGE_WARP_BIN at ${binPath}, then run it again.`,
+					`${BRIDGE_CONFIG_PATH()}) or PI_FREE_BRIDGE_WARP_BIN at ${binPath}, then run it again.`,
 				].join("\n"),
 				"warning",
 			);
@@ -2105,7 +2105,7 @@ export default async function (pi: ExtensionAPI) {
 		// file on every request, so the new mode applies on the next request with
 		// the same process (pid survives the switch).
 		ctx.ui.notify(
-			`WARP mode set to ${chosen} and saved to ${BRIDGE_CONFIG_PATH}. Takes effect on the next request.${stopNote}`,
+			`WARP mode set to ${chosen} and saved to ${BRIDGE_CONFIG_PATH()}. Takes effect on the next request.${stopNote}`,
 			"info",
 		);
 	}
@@ -2130,7 +2130,7 @@ export default async function (pi: ExtensionAPI) {
 		const chosen = normalizeWireMode(String(selected).slice(0, 2));
 		if (!chosen) return;
 		writeBridgeConfig({ wireMode: chosen });
-		ctx.ui.notify(`pi-free-bridge: wire mode set to ${chosen} in ${BRIDGE_CONFIG_PATH}`, "info");
+		ctx.ui.notify(`pi-free-bridge: wire mode set to ${chosen} in ${BRIDGE_CONFIG_PATH()}`, "info");
 	}
 
 	/** Menu item 1: install or update the relay binary, after an explicit yes.

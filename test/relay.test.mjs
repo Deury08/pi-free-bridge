@@ -1553,7 +1553,9 @@ test("relayEnv: a real PI_FREE_BRIDGE_WARP_MODE override is injected as RELAY_WA
 test("relayEnv: RELAY_CONFIG_PATH points at the extension's config file", async () => {
 	const mod = await withIndex();
 	const env = mod.relayEnv({ port: 8788, upstream: "https://example.test", cwd: "." });
-	assert.equal(env.RELAY_CONFIG_PATH, mod.BRIDGE_CONFIG_PATH);
+	// T2b2: the path is a function of the state pointer now, so the assertion calls
+	// the same resolver the extension and the spawn use.
+	assert.equal(env.RELAY_CONFIG_PATH, mod.BRIDGE_CONFIG_PATH());
 });
 
 test("fetchRelayHealth: parses warpModeSource from the /health payload", async () => {
@@ -1753,7 +1755,7 @@ test("relayEnv: a resolved proxy leaves the existing relay env contract intact",
 			cwd: ".",
 			warpProxy: "http://127.0.0.1:9000",
 		});
-		assert.equal(env.RELAY_CONFIG_PATH, mod.BRIDGE_CONFIG_PATH);
+		assert.equal(env.RELAY_CONFIG_PATH, mod.BRIDGE_CONFIG_PATH());
 		assert.equal(env.RELAY_WARP_MODE, "auto");
 		assert.equal(env.RELAY_WARP_PROXY, "http://127.0.0.1:9000", "the resolved target wins over a stale env value");
 	} finally {

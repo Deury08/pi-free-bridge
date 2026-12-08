@@ -216,6 +216,80 @@ function readLegacyConfig(path) {
 }
 
 // ---------------------------------------------------------------------------
+// Where the live config is (S7 compatibility read, S15 rule 5)
+// ---------------------------------------------------------------------------
+
+/**
+ * The layout the bridge is using *right now*, read-only, as a function of the
+ * pointer and of nothing else.
+ *
+ * One question, one answer: which `stateDir` is live, and therefore which config
+ * file the extension writes and the running relay reads. Both come from here so
+ * they can never disagree — that equivalence is what keeps S15 rule 5 true with a
+ * single file instead of a dual write.
+ *
+ * An absent, unreadable or unparseable pointer is not an error: it falls back to
+ * the legacy layout, which is the one the extension used before the pointer
+ * existed. A broken pointer must never make the extension unusable, and it must
+ * never point it at a directory nobody prepared (S10 rule 9).
+ *
+ * @param {{ path?: string, legacyStateDir?: string, legacyConfigPath?: string,
+ *   read?: typeof readPointer }} [options]
+ * @returns {{ source: "legacy" | "canonical" | "fallback",
+ *   pointerStatus: "ok" | "absent" | "unparseable", stateDir: string,
+ *   configPath: string, reason?: string }}
+ */
+export function resolveStateLayout(options = {}) {
+	const legacyStateDir = canonicalStateDir(options.legacyStateDir ?? LEGACY_STATE_DIR);
+	const legacyConfigPath = options.legacyConfigPath ?? LEGACY_CONFIG_PATH;
+	const fallback = (pointerStatus, reason) => ({
+		source: "fallback",
+		pointerStatus,
+		stateDir: legacyStateDir,
+		configPath: legacyConfigPath,
+		...(reason ? { reason } : {}),
+	});
+
+	let pointer;
+	try {
+		pointer = (options.read ?? readPointer)({ path: options.path ?? POINTER_PATH });
+	} catch (err) {
+		// An injected reader may fail, and a real one may be defeated by a path that
+		// cannot be read. Both land on the same answer, never on an exception.
+		return fallback("unparseable", err?.message ?? String(err));
+	}
+	if (pointer?.status !== "ok") return fallback(pointer?.status ?? "unparseable", pointer?.reason);
+
+	// S7: while the pointer names the old layout, the old JSON is the live config.
+	// Any other directory keeps its config inside its own state; the legacy JSON
+	// belongs to the legacy layout alone (S15 rule 5 — no dual write).
+	if (samePath(pointer.stateDir, legacyStateDir)) {
+		return {
+			source: "legacy",
+			pointerStatus: "ok",
+			stateDir: pointer.stateDir,
+			configPath: legacyConfigPath,
+		};
+	}
+	return {
+		source: "canonical",
+		pointerStatus: "ok",
+		stateDir: pointer.stateDir,
+		configPath: join(pointer.stateDir, "config.json"),
+	};
+}
+
+/**
+ * S7/S15 rule 5: the live config file. A function, not a constant, because the
+ * pointer decides where it is and may be written between two calls.
+ * @param {Parameters<typeof resolveStateLayout>[0]} [options]
+ * @returns {string}
+ */
+export function resolveBridgeConfigPath(options = {}) {
+	return resolveStateLayout(options).configPath;
+}
+
+// ---------------------------------------------------------------------------
 // Writing (S10.3: always under the lock; S10.5: atomic rename)
 // ---------------------------------------------------------------------------
 

@@ -13,9 +13,10 @@
 // `HOME` points into a throwaway directory so no real config file is read, and the
 // module's own module-level paths are therefore asserted against that directory.
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import test from "node:test";
 
 // Resolve the scratch directory before HOME moves: tmpdir() honours HOME.
@@ -42,16 +43,25 @@ test.after(() => {
 	else process.env.HOME = previousHome;
 });
 
+/** The pointer is the only input to the paths below. Every case writes its own, so
+ *  no case depends on what another one left behind. */
+const writePointer = (stateDir) => {
+	const path = join(scratch, ".free-bridge", "config.json");
+	mkdirSync(dirname(path), { recursive: true });
+	writeFileSync(path, `${JSON.stringify({ version: 1, stateDir }, null, 2)}\n`, "utf8");
+	return path;
+};
+
 // ---------------------------------------------------------------------------
 // The module is host-neutral
 // ---------------------------------------------------------------------------
 
-test("core/relay.mjs imports Node builtins only and never reaches into the Pi adapter", () => {
+test("core/relay.mjs imports Node builtins and core siblings only, and never reaches into the Pi adapter", () => {
 	const source = readFileSync(new URL("../core/relay.mjs", import.meta.url), "utf8");
 	const specifiers = [...source.matchAll(/^import[^"']*["']([^"']+)["']/gm)].map((m) => m[1]);
 	assert.ok(specifiers.length > 0, "the module must declare its imports");
 	for (const specifier of specifiers) {
-		assert.match(specifier, /^node:/, `${specifier} is not a Node builtin`);
+		assert.match(specifier, /^(node:|\.\/)/, `${specifier} is neither a Node builtin nor a core sibling`);
 	}
 	assert.ok(
 		!/from\s+["'][^"']*index\.ts["']/.test(source),
@@ -112,7 +122,8 @@ test("the exported surface of the slice is intact and every value has the expect
 		assert.equal(typeof core[name], "function", `${name} must be exported as a function`);
 	}
 
-	assert.equal(typeof core.BRIDGE_CONFIG_PATH, "string");
+	assert.equal(typeof core.BRIDGE_CONFIG_PATH, "function");
+	assert.equal(typeof core.relayScriptPath, "function");
 	assert.equal(typeof core.RELAY_PORT, "number");
 	assert.equal(typeof core.RELAY_URL, "string");
 	assert.equal(typeof core.RELAY_HOST, "string");
@@ -132,8 +143,11 @@ test("the exported surface of the slice is intact and every value has the expect
 });
 
 test("the paths and constants the move preserved are unchanged", () => {
-	// S7/T2: the bridge config path is still the Pi location in this slice.
-	assert.equal(core.BRIDGE_CONFIG_PATH, join(scratch, ".pi", "agent", "pi-free-bridge.json"));
+	// S7/T2b2: the config path follows the pointer now, so it is a function. With a
+	// pointer naming the legacy layout — the layout this machine uses today — it
+	// resolves to exactly the literal this slice used to hardcode.
+	writePointer(join(scratch, ".pi", "agent", "pi-free-bridge"));
+	assert.equal(core.BRIDGE_CONFIG_PATH(), join(scratch, ".pi", "agent", "pi-free-bridge.json"));
 	assert.equal(core.RELAY_INSTALL_DIR, join(scratch, ".pi", "agent", "pi-free-bridge", "bin"));
 	assert.equal(core.WARP_INSTALL_DIR, join(scratch, ".pi", "agent", "pi-free-bridge", "warp"));
 	assert.equal(core.RELAY_PORT, 8788);
@@ -145,6 +159,80 @@ test("the paths and constants the move preserved are unchanged", () => {
 	// The state that holds the spawn handle starts empty: importing must not start
 	// anything, and a second module copy would hide the child from stopRelay.
 	assert.equal(core.describeRelay(), "not started");
+});
+
+// ---------------------------------------------------------------------------
+// The config and the relay script follow the pointer (T2b2, S7, S9, S15.5)
+// ---------------------------------------------------------------------------
+// Today the pointer names the legacy layout, so every case below resolves to what
+// the code used before this change. The canonical cases are what T2b3 will switch
+// on with one pointer write, and they must already be exact.
+
+test("T2b2: the live config path is a function of the pointer, with the legacy JSON as the fallback", () => {
+	const pointer = join(scratch, ".free-bridge", "config.json");
+	const legacyConfig = join(scratch, ".pi", "agent", "pi-free-bridge.json");
+
+	writePointer(join(scratch, ".pi", "agent", "pi-free-bridge"));
+	assert.equal(core.BRIDGE_CONFIG_PATH(), legacyConfig, "legacy pointer → the old JSON (S7 compatibility read)");
+
+	const stateDir = join(scratch, "pointer-canonical", ".free-bridge");
+	writePointer(stateDir);
+	assert.equal(core.BRIDGE_CONFIG_PATH(), join(stateDir, "config.json"), "canonical pointer → <stateDir>/config.json");
+
+	rmSync(pointer, { force: true });
+	assert.equal(core.BRIDGE_CONFIG_PATH(), legacyConfig, "no pointer → the legacy JSON, never a location nobody prepared");
+
+	writeFileSync(pointer, "{ not json", "utf8");
+	assert.equal(core.BRIDGE_CONFIG_PATH(), legacyConfig, "a broken pointer → the legacy JSON, and no exception");
+	rmSync(pointer, { force: true });
+});
+
+test("T2b2: the relay script is <stateDir>/relay.mjs when that copy exists, the packaged one otherwise", () => {
+	const packaged = fileURLToPath(new URL("../relay.mjs", import.meta.url));
+	assert.ok(existsSync(packaged), "the packaged script is the fallback and the package really ships it");
+
+	const stateDir = join(scratch, "script-copy", "state");
+	mkdirSync(stateDir, { recursive: true });
+	assert.equal(core.relayScriptPath({ stateDir }), packaged, "no copy in the state directory → the packaged script");
+
+	const shared = join(stateDir, "relay.mjs");
+	writeFileSync(shared, "// the copy S9 materializes\n", "utf8");
+	assert.equal(core.relayScriptPath({ stateDir }), shared, "the materialized copy wins");
+
+	// Through the pointer, the script comes from the same directory as the config:
+	// the two can never disagree about which layout is live.
+	writePointer(stateDir);
+	assert.equal(core.relayScriptPath(), shared);
+	writePointer(join(scratch, ".pi", "agent", "pi-free-bridge"));
+	assert.equal(
+		core.relayScriptPath(),
+		packaged,
+		"today's legacy layout has no copy, so the packaged script runs — exactly as before",
+	);
+
+	// The spawn is wired to the resolver, not to a constant: this is the line the
+	// switch in T2b3 rides on.
+	const source = readFileSync(new URL("../core/relay.mjs", import.meta.url), "utf8");
+	assert.match(source, /spawn\(command\.path, \[relayScriptPath\(\)\]/, "bun runs the resolved script");
+});
+
+test("T2b2: the spawned relay is given the derived config path, so it reads the file the extension writes", () => {
+	const options = { port: 8788, upstream: "https://example.test", cwd: "." };
+
+	const stateDir = join(scratch, "env-canonical", ".free-bridge");
+	writePointer(stateDir);
+	const canonical = core.relayEnv(options);
+	assert.equal(canonical.RELAY_CONFIG_PATH, join(stateDir, "config.json"));
+	assert.equal(
+		canonical.RELAY_CONFIG_PATH,
+		core.BRIDGE_CONFIG_PATH(),
+		"one answer: the env the spawn receives is the path the extension resolves",
+	);
+
+	writePointer(join(scratch, ".pi", "agent", "pi-free-bridge"));
+	const legacy = core.relayEnv(options);
+	assert.equal(legacy.RELAY_CONFIG_PATH, join(scratch, ".pi", "agent", "pi-free-bridge.json"));
+	assert.equal(legacy.RELAY_CONFIG_PATH, core.BRIDGE_CONFIG_PATH());
 });
 
 // ---------------------------------------------------------------------------
