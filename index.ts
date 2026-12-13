@@ -222,6 +222,10 @@ const SCOPE_PATTERN = `${PROVIDER}/*`;
 
 const REG_KEY = Symbol.for("pi-free-bridge:registered");
 
+/** The registrations a later activation has to re-publish, kept beside the guard
+ *  that makes the setup once-per-process. See `activationState`. */
+const ACTIVATION_KEY = Symbol.for("pi-free-bridge:activation");
+
 // ---------------------------------------------------------------------------
 // Picker scope (enabledModels)
 // ---------------------------------------------------------------------------
@@ -1299,6 +1303,78 @@ export function noteInstalledTag(url: string, tag: string): void {
 	latestTagReads.set(url, Promise.resolve(tag));
 }
 
+// ---------------------------------------------------------------------------
+// Activation state
+//
+// The guard in the factory is about cost, not about registration. Pi builds a
+// new resource registry for each activation and re-imports this module on
+// `/reload`, so what a registry must contain has to be re-published from
+// somewhere that outlives the module instance: `globalThis`, next to the guard.
+// ---------------------------------------------------------------------------
+
+/** The exact objects Pi's two registration methods take. Derived from the API so
+ *  a change on Pi's side cannot leave a stale copy of the shape here. */
+type ProviderRegistration = Parameters<ExtensionAPI["registerProvider"]>[1];
+type CommandRegistration = Parameters<ExtensionAPI["registerCommand"]>[1];
+
+/** What a second activation needs and the first one already paid for. */
+type ActivationState = {
+	/** The registry of the newest activation. A command built by an older module
+	 *  instance publishes through this one, never through the dead `pi` it closed
+	 *  over — otherwise a menu refresh after `/reload` would register into a
+	 *  registry Pi no longer reads. */
+	pi?: ExtensionAPI;
+	/** The catalog last published, when there was one. Absent or empty means
+	 *  "publish no provider": an empty list would blank the picker. */
+	models?: RegistryModel[];
+	/** The three commands, by name, in registration order. */
+	commands: Map<string, CommandRegistration>;
+};
+
+/** The process-wide activation state, created on the first activation and found
+ *  again by every later one — including one started by a re-imported module. */
+function activationState(g: Record<symbol, unknown>): ActivationState {
+	const existing = g[ACTIVATION_KEY] as ActivationState | undefined;
+	if (existing) return existing;
+	const created: ActivationState = { commands: new Map() };
+	g[ACTIVATION_KEY] = created;
+	return created;
+}
+
+/** The one provider payload this bridge ever publishes. Startup, the menu
+ *  refresh, the post-install republish and a `/reload` re-registration all use
+ *  it: separate copies would eventually disagree about `refreshModels` or the
+ *  streaming handler.
+ *
+ *  Registration after initial loading takes effect immediately
+ *  (docs/custom-provider.md:122), so publishing a fresh list never asks the user
+ *  to restart Pi. */
+function providerConfig(models: RegistryModel[]): ProviderRegistration {
+	return {
+		apiKey: API_KEY,
+		api: API,
+		baseUrl: RELAY_URL,
+		authHeader: true,
+		models: buildPiModels(models),
+		// Pi calls this on every model refresh, so the picker follows the
+		// service instead of a snapshot taken at startup. No embedded list
+		// and no fallback: an unreachable catalog reports empty.
+		refreshModels: async ({ signal }: { signal?: AbortSignal }) =>
+			buildPiModels((await fetchRelayCatalog(signal)).models) as never,
+		streamSimple: gateStreamSimple,
+	};
+}
+
+/** Everything a resource registry must contain, published again on every
+ *  activation. Cheap on purpose: no relay, no state migration, no catalog read —
+ *  the guarded setup below has already paid for all of it. */
+function republishRegistration(target: ExtensionAPI, activation: ActivationState): void {
+	if (activation.models && activation.models.length > 0) {
+		target.registerProvider(PROVIDER, providerConfig(activation.models));
+	}
+	for (const [name, options] of activation.commands) target.registerCommand(name, options);
+}
+
 export default async function (pi: ExtensionAPI) {
 	// One read per release, at startup, in the background: the menu must not wait
 	// for the network, but it must have the fact when it opens.
@@ -1307,30 +1383,32 @@ export default async function (pi: ExtensionAPI) {
 	} catch {
 		// A release read that cannot even start is "no answer", not a crash.
 	}
+	// S2-S3 and #38: the guard is about the cost of the setup below — the relay
+	// spawn, the state-pointer resolution and migration, the `enabledModels`
+	// repair and the catalog read are one-per-process. The registrations are not:
+	// Pi hands each activation a fresh, empty registry, so returning here before
+	// re-publishing them would leave the bridge installed but silent — no menu and
+	// no doctor, the only two ways to diagnose exactly that.
 	const g = globalThis as Record<symbol, unknown>;
-	if (g[REG_KEY]) return;
+	const activation = activationState(g);
+	activation.pi = pi;
+	if (g[REG_KEY]) {
+		republishRegistration(pi, activation);
+		return;
+	}
 
-	/** Register or re-register the provider from a catalog. Registration after
-	 *  initial loading takes effect immediately (docs/custom-provider.md:122),
-	 *  so publishing a fresh list never asks the user to restart Pi.
+	/** Register or re-register the provider from a catalog, and remember it so a
+	 *  later activation can re-publish it without a second relay or a second read.
 	 *
-	 *  One body for the three callers — startup, the menu refresh and the
-	 *  post-install republish — because three copies would eventually disagree
-	 *  about `refreshModels` or the streaming handler. */
+	 *  One body for every caller — startup, the menu refresh, the post-install
+	 *  republish and the `/reload` re-registration — because separate copies would
+	 *  eventually disagree about `refreshModels` or the streaming handler. */
 	function publishCatalog(models: RegistryModel[]): void {
-		pi.registerProvider(PROVIDER, {
-			apiKey: API_KEY,
-			api: API,
-			baseUrl: RELAY_URL,
-			authHeader: true,
-			models: buildPiModels(models),
-			// Pi calls this on every model refresh, so the picker follows the
-			// service instead of a snapshot taken at startup. No embedded list
-			// and no fallback: an unreachable catalog reports empty.
-			refreshModels: async ({ signal }: { signal?: AbortSignal }) =>
-				buildPiModels((await fetchRelayCatalog(signal)).models) as never,
-			streamSimple: gateStreamSimple,
-		});
+		activation.models = models;
+		// `activation.pi`, never the `pi` captured here: this body outlives the
+		// activation that built it (a menu refresh after `/reload`), and the
+		// registry that died with the old activation would swallow the write.
+		(activation.pi ?? pi).registerProvider(PROVIDER, providerConfig(models));
 	}
 
 	const session = resolveSessionId();
@@ -2268,7 +2346,15 @@ export default async function (pi: ExtensionAPI) {
 		}
 	}
 
-	pi.registerCommand("free-bridge", {
+	/** Register one command now and remember it, so a later activation can
+	 *  publish the same surface into the registry Pi just built. Same names, same
+	 *  handlers: only the registry they land in changes. */
+	function publishCommand(name: string, options: CommandRegistration): void {
+		pi.registerCommand(name, options);
+		activation.commands.set(name, options);
+	}
+
+	publishCommand("free-bridge", {
 		description: "Open the pi-free-bridge menu: relay, WARP, wire mode, models, session",
 		// No arguments on purpose: the owner rejected argument forms, so there is
 		// nothing here for autocomplete to hint at.
@@ -2277,7 +2363,7 @@ export default async function (pi: ExtensionAPI) {
 		},
 	});
 
-	pi.registerCommand("free-bridge-warp-recycle", {
+	publishCommand("free-bridge-warp-recycle", {
 		description:
 			"Rotate the WARP exit right now — manual recovery when a 429 keeps killing turns",
 		handler: async (_args: string, ctx) => {
@@ -2285,7 +2371,7 @@ export default async function (pi: ExtensionAPI) {
 		},
 	});
 
-	pi.registerCommand("free-bridge-doctor", {
+	publishCommand("free-bridge-doctor", {
 		description: "Diagnose and repair why the free OpenCode models are missing from the picker",
 		handler: async (_args: string, ctx) => {
 			// S34: the effective id lives on the wire, so read it from the relay.
