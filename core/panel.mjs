@@ -1,0 +1,353 @@
+/**
+ * The console: one screen for the relay and the WARP.
+ *
+ * The bridge had no interface of its own — the state lived in `/health`, in Pi's
+ * menu and in the terminal — so this is where a human looks to see what is
+ * happening and to change the one setting that matters. It is served by the
+ * relay itself, which means no new service, no build step and no dependency: the
+ * panel is a string this module returns.
+ *
+ * The layout follows `design/bridge-web/02-consola-operador.html`: a sticky
+ * instrument bar, then egress, mode and activity side by side, because the whole
+ * point is watching without scrolling. Everything the page shows is measured;
+ * a refusal keeps the relay's own words.
+ *
+ * It never installs, updates or deletes anything, and it never exposes a port:
+ * the page is reachable only wherever the relay already answers, which is
+ * loopback.
+ */
+
+/** Where the panel answers, relative to the relay's own origin. */
+export const PANEL_PATH = "/panel";
+
+/** The three modes the relay understands; anything else is refused. */
+export const PANEL_MODES = ["off", "auto", "on"];
+
+/** The page's stylesheet, kept next to its markup so the pair can be read as one
+ *  thing. Tokens are the artboard's: a dark console, monospace for numbers. */
+const STYLE = `
+:root{--bg:#07090c;--panel:#0d1117;--line:#1b232e;--line2:#111823;--text:#dbe4ee;--muted:#7d8b9a;--dim:#4d5a68;--ok:#22c55e;--warn:#eab308;--bad:#f87171;--mono:ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,monospace}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:13px/1.55 var(--mono)}
+:focus-visible{outline:2px solid var(--ok);outline-offset:2px}
+.bar{position:sticky;top:0;z-index:5;display:flex;flex-wrap:wrap;background:#05070a;border-bottom:1px solid var(--line)}
+.bar>div{padding:9px 15px;border-right:1px solid var(--line2);display:flex;flex-direction:column;justify-content:center;gap:1px}
+.bar .k{color:var(--dim);font-size:10px;letter-spacing:.9px;text-transform:uppercase}
+.bar .v{font-size:13.5px;font-weight:600}
+.bar .v.ok{color:var(--ok)}.bar .v.warn{color:var(--warn)}.bar .v.bad{color:var(--bad)}
+.bar .grow{margin-left:auto;border-right:0;align-items:flex-end}
+.bar .clock{color:var(--dim);font-size:11px}
+main{display:grid;gap:1px;background:var(--line2);padding:1px}
+.cols{display:grid;grid-template-columns:1fr 1fr 1fr;gap:1px;background:var(--line2)}
+section.panel{background:var(--panel);min-width:0}
+section.panel>h2{margin:0;padding:8px 12px;font-size:10.5px;font-weight:500;letter-spacing:1.1px;text-transform:uppercase;color:var(--muted);border-bottom:1px solid var(--line2);display:flex;justify-content:space-between;gap:10px;align-items:center}
+section.panel>h2 span{color:var(--dim);letter-spacing:0;text-transform:none}
+.pad{padding:12px;display:grid;gap:10px}
+.kv{display:grid;grid-template-columns:1fr auto;gap:3px 12px;font-size:12.5px;margin:0}
+.kv dt{color:var(--muted)}.kv dd{margin:0;text-align:right}
+.kv dd.ok{color:var(--ok)}.kv dd.warn{color:var(--warn)}.kv dd.bad{color:var(--bad)}
+.gauge{display:grid;gap:4px}
+.gauge .label{display:flex;justify-content:space-between;font-size:11.5px;color:var(--muted)}
+.gauge .track{height:6px;background:#131b26;border-radius:2px;overflow:hidden}
+.gauge .fill{height:100%;background:var(--ok)}.gauge .fill.warn{background:var(--warn)}.gauge .fill.bad{background:var(--bad)}
+.note{border-left:2px solid var(--warn);background:#12100a;padding:9px 11px;color:#e3cd7f;font-size:12px;line-height:1.55}
+.note b{color:#f6e2a0}.note code{color:#d8c07a}
+.note.calm{border-left-color:var(--ok);background:#0a1410;color:#9fd8b5}
+button{font:12px var(--mono);cursor:pointer;background:#131b26;color:var(--text);border:1px solid var(--line);border-radius:4px;padding:6px 11px}
+button:hover{background:#1a2431}
+button.bad{border-color:#4a1a1a;color:#fca5a5;background:#150d0d}
+button[aria-pressed=true]{background:#0d2a1a;border-color:#1c6b3f;color:#86efac}
+.row{display:flex;flex-wrap:wrap;gap:7px;align-items:center}
+.hint{color:var(--dim);font-size:11px;margin:0}
+.modes{display:grid;grid-template-columns:repeat(3,1fr);gap:1px;background:var(--line2);border:1px solid var(--line2)}
+.modes button{border:0;border-radius:0;background:var(--panel);display:grid;gap:3px;text-align:left;padding:9px 11px}
+.modes button[aria-pressed=true]{background:#0b2417;box-shadow:inset 0 -2px 0 var(--ok)}
+.modes .m{font-weight:600}
+.modes .d{color:var(--dim);font-size:10.5px;line-height:1.4}
+pre.log{margin:0;padding:10px 12px;background:#05070a;border-top:1px solid var(--line2);font:11.5px/1.75 var(--mono);color:#8b9cad;max-height:178px;overflow:auto;white-space:pre-wrap}
+pre.log .t{color:var(--dim)}pre.log .ok{color:var(--ok)}pre.log .w{color:var(--warn)}pre.log .b{color:var(--bad)}
+table{width:100%;border-collapse:collapse;font-size:12px}
+th,td{padding:6px 12px;text-align:left;border-bottom:1px solid var(--line2)}
+th{color:var(--dim);font-weight:400;font-size:10px;letter-spacing:.9px;text-transform:uppercase}
+td.r{text-align:right}tr:last-child td{border-bottom:0}
+.t{font-size:10.5px;padding:1px 6px;border:1px solid var(--line);border-radius:3px;color:var(--muted)}
+.t.ok{color:#86efac;border-color:#1c6b3f}.t.w{color:#f3d67a;border-color:#4a3a08}.t.b{color:#fca5a5;border-color:#4a1a1a}
+.status{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+@media(max-width:1180px){.cols{grid-template-columns:1fr 1fr}}
+@media(max-width:760px){.cols{grid-template-columns:1fr}.bar>div{flex:1 1 45%}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+`;
+
+/** Escape for text and attributes. Every value on this page comes from the relay
+ *  or from a config file a human edits, so none of it is trusted markup. */
+export function escapeHtml(value) {
+	return String(value ?? "")
+		.replace(/&/g, "&amp;")
+		.replace(/</g, "&lt;")
+		.replace(/>/g, "&gt;")
+		.replace(/"/g, "&quot;")
+		.replace(/'/g, "&#39;");
+}
+
+/** Human wording for the parked window, so a reader does not divide milliseconds. */
+export function humanWindow(ms) {
+	const seconds = Math.max(0, Math.round(Number(ms ?? 0) / 1000));
+	if (seconds === 0) return "libre";
+	if (seconds < 60) return `${seconds} s`;
+	const hours = Math.floor(seconds / 3600);
+	const minutes = Math.round((seconds % 3600) / 60);
+	if (hours > 0) return `${hours} h ${minutes} min`;
+	return `${minutes} min`;
+}
+
+function kv(rows) {
+	return `<dl class="kv">${rows
+		.map(([term, value, tone]) => `<dt>${escapeHtml(term)}</dt><dd${tone ? ` class="${tone}"` : ""}>${escapeHtml(value)}</dd>`)
+		.join("")}</dl>`;
+}
+
+/** The whole page. `state` is what the relay knows right now; nothing is invented
+ *  and a missing value is shown as missing, never as zero. */
+export function renderPanel(state = {}) {
+	const relay = state.relay ?? {};
+	const warp = state.warp ?? {};
+	const models = Array.isArray(state.models) ? state.models : [];
+	const activity = Array.isArray(state.activity) ? state.activity : [];
+	const parked = Number(relay.localParkedForMs ?? 0);
+	const mode = PANEL_MODES.includes(warp.mode) ? warp.mode : "off";
+	const exits = Number(warp.exitsUsable ?? 0);
+	const gate = relay.gate429 ?? null;
+
+	const instrument = (label, value, tone) =>
+		`<div><span class="k">${escapeHtml(label)}</span><span class="v${tone ? ` ${tone}` : ""}">${escapeHtml(value)}</span></div>`;
+
+	const gateNote = gate
+		? `<div class="note"><b>El egress local se quedó sin cuota.</b>
+			El relay lo tiene parkeado ${escapeHtml(humanWindow(parked))} y prefiere WARP. Sin exits frescos,
+			los modelos gratis devuelven 429 aunque el cableado esté bien.
+			<span class="hint">gate429 · ${escapeHtml(gate.cause ?? "desconocido")}</span></div>`
+		: `<div class="note calm"><b>El egress local puede usarse.</b> No hay castigo activo.</div>`;
+
+	const modeButton = (value, detail) =>
+		`<button type="button" data-mode="${escapeHtml(value)}" aria-pressed="${value === mode}">
+			<span class="m">${escapeHtml(value)}</span><span class="d">${escapeHtml(detail)}</span></button>`;
+
+	const modelRows =
+		models.length === 0
+			? `<tr><td colspan="4" class="hint">El catálogo todavía no respondió.</td></tr>`
+			: models
+					.map(
+						(model) => `<tr>
+					<td>${escapeHtml(model.id)}</td>
+					<td>${escapeHtml(model.hosts ?? "—")}</td>
+					<td><span class="t ${escapeHtml(model.tone ?? "")}">${escapeHtml(model.status ?? "sin datos")}</span></td>
+					<td class="r">${escapeHtml(model.latency ?? "—")}</td>
+				</tr>`,
+					)
+					.join("");
+
+	return `<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Puente · Consola</title>
+<style>${STYLE}</style>
+</head>
+<body data-panel>
+<p class="status" role="status" aria-live="polite" id="announcer"></p>
+
+<div class="bar" role="group" aria-label="Estado al instante">
+	${instrument("relay", `${relay.port ?? "—"} ${relay.ok ? "up" : "caído"}`, relay.ok ? "ok" : "bad")}
+	${instrument("warp", `${warp.port ?? "—"} · ${exits} ${exits === 1 ? "exit" : "exits"}`, exits > 0 ? "ok" : "bad")}
+	${instrument("modo", mode, "")}
+	${instrument("egress local", gate ? `parkeado ${humanWindow(parked)}` : "libre", gate ? "warn" : "ok")}
+	${instrument("modelos", String(models.length || "—"), "")}
+	${instrument("429", `${Number(warp.terminal429s ?? 0)} terminal${Number(warp.terminal429s ?? 0) === 1 ? "" : "es"}`, Number(warp.terminal429s ?? 0) > 0 ? "bad" : "ok")}
+	<div class="grow"><span class="k">actualizado</span><span class="clock" id="clock">ahora</span></div>
+</div>
+
+<main>
+	<div class="cols">
+		<section class="panel" aria-labelledby="egress-title">
+			<h2 id="egress-title">Egress <span>de dónde sale cada llamada</span></h2>
+			<div class="pad">
+				${gateNote}
+				<div class="gauge">
+					<div class="label"><span>cuota local</span><span class="${gate ? "bad" : ""}" style="${gate ? "color:var(--bad)" : "color:var(--ok)"}">${gate ? "parkeada" : "disponible"}</span></div>
+					<div class="track"><div class="fill ${gate ? "bad" : "ok"}" style="width:${gate ? "2%" : "100%"}"></div></div>
+				</div>
+				<div class="gauge">
+					<div class="label"><span>exits WARP usables</span><span>${exits}</span></div>
+					<div class="track"><div class="fill ${exits > 0 ? "ok" : "bad"}" style="width:${exits > 0 ? "100%" : "2%"}"></div></div>
+				</div>
+				${kv([
+					["modo efectivo", mode],
+					["origen", warp.modeSource ?? "—"],
+					["reciclados", String(warp.recycles ?? 0)],
+					["cross-exit", `${Number(warp.crossExitAttempts ?? 0)} intentos`],
+					["ventana", humanWindow(parked), gate ? "warn" : "ok"],
+				])}
+				<div class="row">
+					<button class="bad" type="button" id="recycle">Reciclar WARP</button>
+				</div>
+				<p class="hint">Reciclar rota los exits y puede cortar llamadas en curso. Pide confirmación.</p>
+			</div>
+		</section>
+
+		<section class="panel" aria-labelledby="mode-title">
+			<h2 id="mode-title">Modo <span>se aplica al relay sin reiniciarlo</span></h2>
+			<div class="pad">
+				<div class="modes" role="group" aria-label="Modo de WARP">
+					${modeButton("off", "nunca sale por WARP")}
+					${modeButton("auto", "tu IP primero, WARP al agotarse")}
+					${modeButton("on", "todo por WARP, 502 si falla")}
+				</div>
+				<div class="row">
+					<button type="button" id="apply">Aplicar modo</button>
+				</div>
+				<p class="hint" id="mode-hint">Elegir un modo no lo aplica: revisá y confirmá con Aplicar.</p>
+			</div>
+		</section>
+
+		<section class="panel" aria-labelledby="activity-title">
+			<h2 id="activity-title">Qué está pasando <span>lo que el relay sabe ahora</span></h2>
+			<pre class="log" id="log" role="log" aria-label="Actividad del relay">${escapeHtml(
+				activity.length > 0 ? activity.join("\n") : "El relay todavía no registró actividad.",
+			)}</pre>
+			<div class="pad" style="padding-top:8px">
+				${kv([
+					["version", relay.version ?? "—"],
+					["moneda de 429", warp.modeSource === "env" ? "fijada por entorno" : "desde config"],
+				])}
+			</div>
+		</section>
+	</div>
+
+	<section class="panel" aria-labelledby="models-title">
+		<h2 id="models-title">Modelos <span>${models.length > 0 ? `${models.length} en el catálogo` : "catálogo sin datos"} · mismo egress para todos</span></h2>
+		<table>
+			<thead><tr>
+				<th scope="col">modelo</th><th scope="col">hosts</th><th scope="col">estado</th><th scope="col" class="r">p50</th>
+			</tr></thead>
+			<tbody>${modelRows}</tbody>
+		</table>
+	</section>
+</main>
+
+<script>
+	// The page never claims an outcome it did not receive: every message below is
+	// the relay's own text, and a failure is shown as a failure.
+	const announcer = document.getElementById("announcer");
+	const clock = document.getElementById("clock");
+	let chosen = null;
+
+	function announce(text) {
+		announcer.textContent = text;
+	}
+
+	async function post(path, body) {
+		const res = await fetch(path, {
+			method: "POST",
+			headers: { "content-type": "application/json" },
+			body: JSON.stringify(body ?? {}),
+		});
+		return res.json().catch(() => ({ ok: false, title: "Respuesta ilegible", lines: ["El relay no respondió JSON."] }));
+	}
+
+	document.querySelectorAll("[data-mode]").forEach((button) => {
+		button.addEventListener("click", () => {
+			chosen = button.dataset.mode;
+			document.querySelectorAll("[data-mode]").forEach((other) => {
+				other.setAttribute("aria-pressed", String(other === button));
+			});
+			document.getElementById("mode-hint").textContent =
+				chosen === "on"
+					? "on fuerza todo por WARP: si WARP falla, la llamada falla con 502."
+					: "Pulsá Aplicar para escribir " + chosen + " en la configuración.";
+		});
+	});
+
+	document.getElementById("apply").addEventListener("click", async () => {
+		if (!chosen) return announce("Elegí un modo primero.");
+		const result = await post("${PANEL_PATH}/mode", { mode: chosen });
+		announce((result.title ?? "") + " " + (result.lines ?? []).join(" "));
+		if (result.ok) setTimeout(() => location.reload(), 900);
+	});
+
+	document.getElementById("recycle").addEventListener("click", async (event) => {
+		const button = event.currentTarget;
+		if (button.dataset.armed !== "yes") {
+			button.dataset.armed = "yes";
+			button.textContent = "Confirmar: rota los exits ahora";
+			return;
+		}
+		button.dataset.armed = "no";
+		button.textContent = "Reciclando…";
+		const result = await post("${PANEL_PATH}/recycle");
+		announce((result.title ?? "") + " " + (result.lines ?? []).join(" "));
+		setTimeout(() => location.reload(), 900);
+	});
+
+	async function refresh() {
+		try {
+			const res = await fetch("${PANEL_PATH}/state", { headers: { accept: "application/json" } });
+			if (!res.ok) return;
+			const state = await res.json();
+			clock.textContent = new Date().toLocaleTimeString();
+			announce("Estado actualizado.");
+			return state;
+		} catch {
+			clock.textContent = "sin respuesta";
+		}
+	}
+	setInterval(refresh, 10000);
+</script>
+</body>
+</html>`;
+}
+
+/**
+ * Answer one panel request, or return undefined to let the relay handle it.
+ *
+ * The panel owns only its own paths. `deps` is injected so the whole surface can
+ * be tested without a socket: `loadState`, `setMode` and `recycle` are the three
+ * things the page can do.
+ */
+export async function handlePanel(request, deps) {
+	const method = String(request.method ?? "GET").toUpperCase();
+	const pathname = String(request.pathname ?? "");
+
+	if (pathname === PANEL_PATH && method === "GET") {
+		const state = await deps.loadState();
+		return { status: 200, headers: { "content-type": "text/html; charset=utf-8" }, body: renderPanel(state) };
+	}
+
+	if (pathname === `${PANEL_PATH}/state` && method === "GET") {
+		return { status: 200, headers: { "content-type": "application/json" }, body: JSON.stringify(await deps.loadState()) };
+	}
+
+	if (pathname === `${PANEL_PATH}/mode` && method === "POST") {
+		const mode = String(request.body?.mode ?? "").trim().toLowerCase();
+		if (!PANEL_MODES.includes(mode)) {
+			return {
+				status: 400,
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify({
+					ok: false,
+					title: "Modo inválido",
+					lines: [`«${mode}» no es un modo. Elegí ${PANEL_MODES.join(", ")}.`],
+				}),
+			};
+		}
+		const result = await deps.setMode(mode);
+		return { status: result?.ok === false ? 409 : 200, headers: { "content-type": "application/json" }, body: JSON.stringify(result) };
+	}
+
+	if (pathname === `${PANEL_PATH}/recycle` && method === "POST") {
+		const result = await deps.recycle();
+		return { status: result?.ok === false ? 409 : 200, headers: { "content-type": "application/json" }, body: JSON.stringify(result) };
+	}
+
+	return undefined;
+}

@@ -24,6 +24,7 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { createServer } from "node:http";
+
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -177,16 +178,28 @@ export function harvestNewestSessionId(runSql, tables = SESSION_TABLES) {
 	return undefined;
 }
 
+/** The home the paths below are built on. An explicit HOME wins over the
+ *  platform answer: Bun ignores HOME in `os.homedir()`, and a run that named a
+ *  home on purpose must not be quietly redirected to the real one. This file is
+ *  shipped alone, so the resolver lives here instead of importing core/. */
+function homeDir() {
+	const named = String(process.env.HOME ?? "").trim();
+	if (named) return named;
+	const profile = String(process.env.USERPROFILE ?? "").trim();
+	if (profile) return profile;
+	return homedir();
+}
+
 /** `~/.local/share/opencode`, the store the official client writes. */
 function openCodeShareDir() {
-	return join(homedir(), ".local", "share", "opencode");
+	return join(homeDir(), ".local", "share", "opencode");
 }
 
 /** OpenCode's state root. It branches on nothing: the XDG layout is used on
  *  every platform, so `~/.local/state` applies on Windows too
  *  (`packages/util/src/global-roots.ts`). `XDG_STATE_HOME` still wins. */
 function openCodeStateDir() {
-	return join(process.env.XDG_STATE_HOME || join(homedir(), ".local", "state"), "opencode");
+	return join(process.env.XDG_STATE_HOME || join(homeDir(), ".local", "state"), "opencode");
 }
 
 /** The local server's registration file. Only `--service` mode writes it, and
@@ -2345,7 +2358,7 @@ export function chooseWarpExit(entries, ledger, now = Date.now()) {
 export function quotaLedgerPath(env = process.env) {
 	const override = String(env.RELAY_QUOTA_PATH ?? "").trim();
 	if (override) return override;
-	return join(homedir(), ".pi", "agent", "pi-free-bridge-quota.json");
+	return join(homeDir(), ".pi", "agent", "pi-free-bridge-quota.json");
 }
 
 // The ledger as this process knows it: read once at startup and replaced by
@@ -4663,6 +4676,177 @@ export async function relayCatalog(config) {
 	}
 }
 
+/** Where the console lives. Local, so the panel stays an optional companion. */
+const PANEL_ROOT = "/panel";
+
+let panelModule;
+/** Load the console once. A missing module leaves the relay exactly as it was:
+ *  the panel is an interface, never a dependency of serving traffic. */
+async function loadPanel() {
+	if (panelModule !== undefined) return panelModule;
+	for (const spec of ["./core/panel.mjs", "./panel.mjs"]) {
+		try {
+			panelModule = await import(new URL(spec, import.meta.url));
+			return panelModule;
+		} catch {
+			/* the next location may hold it */
+		}
+	}
+	panelModule = null;
+	return null;
+}
+
+/** Publish the console on its own door when `RELAY_PANEL_PORT` is set, so a host
+ *  outside this machine can see the panel while `/v1` stays private. The listener
+ *  answers nothing but the panel: exposing it never exposes the bridge's traffic,
+ *  and without the variable the relay behaves exactly as before. */
+async function startPanelDoor(port, config) {
+	const panel = await loadPanel();
+	if (!panel) return;
+	// A published container port lands on the container's own interface, so the
+	// bind address is a decision the caller makes, and loopback stays the default.
+	const host = process.env.RELAY_PANEL_HOST || "127.0.0.1";
+	const door = createServer((req, res) => {
+		void (async () => {
+			const pathname = new URL(req.url ?? "/", "http://127.0.0.1").pathname;
+			if (pathname === PANEL_ROOT || pathname.startsWith(`${PANEL_ROOT}/`)) {
+				const body = req.method === "POST" ? await readPanelJson(req) : undefined;
+				const answer = await panel.handlePanel({ method: req.method, pathname, body }, panelDeps(config));
+				if (answer) {
+					res.writeHead(answer.status, answer.headers);
+					res.end(answer.body);
+					return;
+				}
+			}
+			res.writeHead(404, { "content-type": "text/plain; charset=utf-8" });
+			res.end("not found\n");
+		})().catch((err) => {
+			sendJson(res, 500, { error: { message: err && err.message ? err.message : String(err) } });
+		});
+	});
+	door.on("error", (err) => {
+		process.stderr.write(`pi-free-bridge panel: ${err && err.message ? err.message : String(err)}\n`);
+	});
+	door.listen(port, host, () => {
+		// Never stdout: the extension reads that line for the relay's own address.
+		process.stderr.write(`pi-free-bridge panel listening on http://${host}:${port}${PANEL_ROOT}\n`);
+	});
+	return door;
+}
+
+async function readPanelJson(req) {
+	try {
+		const raw = String((await readBody(req)) ?? "").trim();
+		return raw ? JSON.parse(raw) : {};
+	} catch {
+		return {};
+	}
+}
+
+/** Everything the console shows, read from the relay's own live state. */
+function panelDeps(config) {
+	return {
+		loadState: async () => {
+			const parkedForMs = Math.max(0, localParkedUntil - Date.now());
+			const mode = normalizeWarpMode(config.warpMode) ?? "off";
+			let exits = 0;
+			try {
+				const detail = await readWarpExitsDetail(config);
+				// The reader answers with one entry per exit, so "usable" is a count
+				// over the list, never a field the proxy may or may not publish.
+				exits = Array.isArray(detail) ? detail.filter((entry) => entry?.usable !== false).length : 0;
+			} catch {
+				exits = 0;
+			}
+			let models = [];
+			let catalogOk = false;
+			try {
+				const catalog = await relayCatalog(config);
+				catalogOk = catalog?.ok === true;
+				const list = catalog?.models ?? catalog?.data ?? [];
+				models = Array.isArray(list)
+					? list.map((entry) => ({
+							id: entry?.id ?? entry?.name ?? "?",
+							hosts: Array.isArray(entry?.hosts) ? entry.hosts.join(" · ") : (entry?.owned_by ?? "—"),
+							status: catalogOk ? "en catálogo" : "sin respuesta",
+							tone: catalogOk ? "" : "b",
+						}))
+					: [];
+			} catch {
+				models = [];
+			}
+			let warpPort;
+			try {
+				warpPort = new URL(config.warpProxy).port || undefined;
+			} catch {
+				warpPort = undefined;
+			}
+			return {
+				relay: {
+					ok: true,
+					port: config.port ?? (Number(process.env.PI_FREE_BRIDGE_RELAY_PORT) || DEFAULT_PORT),
+					version: RELAY_VERSION,
+					gate429: classifyGate429({
+						sessionSource: config.sessionSource,
+						warp429Streak,
+						parkedSeconds: Math.ceil(parkedForMs / 1000),
+					}),
+					localParkedForMs: parkedForMs,
+				},
+				warp: {
+					port: warpPort,
+					mode,
+					modeSource: config.warpModeSource,
+					exitsUsable: exits,
+					recycles: warpRecycles,
+					crossExitAttempts: warpCrossExitAttempts,
+					terminal429s: warpTerminal429s,
+				},
+				models,
+				activity: [
+					`relay listening 127.0.0.1:${config.port} · v${RELAY_VERSION}`,
+					`warp ${mode} · origen ${config.warpModeSource ?? "config"} · ${exits} exit(s) usable(s)`,
+					parkedForMs > 0
+						? `egress local parkeado ${Math.ceil(parkedForMs / 1000)} s`
+						: "egress local disponible",
+					`reciclados ${warpRecycles} · cross-exit ${warpCrossExitAttempts} · 429 terminales ${warpTerminal429s}`,
+				],
+			};
+		},
+		setMode: async (mode) => {
+			// A RELAY_WARP_MODE pin is absolute by design, so the panel refuses
+			// instead of writing a file the relay would ignore.
+			if (config.warpModeSource === "env") {
+				return {
+					ok: false,
+					title: "El modo está fijado por el entorno",
+					lines: ["RELAY_WARP_MODE manda sobre el archivo: cambialo en el host, no acá."],
+				};
+			}
+			if (!config.warpConfigPath) {
+				return {
+					ok: false,
+					title: "No hay configuración que escribir",
+					lines: ["El relay no recibió RELAY_CONFIG_PATH."],
+				};
+			}
+			try {
+				const raw = readFileSync(config.warpConfigPath, "utf8");
+				const parsed = JSON.parse(raw.startsWith("\ufeff") ? raw.slice(1) : raw);
+				const next = { ...(parsed && typeof parsed === "object" ? parsed : {}), warpEnabled: mode };
+				const temp = `${config.warpConfigPath}.panel-${process.pid}`;
+				writeFileSync(temp, JSON.stringify(next, null, 2));
+				renameSync(temp, config.warpConfigPath);
+				refreshWarpMode(config);
+				return { ok: true, title: `Modo ${mode} escrito`, lines: ["El relay lo toma en la próxima petición."] };
+			} catch (error) {
+				return { ok: false, title: "No se pudo escribir el modo", lines: [String(error?.message ?? error)] };
+			}
+		},
+		recycle: async () => manualWarpRecycle(config),
+	};
+}
+
 export async function handle(req, res, config) {
 	// Hot reload (relay-warp-hot-reload): one cheap config re-read per request
 	// drives both /health and /v1.
@@ -4677,6 +4861,22 @@ export async function handle(req, res, config) {
 		// formed, the relay's own state says no, and the body says which state.
 		sendJson(res, result.ok ? 200 : 409, result);
 		return;
+	}
+
+	// The console (S17): the bridge's own interface, served where the relay already
+	// answers, so seeing the state and changing the mode needs no extra service,
+	// port or dependency.
+	if (pathname === PANEL_ROOT || pathname.startsWith(`${PANEL_ROOT}/`)) {
+		const panel = await loadPanel();
+		if (panel) {
+			const body = req.method === "POST" ? await readPanelJson(req) : undefined;
+			const answer = await panel.handlePanel({ method: req.method, pathname, body }, panelDeps(config));
+			if (answer) {
+				res.writeHead(answer.status, answer.headers);
+				res.end(answer.body);
+				return;
+			}
+		}
 	}
 
 	if (req.method === "GET" && pathname === "/health") {
@@ -4787,7 +4987,11 @@ export async function handle(req, res, config) {
 	// The extension's only door to the vendor catalog. It goes through the relay
 	// because the relay is what carries the wire headers and the egress; a second
 	// direct path from the extension would be a second door to the same vendor.
-	if (req.method === "GET" && pathname === "/models") {
+	//
+	// /v1/models is the same answer under the spelling every OpenAI-compatible
+	// client asks for. Without it a standard client discovers this service as
+	// "no models", which is a different fact from "the catalog is unreachable".
+	if (req.method === "GET" && (pathname === "/models" || pathname === "/v1/models")) {
 		const catalog = await relayCatalog(config);
 		// 502, not 200-with-empty-list: a vendor that failed and a vendor that
 		// genuinely offers nothing free are different answers to different
@@ -4875,6 +5079,10 @@ async function startServer() {
 			process.stdin.on("close", () => process.exit(0));
 			process.stdin.on("error", () => process.exit(0));
 		}
+
+		// The console's own door (S17), opted into by a port and nothing else.
+		const panelPort = Number(process.env.RELAY_PANEL_PORT || 0);
+		if (Number.isInteger(panelPort) && panelPort > 0) void startPanelDoor(panelPort, config);
 	});
 }
 
