@@ -16,7 +16,7 @@ import { EventEmitter } from "node:events";
 import { Readable } from "node:stream";
 import test from "node:test";
 
-import { forward } from "../relay.mjs";
+import { forward, relayCatalog } from "../relay.mjs";
 
 // ---------------------------------------------------------------------------
 // Harness
@@ -84,6 +84,9 @@ function installUpstream({ catalog = () => sseJson(upstreamCatalog()), chat = ()
 			url: String(url),
 			method: String(opts.method ?? "GET").toUpperCase(),
 			body: opts.body,
+			// Recorded so "the read was cancelled" is an observation, not an
+			// inference about a socket nobody kept a handle on.
+			signal: opts.signal,
 		};
 		calls.push(call);
 		if (call.url === CATALOG_URL) return catalog(call);
@@ -448,6 +451,147 @@ test("forward: a catalog that settles after the deadline changes nothing (S4)", 
 		assert.deepEqual(escaped, [], "the abandoned read escapes nothing");
 	} finally {
 		process.off("unhandledRejection", onUnhandled);
+		upstream.restore();
+	}
+});
+
+// ---------------------------------------------------------------------------
+// T3 — the deadline aborts the read instead of leaving it behind
+// ---------------------------------------------------------------------------
+
+/** A catalog read that never answers on its own, and records the signal it was
+ *  handed plus the abort it observed. A stub that settles on abort is closer to
+ *  a real `fetch`, which rejects the abandoned request with an AbortError.
+ *
+ *  It answers with the REAL catalog on abort on purpose: if an aborted read
+ *  could ever be applied, this gif would be refused and the fail-open assertion
+ *  below would say so. */
+function stalledCatalog() {
+	const reads = [];
+	const read = (call) => {
+		const entry = { signal: call.signal, aborts: 0, abortedAt: undefined };
+		reads.push(entry);
+		return new Promise((resolve) => {
+			call.signal?.addEventListener("abort", () => {
+				entry.aborts += 1;
+				entry.abortedAt = Date.now();
+				resolve(sseJson(upstreamCatalog()));
+			});
+		});
+	};
+	return { reads, read };
+}
+
+/** One macrotask, so a rejection raised during the request would have been
+ *  reported before the assertions below read the list. */
+const nextTurn = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+test("forward: the deadline aborts the catalog read (T3)", { timeout: 15000 }, async () => {
+	// The deadline bounds the client's wait (S4). On its own it does not end the
+	// read: the socket and the work would outlive the request that gave up on
+	// them. The abort is what ends them.
+	const catalog = stalledCatalog();
+	const upstream = installUpstream({ catalog: catalog.read });
+	const escaped = [];
+	const onUnhandled = (reason) => escaped.push(reason);
+	process.on("unhandledRejection", onUnhandled);
+	let thrown;
+	let res;
+	try {
+		try {
+			res = await send({ model: "nemotron-3.5-super-vl-free", parts: [imagePart(GIF)] });
+		} catch (err) {
+			thrown = err;
+		}
+		await nextTurn();
+
+		assert.equal(catalog.reads.length, 1, "the guard read the catalog once");
+		assert.ok(catalog.reads[0].signal, "the read is asked for with a signal it can be cancelled through");
+		assert.equal(catalog.reads[0].aborts, 1, "the catalog fetch observes exactly one abort");
+		assert.equal(thrown, undefined, "an aborted read is a `return` inside relayCatalog, never a throw (S3)");
+		assert.deepEqual(escaped, [], "the aborted read escapes nothing as an unhandled rejection");
+		assert.equal(res.status, 200, "the aborted read fails open, exactly as an unreadable catalog does");
+		assert.deepEqual(res.raw(), SSE);
+		assert.equal(upstream.chatCalls().length, 1, "and the request is still forwarded");
+	} finally {
+		process.off("unhandledRejection", onUnhandled);
+		upstream.restore();
+	}
+});
+
+test("forward: a catalog that answers in time is never aborted (T3)", { timeout: 15000 }, async () => {
+	// The abort exists for the read that outlived the deadline, and for nothing
+	// else. This catalog answers in time and WOULD refuse the gif, so a 415 is
+	// what a read cut short by a racing abort could not produce.
+	const observed = { abortedWhileInFlight: undefined, signal: undefined };
+	const upstream = installUpstream({
+		catalog: (call) => {
+			observed.signal = call.signal;
+			return new Promise((resolve) => {
+				setTimeout(() => {
+					observed.abortedWhileInFlight = call.signal ? call.signal.aborted : null;
+					resolve(sseJson(upstreamCatalog()));
+				}, 5);
+			});
+		},
+	});
+	try {
+		const res = await send({ model: "nemotron-3.5-super-vl-free", parts: [imagePart(GIF)] });
+
+		assert.ok(observed.signal, "a cancellable read is what the guard asks for");
+		assert.equal(observed.abortedWhileInFlight, false, "the read reached its own answer, never cut short");
+		assert.equal(res.status, 415, "and its answer applied: the undeclared gif is still refused (S1)");
+		assert.equal(upstream.chatCalls().length, 0);
+	} finally {
+		upstream.restore();
+	}
+});
+
+test("forward: overlapping requests never share a catalog abort controller (T3)", { timeout: 20000 }, async () => {
+	// A shared controller is a defect that only surfaces under load: the first
+	// request's deadline would cancel the second request's read, which would
+	// then fail open on a catalog it never got to see. Per request, always.
+	const catalog = stalledCatalog();
+	const upstream = installUpstream({ catalog: catalog.read });
+	try {
+		const [first, second] = await Promise.all([
+			send({ model: "nemotron-3.5-super-vl-free", parts: [imagePart(GIF)] }),
+			send({ model: "nemotron-3.5-super-vl-free", parts: [imagePart(PNG)] }),
+		]);
+
+		assert.equal(catalog.reads.length, 2, "each request read the catalog for itself");
+		assert.notEqual(catalog.reads[0].signal, catalog.reads[1].signal, "each request brings its own controller");
+		assert.deepEqual(
+			catalog.reads.map((read) => read.aborts),
+			[1, 1],
+			"each expiry aborts its own read, and only its own",
+		);
+		assert.equal(first.status, 200, "both requests fail open on their own stalled read");
+		assert.equal(second.status, 200);
+		assert.equal(upstream.chatCalls().length, 2, "and both are forwarded");
+	} finally {
+		upstream.restore();
+	}
+});
+
+test("relayCatalog: the /models routes still pass no signal (T3)", async () => {
+	// `/models` and `/v1/models` answer through this same function and ask for no
+	// cancellation, so their outbound init stays exactly today's: same call, no
+	// signal, same catalog.
+	const upstream = installUpstream();
+	try {
+		const catalog = await relayCatalog(CONFIG);
+
+		assert.equal(catalog.ok, true);
+		assert.deepEqual(
+			catalog.models.map((model) => model.id),
+			["bare-token-free", "deepseek-v4.1-flash-free", "flint-v1.1-free", "nemotron-3.5-super-vl-free"],
+		);
+		const calls = upstream.catalogCalls();
+		assert.equal(calls.length, 1);
+		assert.equal(calls[0].method, "GET");
+		assert.equal(calls[0].signal, undefined, "no signal, so nothing can abort the route's read");
+	} finally {
 		upstream.restore();
 	}
 });
