@@ -253,7 +253,7 @@ No tienen código de migración, así que no pueden dejar la máquina a medias.
 | T2b1 | **La copia del estado**, como módulo `core/migrate.mjs` y con tests, **sin cablear al arranque**. Copia `stateDir` → `stateDir` nuevo verificando el resultado, tolera un registro de IPs cortado, no borra nada, y se puede reintentar. Cero riesgo vivo: nadie la llama todavía. | S15 | writer | hecho — 512 líneas + 10 tests. 450 + 19 + 24 + 16 + 21 + 10, `index.ts` sin tocar, 181 nombres de 0.7.5 ninguno perdido. |
 | T2b2 | **Todo sigue al puntero, sin cambiar nada observable**: la ruta de la config se deriva del puntero (`stateDir` legacy → el JSON viejo, por compatibilidad S7; `stateDir` canónico → `<stateDir>/config.json`) y `RELAY_SCRIPT` resuelve a `<stateDir>/relay.mjs` si existe, si no al del paquete. Hoy el puntero dice legacy, así que el comportamiento no cambia: es lo que hace que T2b3 sea un solo interruptor. | S7, S15, L19 | writer | hecho — 450 + 22 + 24 + 16 + 25 + 10. Prueba de cero cambio contra el HOME real: config `~/.pi/agent/pi-free-bridge.json` y script del paquete, los dos idénticos a antes. |
 | T2b3 | **Encender la migración**, al arrancar y sólo si hay migración pendiente. Cuatro obligaciones: (a) copiar con `copyStateLayout`; (b) copiar aparte el ledger hermano `~/.pi/agent/pi-free-bridge-quota.json`, que la copia del directorio no ve (L22); (c) reescribir `relayBin` y `warpBin` a las rutas nuevas **sólo después** de una copia verificada, o el layout viejo queda cargando para siempre; (d) escribir con `patchPointerConfig`, no con el escritor genérico, o se borran `version` y `stateDir` (L23). Sin borrar nada, sin tocar el relay. | S15, L22, L23 | writer | hecho — `core/state.mjs` (`repointStateDir`), `core/migrate.mjs` (`migrateLegacyState`), `index.ts` (arranque) y los tres resolvedores de directorio. 451 + 103 tests + gate + settings. Dos blockers de la verificación independiente cerrados: `fetchRelayHealth` ya no descarta `quotaLedger` (S15.5), e `index.ts` ya no hardcodea los directorios legacy (S7). |
-| T3 | Paquete `packages/opencode/`: adaptador que registra modelos con `ctx.provider.transform` y maneja el relay. **No incluye código de migración.** | S3, S4, S5, S8, S12 | writer | pendiente |
+| T3 | Paquete `packages/opencode/`: adaptador que registra modelos con `ctx.provider.transform` y maneja el relay. **No incluye código de migración.** | S3, S4, S5, S8, S12 | writer | hecho — 14 tests en `packages/opencode/test/`. Sin subagentes (proveedor caído): verificado inline 451 + 103 + 14. |
 | T4 | Paquete `packages/cpamc/`: adaptador de CPAMC. Registra los modelos en CPAMC por config, dispara recycle y muestra estado por HTTP. Funciona nativo y en contenedor sin cambiar de código. Sin plugin nativo. | S4, S5, S13, S14 | writer | pendiente |
 | T5 | Empaquetado opcional: imagen Docker de CPAMC con el relay y WARP adentro: `NET_ADMIN`, `/dev/net/tun`, volumen propio para el estado, y arranque del relay al levantar. Primero un spike que pruebe que WARP arranca en un contenedor. | S13 | writer | pendiente |
 | T6 | Alias `GET /v1/models` en el relay, para que los clientes OpenAI-compatible encuentren el catálogo. | S13 | inline | hecho — 450/450. `GET /v1/models` cae en la misma rama que `/models`; el test fija que las dos rutas responden el mismo catálogo. |
@@ -540,3 +540,45 @@ type` (`WarpTarget`, `SwapDeps`, `RelayCommand`, …). Los valores en runtime es
 (87 de 0.7.5, ninguno perdido) y el paquete no publica `main` ni `types` —`pi.extensions` es la
 única entrada—, así que nadie puede importarlos hoy. Queda anotado, no arreglado acá: reabrir
 T2b3 por higiene de tipos habría inflado el slice.
+
+**L25** — T3 hecho, inline: los subagentes quedaron inutilizables a mitad de camino. Primero el
+worker se comió un 429 de cuota, después `gentle-ai-verify` falló con «Model not found» y las dos
+exploraciones murieron con `antigravity pool paused after TOS_VIOLATION`. Así que el mapeo de la
+API de opencode y la escritura del adaptador los hice yo, con presupuesto de lectura acotado.
+
+**Lo que la API de opencode 2.0.4 realmente dice** (leído de los `.d.ts` instalados en
+`~/.config/opencode/node_modules/@opencode/`, no de memoria):
+
+- `@opencode/plugin` exporta `define()` y el contrato es `Plugin { id, setup(ctx) }`. `setup`
+  devuelve un `Cleanup`, que es cómo se desregistra al recargar.
+- Registrar modelos es `ctx.provider.transform(cb)`. El editor que llega al callback tiene `add`,
+  `update`, `remove`, `list`, `get` y `models.set/update/remove`.
+- Un provider nuevo se crea con `add({ info, models })`, y las dos piezas se construyen con los
+  constructores del schema: `Provider.Info.empty(id)` y `Model.Info.default(providerID, id)`. Eso
+  es exactamente lo que hace `models-dev.ts` en opencode, así que no inventamos shapes.
+- Para que el host hable con el relay: `provider.package = "@opencode/ai/providers/openai-compatible"`
+  y `provider.settings = { baseURL, provider, apiKey }`, más `activation: "enabled"` (un provider
+  inactivo se registra pero no se ofrece en sesión).
+
+**El adaptador quedó en tres módulos, y esa separación es la que lo hace testeable:**
+
+| Archivo | Qué hace | Se prueba |
+| --- | --- | --- |
+| `src/models.mjs` | catálogo del relay → provider + modelos | sí, con un editor falso y un schema falso |
+| `src/control.mjs` | asegurar relay, `/health`, `POST /warp/recycle` | sí, con todo inyectado |
+| `src/plugin.mjs` | el `define({ id, setup })` que carga opencode | sólo estructural: no se puede importar sin `@opencode/plugin` |
+
+Los tres casos del catálogo son distintos a propósito: `unavailable` (no se pudo leer) **no borra**
+lo registrado, porque un 429 no es un catálogo vacío; `empty` (leyó y no hay libres) no inventa un
+provider con cero modelos; `applied` deja el editor igual al catálogo, incluido dar de baja un
+modelo que el relay dejó de publicar.
+
+**Hueco conocido y anotado:** `plugin.mjs` no tiene test de import, porque `@opencode/plugin` no
+está instalado en este repo. Lo cubre un test estructural (que importe `define` del paquete
+oficial, que use `ctx.provider.transform`, que declare el id) y el arranque real de opencode, que
+es la verificación que falta cuando quieras probarlo en la máquina.
+
+**Pendiente antes de publicar:** cómo viaja este paquete. Hoy `packages/opencode/` importa el core
+por ruta relativa (`../../../core/relay.mjs`) y el `files` del paquete raíz ya incluye `packages`,
+así que viaja dentro de `pi-free-bridge`. Publicarlo como paquete npm propio exige decidir si el
+core sale también como dependencia; es una decisión de entrega, no de código.

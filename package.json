@@ -31,7 +31,8 @@
     "core",
     "relay.mjs",
     "README.md",
-    "LICENSE"
+    "LICENSE",
+    "packages"
   ],
   "type": "module",
   "peerDependencies": {
