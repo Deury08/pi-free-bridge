@@ -1,0 +1,372 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Puente · Sala de control</title>
+<style>
+	:root {
+		--bg: #0b0f14;
+		--panel: #121821;
+		--panel-2: #0f151d;
+		--line: #1f2a37;
+		--text: #e6edf3;
+		--muted: #8b98a5;
+		--dim: #5d6b7a;
+		--accent: #10b981;
+		--accent-dim: #065f46;
+		--warn: #f59e0b;
+		--danger: #ef4444;
+		--mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+		--sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+	}
+	* { box-sizing: border-box; }
+	html, body { margin: 0; height: 100%; }
+	body {
+		background: var(--bg);
+		color: var(--text);
+		font: 14px/1.5 var(--sans);
+		display: grid;
+		grid-template-columns: 232px 1fr;
+		min-height: 100vh;
+	}
+	a { color: inherit; }
+	:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+
+	/* ---------- rail ---------- */
+	.rail {
+		background: var(--panel-2);
+		border-right: 1px solid var(--line);
+		padding: 18px 14px;
+		display: flex;
+		flex-direction: column;
+		gap: 22px;
+	}
+	.brand { display: flex; align-items: center; gap: 10px; padding: 0 6px; }
+	.brand-mark {
+		width: 26px; height: 26px; border-radius: 7px;
+		background: linear-gradient(150deg, var(--accent), #0e7490);
+		display: grid; place-items: center;
+		font: 700 13px var(--mono); color: #04110c;
+	}
+	.brand-name { font-weight: 600; letter-spacing: .2px; }
+	.brand-ver { color: var(--dim); font: 11px var(--mono); }
+	nav ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
+	nav a {
+		display: flex; align-items: center; gap: 9px;
+		padding: 8px 10px; border-radius: 7px;
+		text-decoration: none; color: var(--muted); font-size: 13.5px;
+	}
+	nav a[aria-current="page"] { background: #17212d; color: var(--text); box-shadow: inset 2px 0 0 var(--accent); }
+	nav a:hover { background: #141c26; color: var(--text); }
+	.nav-note { margin-left: auto; font: 11px var(--mono); color: var(--dim); }
+	.rail-foot { margin-top: auto; font: 11px/1.6 var(--mono); color: var(--dim); padding: 0 6px; }
+
+	/* ---------- main ---------- */
+	main { padding: 22px 26px 40px; display: grid; gap: 18px; align-content: start; }
+	header.page { display: flex; align-items: flex-start; justify-content: space-between; gap: 20px; }
+	h1 { font-size: 19px; margin: 0 0 3px; letter-spacing: .2px; }
+	.page-sub { color: var(--muted); font-size: 13px; margin: 0; }
+	.pill {
+		display: inline-flex; align-items: center; gap: 7px;
+		padding: 5px 11px; border-radius: 999px;
+		border: 1px solid var(--line); background: var(--panel);
+		font: 12px var(--mono); color: var(--muted); white-space: nowrap;
+	}
+	.dot { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
+	.pill.warn { color: #fbbf24; border-color: #4a3410; background: #1a1408; }
+	.pill.warn .dot { background: var(--warn); }
+
+	.strip {
+		display: grid; grid-template-columns: repeat(4, minmax(0, 1fr));
+		border: 1px solid var(--line); border-radius: 10px; overflow: hidden;
+		background: var(--panel);
+	}
+	.strip div { padding: 13px 16px; border-right: 1px solid var(--line); }
+	.strip div:last-child { border-right: 0; }
+	.strip .k { color: var(--dim); font-size: 11px; text-transform: uppercase; letter-spacing: .7px; }
+	.strip .v { font: 600 20px/1.35 var(--mono); }
+	.strip .v small { font: 400 12px var(--mono); color: var(--muted); }
+
+	.grid2 { display: grid; grid-template-columns: 1.35fr 1fr; gap: 18px; align-items: start; }
+	.card {
+		background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
+	}
+	.card > h2 {
+		margin: 0; padding: 13px 16px; border-bottom: 1px solid var(--line);
+		font-size: 13px; font-weight: 600; letter-spacing: .3px;
+		display: flex; align-items: center; justify-content: space-between; gap: 12px;
+	}
+	.card > h2 .hint { font: 400 11.5px var(--mono); color: var(--dim); }
+	.card-body { padding: 14px 16px; display: grid; gap: 12px; }
+	.card-body.tight { gap: 9px; }
+
+	.rows { display: grid; gap: 8px; }
+	.row { display: flex; align-items: baseline; justify-content: space-between; gap: 14px; }
+	.row dt { color: var(--muted); font-size: 13px; }
+	.row dd { margin: 0; font: 13px var(--mono); }
+	.rows dl { margin: 0; display: grid; gap: 8px; }
+
+	.alert {
+		border: 1px solid #4a3410; background: #1a1408; color: #fcd34d;
+		border-radius: 8px; padding: 11px 13px; font-size: 13px;
+		display: grid; gap: 5px;
+	}
+	.alert strong { color: #fde68a; font-size: 13px; }
+	.alert span.mono { font: 12px var(--mono); color: #d9b96a; }
+
+	.seg { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+	.seg button {
+		appearance: none; background: var(--panel-2); color: var(--muted);
+		border: 0; border-right: 1px solid var(--line);
+		padding: 7px 14px; font: 12px var(--mono); cursor: pointer;
+	}
+	.seg button:last-child { border-right: 0; }
+	.seg button[aria-pressed="true"] { background: var(--accent-dim); color: #d1fae5; font-weight: 600; }
+	.seg button:hover:not([aria-pressed="true"]) { background: #17212d; color: var(--text); }
+
+	.actions { display: flex; flex-wrap: wrap; gap: 9px; align-items: center; }
+	.btn {
+		appearance: none; cursor: pointer;
+		border: 1px solid var(--line); background: #17212d; color: var(--text);
+		padding: 8px 14px; border-radius: 8px; font-size: 13px;
+	}
+	.btn:hover { background: #1d2937; }
+	.btn.primary { background: var(--accent-dim); border-color: #0b7a5c; color: #d1fae5; }
+	.btn.danger { border-color: #6b2020; color: #fca5a5; background: #1d1113; }
+	.btn small { color: var(--dim); font: 11px var(--mono); }
+	.consequence { color: var(--dim); font: 11.5px/1.5 var(--mono); }
+
+	table { width: 100%; border-collapse: collapse; font-size: 13px; }
+	th, td { text-align: left; padding: 9px 16px; border-bottom: 1px solid var(--line); }
+	th { color: var(--dim); font: 500 11px var(--sans); text-transform: uppercase; letter-spacing: .6px; }
+	td.num { font-family: var(--mono); text-align: right; }
+	tr:last-child td { border-bottom: 0; }
+	tbody tr:hover { background: #151e29; }
+	.tag {
+		display: inline-block; padding: 2px 8px; border-radius: 999px;
+		font: 11px var(--mono); border: 1px solid var(--line); color: var(--muted);
+	}
+	.tag.ok { color: #6ee7b7; border-color: #0b7a5c; background: #06231a; }
+	.tag.park { color: #fcd34d; border-color: #4a3410; background: #1a1408; }
+
+	.log {
+		background: #0a0e13; border: 1px solid var(--line); border-radius: 8px;
+		padding: 11px 13px; font: 12px/1.7 var(--mono); color: #9fb0c0;
+		max-height: 168px; overflow: auto;
+	}
+	.log b { color: var(--accent); font-weight: 600; }
+	.log i { color: var(--dim); font-style: normal; }
+	.log .w { color: var(--warn); }
+
+	@media (max-width: 1080px) {
+		body { grid-template-columns: 1fr; }
+		.rail { flex-direction: row; align-items: center; overflow-x: auto; }
+		.rail-foot { display: none; }
+		.grid2 { grid-template-columns: 1fr; }
+		.strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+	}
+	@media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
+</style>
+</head>
+<body>
+
+<aside class="rail">
+	<div class="brand">
+		<span class="brand-mark" aria-hidden="true">PB</span>
+		<span>
+			<span class="brand-name">Puente</span><br>
+			<span class="brand-ver">relay 0.7.5</span>
+		</span>
+	</div>
+	<nav aria-label="Secciones">
+		<ul>
+			<li><a href="#" aria-current="page">Resumen</a></li>
+			<li><a href="#warp">WARP</a></li>
+			<li><a href="#modelos">Modelos <span class="nav-note">10</span></a></li>
+			<li><a href="#config">Configuración</a></li>
+			<li><a href="#diag">Diagnóstico</a></li>
+		</ul>
+	</nav>
+	<div class="rail-foot">
+		host · 127.0.0.1<br>
+		estado leído hace 4 s
+	</div>
+</aside>
+
+<main>
+	<header class="page">
+		<div>
+			<h1>Sala de control</h1>
+			<p class="page-sub">Relay y WARP de este entorno. Nada de esto sale de loopback.</p>
+		</div>
+		<p class="pill warn" role="status">
+			<span class="dot" aria-hidden="true"></span>
+			Cuota local castigada · 9 h 58 min
+		</p>
+	</header>
+
+	<section class="strip" aria-label="Estado del relay">
+		<div>
+			<div class="k">Relay</div>
+			<div class="v">8788 <small>· activo</small></div>
+		</div>
+		<div>
+			<div class="k">WARP</div>
+			<div class="v">auto <small>· 2 exits</small></div>
+		</div>
+		<div>
+			<div class="k">Modelos</div>
+			<div class="v">10 <small>· gratis</small></div>
+		</div>
+		<div>
+			<div class="k">429 terminales</div>
+			<div class="v">1 <small>· WARP</small></div>
+		</div>
+	</section>
+
+	<div class="grid2">
+		<section class="card" id="warp">
+			<h2>WARP <span class="hint">proxy 127.0.0.1:8789</span></h2>
+			<div class="card-body">
+				<div class="alert">
+					<strong>El egress local se quedó sin cuota.</strong>
+					El relay lo dejó parkeado hasta dentro de 9 h 58 min y prefiere WARP. Sin exits frescos, los
+					modelos gratis devuelven 429 aunque el cableado esté bien.
+					<span class="mono">gate429 · egress_parked</span>
+				</div>
+
+				<div class="rows">
+					<dl>
+						<div class="row"><dt>Modo</dt><dd>auto <span style="color:var(--dim)">(env)</span></dd></div>
+						<div class="row"><dt>Exits usables</dt><dd>2 de 2</dd></div>
+						<div class="row"><dt>Reciclados</dt><dd>4</dd></div>
+						<div class="row"><dt>Intentos cross-exit</dt><dd>5</dd></div>
+						<div class="row"><dt>Reenvíos por 429</dt><dd>0</dd></div>
+					</dl>
+				</div>
+
+				<div class="actions">
+					<button class="btn danger" type="button" data-confirm="Reciclar rotará los 2 exits. Las llamadas en curso pueden cortarse.">
+						Reciclar WARP
+					</button>
+					<span class="consequence">Pide confirmación · rota los exits</span>
+				</div>
+			</div>
+		</section>
+
+		<section class="card" id="config">
+			<h2>Modo de salida</h2>
+			<div class="card-body">
+				<div class="seg" role="group" aria-label="Modo de WARP">
+					<button type="button" aria-pressed="false">off</button>
+					<button type="button" aria-pressed="true">auto</button>
+					<button type="button" aria-pressed="false">on</button>
+				</div>
+				<p class="consequence" style="margin:0">
+					<b style="color:var(--muted);font-weight:600">auto</b> usa tu IP y cae a WARP cuando la cuota
+					local se agota. <b style="color:var(--muted);font-weight:600">on</b> fuerza todo por WARP, y un
+					fallo devuelve 502 con el diagnóstico. <b style="color:var(--muted);font-weight:600">off</b>
+					nunca sale por WARP.
+				</p>
+				<div class="actions">
+					<button class="btn primary" type="button">Aplicar</button>
+					<button class="btn" type="button">Reiniciar relay <small>reinicia 8788</small></button>
+				</div>
+			</div>
+		</section>
+	</div>
+
+	<section class="card" id="modelos">
+		<h2>Modelos servidos <span class="hint">catálogo del relay · 10</span></h2>
+		<table>
+			<caption class="consequence" style="text-align:left;padding:10px 16px">
+				Última llamada por modelo. El estado es del egress, no del modelo.
+			</caption>
+			<thead>
+				<tr>
+					<th scope="col">Modelo</th>
+					<th scope="col">Hosts</th>
+					<th scope="col">Último resultado</th>
+					<th scope="col" style="text-align:right">Latencia</th>
+				</tr>
+			</thead>
+			<tbody>
+				<tr>
+					<td>flint-v1.1-free</td>
+					<td>Pi · opencode · CPAMC</td>
+					<td><span class="tag park">sin respuesta</span></td>
+					<td class="num">—</td>
+				</tr>
+				<tr>
+					<td>subq-savant-1.4-free</td>
+					<td>Pi · opencode · CPAMC</td>
+					<td><span class="tag park">429 · cuota</span></td>
+					<td class="num">1,4 s</td>
+				</tr>
+				<tr>
+					<td>iceman-free</td>
+					<td>Pi · CPAMC</td>
+					<td><span class="tag park">429 · cuota</span></td>
+					<td class="num">980 ms</td>
+				</tr>
+				<tr>
+					<td>big-pickle</td>
+					<td>opencode</td>
+					<td><span class="tag park">429 · cuota</span></td>
+					<td class="num">1,1 s</td>
+				</tr>
+				<tr>
+					<td colspan="4" class="consequence">
+						Y 6 más en el catálogo. Todos comparten la cuota del egress, así que un 429 es del entorno,
+						no del modelo elegido.
+					</td>
+				</tr>
+			</tbody>
+		</table>
+	</section>
+
+	<section class="card" id="diag">
+		<h2>Actividad <span class="hint">últimas 40 líneas</span></h2>
+		<div class="card-body">
+			<div class="log" role="log" aria-live="polite" aria-label="Actividad del relay">
+				<div><i>14:02:29</i> <b>relay</b> escuchando en http://127.0.0.1:8788/v1</div>
+				<div><i>14:02:32</i> <b>warp</b> túnel arriba · exit warp-18f0d5187c5783dd</div>
+				<div><i>14:02:33</i> <b>warp</b> exits usables: 2</div>
+				<div><i>14:07:11</i> <b>gate</b> 200 subq-savant-1.4-free → 1,4 s</div>
+				<div><i>14:07:44</i> <span class="w">429 flint-v1.1-free · local egress parkeado</span></div>
+				<div><i>14:08:02</i> <b>warp</b> swap accepted · usable=1</div>
+				<div><i>14:08:09</i> <span class="w">429 terminal en todos los exits · cuota de IP</span></div>
+				<div><i>14:08:10</i> <i>el relay deja de reintentar hasta que cambie el egress</i></div>
+			</div>
+		</div>
+	</section>
+</main>
+
+<script>
+	// Segmented control: one pressed value, and the consequence text stays put.
+	for (const group of document.querySelectorAll(".seg")) {
+		group.addEventListener("click", (event) => {
+			const button = event.target.closest("button");
+			if (!button) return;
+			for (const sibling of group.querySelectorAll("button")) {
+				sibling.setAttribute("aria-pressed", String(sibling === button));
+			}
+		});
+	}
+
+	// Destructive actions state their consequence before they run.
+	for (const button of document.querySelectorAll("[data-confirm]")) {
+		button.addEventListener("click", () => {
+			if (button.dataset.armed === "yes") {
+				button.dataset.armed = "no";
+				button.textContent = "Reciclar WARP";
+				return;
+			}
+			button.dataset.armed = "yes";
+			button.textContent = "Confirmar reciclado · " + button.dataset.confirm.split(".")[0];
+		});
+	}
+</script>
+</body>
+</html>

@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "chosen": "02-consola-operador.html",
+  "handoffs": {
+    "02-consola-operador.html": {
+      "status": "implemented",
+      "queued": true,
+      "sentAt": "2026-12-13T14:35:16.526Z",
+      "startedAt": "2026-12-13T14:49:22.610Z",
+      "implementedAt": "2026-12-13T15:08:27.470Z",
+      "feature": "odd/tasks/multi-host-bridge.md",
+      "note": "Consola servida por el relay en core/panel.mjs: barra fija, egress/modo/actividad y catálogo, con estado medido y dos acciones reales (escribir modo, reciclar WARP). Reiniciar servicios queda fuera: el relay no puede reiniciarse a sí mismo.",
+      "previewUrl": "http://127.0.0.1:18788/panel"
+    }
+  }
+}
