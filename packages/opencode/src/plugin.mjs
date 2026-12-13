@@ -10,7 +10,7 @@
 //   interface Plugin { readonly id: string; readonly setup: (ctx: Context) => Cleanup | void }
 // `define()` only brands that object, so nothing here is host-specific.
 
-import { Model, Provider, define } from "@opencode/plugin";
+import { Model, Plugin, Provider } from "@opencode/plugin";
 
 import { API_KEY, RELAY_PORT, fetchRelayCatalog } from "../../../core/relay.mjs";
 import { PROVIDER_ID, applyCatalog } from "./models.mjs";
@@ -22,7 +22,7 @@ function readCatalog(signal) {
 	return fetchRelayCatalog(signal);
 }
 
-export default define({
+export default Plugin.define({
 	id: PROVIDER_ID,
 	async setup(ctx) {
 		// S3: join the environment's relay if one is already serving, start it if

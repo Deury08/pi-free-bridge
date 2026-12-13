@@ -682,3 +682,32 @@ CPAMC sirvió `GET /v1/models` con los modelos libres del relay (`hy4-flash-free
   `WARP_MINIMAL_URL` existe como segundo camino: nombre la versión y verifique igual contra
   `checksums.txt`, en vez de morir porque alguien más gastó la cuota. Un build reproducible del
   todo pediría cachear el binario en una capa, y eso ya es decisión de publicación.
+
+**L28** — Probado contra opencode real (v2.3.2), y encontró un bug que ningún test estructural iba a ver.
+
+**El bug**: `@opencode/plugin` **no exporta `define` en el nivel superior**. Exporta un namespace
+`Plugin` (más `Model`, `Provider`, `Agent`, … desde `@opencode/schema`), así que el helper es
+`Plugin.define({ id, setup })`. El adaptador hacía `import { define } from "@opencode/plugin"`, que
+da `undefined` — el plugin se cargaba y explotaba al construir el default export. Los tests
+pasaban porque miraban el texto, no el valor. Ahora hay un test que fija las dos cosas: que se use
+`Plugin.define(` y que `define` nunca se importe suelto.
+
+**Cómo se probó, sin tocar tu config**: opencode respeta `OPENCODE_CONFIG_DIR`, así que armé una
+config aislada en `/tmp` con `plugins/pi-free-bridge/` apuntando al paquete del repo. Resultado:
+
+- `opencode plugin list` → `pi-free-bridge  local`.
+- `opencode models` → los 10 modelos libres del relay vivo, con prefijo `pi-free-bridge/`.
+- `opencode run --model pi-free-bridge/big-pickle "Respondé solamente: puente-ok"` → `puente-ok`.
+
+O sea: el relay se reusó (no arrancó un segundo, S3), el catálogo se registró y una request real
+llegó al modelo por el puente. Scratch borrado después.
+
+**Dato del entorno que conviene saber**: un plugin de opencode es un **directorio con su
+`package.json`**, no un archivo suelto. Los `.ts` que viven en `~/.config/opencode/plugins/` no
+aparecen en `opencode plugin list` (sólo aparecen `herdr-opencode` y `plugins/moshi-hooks-tui`, que
+son directorios). `packages/opencode/` ya tiene esa forma, así que encaja sin cambios de estructura.
+Se le agregó `main` además de `exports`, porque es lo que el cargador mira primero.
+
+**Lo que sigue sin probarse**: la distribución. Hoy el paquete importa el core por ruta relativa y
+viaja dentro de `pi-free-bridge`; publicarlo como paquete npm propio exige decidir si el core sale
+como dependencia. Es una decisión de entrega.

@@ -359,7 +359,12 @@ test("S1/S4: the adapter adds no second copy of the relay's constants or its cod
 
 test("the plugin entry point is the shape opencode 2.x loads, and only wires the two jobs", () => {
 	const source = readFileSync(join(adapterDir, "src/plugin.mjs"), "utf8");
-	assert.match(source, /from "@opencode\/plugin"/, "the plugin is built with the official define()");
+	assert.match(source, /from "@opencode\/plugin"/, "the plugin is built with the official helper");
+	// `define` is not a top-level export: `@opencode/plugin` exports it inside the
+	// `Plugin` namespace, so `import { define }` would be undefined at runtime even
+	// though every structural check still passed. Only running it found that.
+	assert.match(source, /Plugin\.define\(\{/, "the official define helper lives in the Plugin namespace");
+	assert.doesNotMatch(source, /import \{[^}]*\bdefine\b[^}]*\} from "@opencode\/plugin"/, "define is never imported on its own");
 	assert.match(source, /ctx\.provider\.transform/, "models are registered through the provider transform");
 	assert.match(source, /id:\s*(PROVIDER_ID|["']pi-free-bridge["'])/, "the plugin declares a stable id");
 	assert.match(source, /setup/, "the 2.x plugin contract is id + setup");

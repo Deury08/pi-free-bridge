@@ -8,6 +8,7 @@
   "engines": {
     "node": ">=20"
   },
+  "main": "./src/plugin.mjs",
   "peerDependencies": {
     "@opencode/plugin": ">=2.0.4"
   },
