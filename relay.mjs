@@ -4696,6 +4696,44 @@ async function loadPanel() {
 	return null;
 }
 
+/** Publish the console on its own door when `RELAY_PANEL_PORT` is set, so a host
+ *  outside this machine can see the panel while `/v1` stays private. The listener
+ *  answers nothing but the panel: exposing it never exposes the bridge's traffic,
+ *  and without the variable the relay behaves exactly as before. */
+async function startPanelDoor(port, config) {
+	const panel = await loadPanel();
+	if (!panel) return;
+	// A published container port lands on the container's own interface, so the
+	// bind address is a decision the caller makes, and loopback stays the default.
+	const host = process.env.RELAY_PANEL_HOST || "127.0.0.1";
+	const door = createServer((req, res) => {
+		void (async () => {
+			const pathname = new URL(req.url ?? "/", "http://127.0.0.1").pathname;
+			if (pathname === PANEL_ROOT || pathname.startsWith(`${PANEL_ROOT}/`)) {
+				const body = req.method === "POST" ? await readPanelJson(req) : undefined;
+				const answer = await panel.handlePanel({ method: req.method, pathname, body }, panelDeps(config));
+				if (answer) {
+					res.writeHead(answer.status, answer.headers);
+					res.end(answer.body);
+					return;
+				}
+			}
+			res.writeHead(404, { "content-type": "text/plain; charset=utf-8" });
+			res.end("not found\n");
+		})().catch((err) => {
+			sendJson(res, 500, { error: { message: err && err.message ? err.message : String(err) } });
+		});
+	});
+	door.on("error", (err) => {
+		process.stderr.write(`pi-free-bridge panel: ${err && err.message ? err.message : String(err)}\n`);
+	});
+	door.listen(port, host, () => {
+		// Never stdout: the extension reads that line for the relay's own address.
+		process.stderr.write(`pi-free-bridge panel listening on http://${host}:${port}${PANEL_ROOT}\n`);
+	});
+	return door;
+}
+
 async function readPanelJson(req) {
 	try {
 		const raw = String((await readBody(req)) ?? "").trim();
@@ -5041,6 +5079,10 @@ async function startServer() {
 			process.stdin.on("close", () => process.exit(0));
 			process.stdin.on("error", () => process.exit(0));
 		}
+
+		// The console's own door (S17), opted into by a port and nothing else.
+		const panelPort = Number(process.env.RELAY_PANEL_PORT || 0);
+		if (Number.isInteger(panelPort) && panelPort > 0) void startPanelDoor(panelPort, config);
 	});
 }
 

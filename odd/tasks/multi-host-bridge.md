@@ -1059,3 +1059,20 @@ que no alcanza Cloudflare el contenedor parecía colgado minuto y medio. Baja a 
 con una prueba que impide volver a estirarlo sin pensar (`container.test.mjs`, 14/14).
 
 Commit: `5a9e9f6`.
+
+### L43 — El panel es el hub; los plugins son conectores (y el plugin espera)
+
+Decisión del dueño, textual en sustancia: el plugin se deja para después. El panel del relay se usa
+aparte, y puede abrirse un puerto en Docker, pero **el panel tiene que ser agnóstico**: cualquiera
+instala sólo relay + panel, lo conecta en modo OpenAI, y ve su estado. Si además hay plugins, el panel
+funciona como hub: es el visualizador, y los plugins son conectores que alimentan lo que se ve o leen
+lo que se configura. El plugin nunca es dueño de la interfaz.
+
+Consecuencia de diseño: la puerta del panel se abre sola y no arrastra el tráfico. `RELAY_PANEL_PORT`
+levanta un segundo listener que responde el panel y nada más; `/v1`, `/health` y el catálogo quedan
+detrás. `RELAY_PANEL_HOST` decide la interfaz (por defecto loopback; un contenedor pide `0.0.0.0`
+porque el puerto publicado llega a la interfaz del contenedor). Sin la variable, el relay es el de
+siempre y el panel sigue donde estaba.
+
+Medido hasta acá: `test/relay-panel-door.test.mjs` (2 pruebas) en verde, y `docker port` del contenedor
+mostrando sólo lo publicado a propósito. La imagen que corre hoy es anterior al panel: se reconstruye.
