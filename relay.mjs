@@ -4295,6 +4295,17 @@ export async function forward(req, res, pathname, config, existingTrace) {
 			stream: true,
 		});
 
+		// relay-mime-allowlist S1: an image the target model does not declare is
+		// refused HERE, before anything leaves. The vendor's own answer for it
+		// arrives in-band on a 200, which hands the client a successful empty
+		// answer it cannot diagnose (L2/L3), so the refusal has to be ours.
+		const refusedImage = await refuseUndeclaredImage(body, config);
+		if (refusedImage) {
+			trace.step("image_mime_refused");
+			sendJson(res, refusedImage.status, refusedImage.payload);
+			return;
+		}
+
 		// S5: walk the egress chain, failover only while nothing has reached
 		// the client. Whatever response ends the loop is delivered verbatim by
 		// the code below (error body byte-exact included).
@@ -4845,6 +4856,163 @@ function panelDeps(config) {
 			}
 		},
 		recycle: async () => manualWarpRecycle(config),
+// ---------------------------------------------------------------------------
+// Per-model image MIME allowlist (relay-mime-allowlist S1-S3)
+// ---------------------------------------------------------------------------
+//
+// A model declares which MIME types it reads in the vendor catalog's
+// `modalities.input`, which is the same catalog `/models` serves. The vendor
+// enforces it unevenly: `nemotron-3.5-super-vl-free` (png and jpeg only)
+// answered 415 Unsupported Media Type for a GIF *in-band on a 200*, while
+// `flint-v1.1-free` (text only) accepted a PNG it does not declare at all (L2).
+// So the check cannot lean on the vendor, and the list is READ from the catalog,
+// never hardcoded here.
+//
+// When the catalog says nothing usable about the model, nothing is refused
+// (S3): a guess would break traffic that works today, and the reverse direction
+// is not even enforced upstream.
+
+/** The status for a refusal of our own: the vendor's answer for this is 415. */
+const UNDECLARED_IMAGE_STATUS = 415;
+
+/** S4: how long the allowlist waits for the catalog before it gives up.
+ *
+ *  A healthy read is tens of milliseconds, so this only ever fires on a stall —
+ *  and a stall is the worse failure: it reads to the user as "this model hangs"
+ *  and leaves nothing to act on, while a forwarded request that the vendor
+ *  refuses at least says so. Short enough to stay inside a client's own patience
+ *  (1.5 s, well under the 2 s ceiling S4 allows), long enough not to mistake a
+ *  slow-but-working read for a dead one. */
+const CATALOG_DEADLINE_MS = 1500;
+
+/** `work` if it settles within `ms`, otherwise `undefined` (S4).
+ *
+ *  The read is never abandoned: `Promise.race` attaches its handlers as soon as
+ *  it is called, so a catalog that resolves or rejects after the deadline is
+ *  consumed instead of surfacing as an unhandled rejection, and the timer is
+ *  cleared on both outcomes so no floating timer can outlive the request. */
+async function withinDeadline(work, ms) {
+	let timer;
+	const deadline = new Promise((resolve) => {
+		timer = setTimeout(resolve, ms, undefined);
+	});
+	try {
+		return await Promise.race([work, deadline]);
+	} finally {
+		clearTimeout(timer);
+	}
+}
+
+/** Pure: the MIME of a `data:` URL, or `undefined` when it carries none.
+ *
+ *  A plain `http(s)` URL returns `undefined` on purpose: the relay never
+ *  fetches it, so it cannot know which MIME the model will end up receiving,
+ *  and an unknown MIME is never a reason to refuse (S3). */
+export function dataUrlMime(url) {
+	if (typeof url !== "string" || !url.startsWith("data:")) return undefined;
+	const rest = url.slice("data:".length);
+	let end = rest.length;
+	for (const mark of [";", ","]) {
+		const at = rest.indexOf(mark);
+		if (at !== -1 && at < end) end = at;
+	}
+	const mime = rest.slice(0, end).trim().toLowerCase();
+	return mime.length > 0 ? mime : undefined;
+}
+
+/** Pure: every image MIME the outbound body attaches, in the order it appears.
+ *
+ *  Both spellings an OpenAI-compatible client sends are read (`image_url` with
+ *  an object, or the bare URL string), and anything whose MIME cannot be read
+ *  from a `data:` prefix is simply absent from the list — never a refusal. */
+export function attachedImageMimes(body) {
+	const mimes = [];
+	const messages = body && Array.isArray(body.messages) ? body.messages : [];
+	for (const message of messages) {
+		if (!message || typeof message !== "object") continue;
+		const content = message.content;
+		if (!Array.isArray(content)) continue;
+		for (const part of content) {
+			if (!part || typeof part !== "object") continue;
+			if (part.type !== "image_url" && part.type !== "image") continue;
+			const imageUrl = part.image_url;
+			const url =
+				typeof imageUrl === "string"
+					? imageUrl
+					: imageUrl && typeof imageUrl === "object"
+						? imageUrl.url
+						: undefined;
+			const mime = dataUrlMime(url);
+			if (!mime || !mime.startsWith("image/") || mimes.includes(mime)) continue;
+			mimes.push(mime);
+		}
+	}
+	return mimes;
+}
+
+/** Pure: the image MIME types the catalog says `model` accepts.
+ *
+ *  `undefined` means the catalog says nothing usable about it — no entry, a
+ *  read that failed, or no image MIME declared — and is never a reason to
+ *  refuse (S3). A bare `image` capability token is not a MIME type: tokens are
+ *  the vocabulary the hosts speak, so a token neither widens nor narrows this
+ *  list. */
+export function catalogImageMimes(catalog, model) {
+	if (!catalog || catalog.ok !== true || typeof model !== "string" || model.length === 0) return undefined;
+	const models = Array.isArray(catalog.models) ? catalog.models : [];
+	const entry = models.find((candidate) => candidate && candidate.id === model);
+	if (!entry) return undefined;
+	const accepted = [];
+	const input = Array.isArray(entry.input) ? entry.input : [];
+	for (const value of input) {
+		if (typeof value !== "string") continue;
+		const mime = value.trim().toLowerCase();
+		if (!mime.startsWith("image/") || accepted.includes(mime)) continue;
+		accepted.push(mime);
+	}
+	return accepted.length > 0 ? accepted : undefined;
+}
+
+/** Pure: the refusal for the first attached image the model does not declare,
+ *  or `undefined` when the request may go out.
+ *
+ *  The message names the refused MIME and the list that model does accept
+ *  (S1): it is the whole diagnostic the client gets, since the vendor's own
+ *  failure is an empty successful answer. */
+export function undeclaredImageRefusal(mimes, accepted, model) {
+	if (!accepted) return undefined;
+	const refused = mimes.find((mime) => !accepted.includes(mime));
+	if (!refused) return undefined;
+	return {
+		mime: refused,
+		message: `model ${model} does not accept image type ${refused}; it accepts ${accepted.join(", ")}`,
+	};
+}
+
+/** Refuse, before any outbound request, an image whose MIME the target model
+ *  does not declare (S1). Returns the reply to send, or `undefined` to forward.
+ *
+ *  A request with no readable image MIME never reads the catalog, so today's
+ *  text traffic keeps exactly one outbound call (S2). A catalog that cannot be
+ *  read, an unknown model, and a model that declares no image MIME all let the
+ *  request through untouched (S3), and so does a read that outlives
+ *  `CATALOG_DEADLINE_MS` (S4). */
+async function refuseUndeclaredImage(body, config) {
+	const attached = attachedImageMimes(body);
+	if (attached.length === 0) return undefined;
+	const model = body && typeof body.model === "string" ? body.model : undefined;
+	const accepted = catalogImageMimes(
+		await withinDeadline(relayCatalog(config), CATALOG_DEADLINE_MS),
+		model,
+	);
+	const refusal = undeclaredImageRefusal(attached, accepted, model);
+	if (!refusal) return undefined;
+	// The MIME is not a body, a header, a key or a model name, so it is the only
+	// part of this refusal the event log may carry.
+	logWarpEvent("image_mime_refused", { mime: refusal.mime });
+	return {
+		status: UNDECLARED_IMAGE_STATUS,
+		payload: { error: { message: refusal.message } },
 	};
 }
 
