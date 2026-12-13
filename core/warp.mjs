@@ -31,7 +31,6 @@ import { dirname, join, resolve } from "node:path";
 import { contentLengthFrom, readDownloadBody } from "./download.mjs";
 import {
 	RELAY_HOST,
-	WARP_INSTALL_DIR,
 	exeBehindPid,
 	isInstalledWarpBinary,
 	observePortHeld,
@@ -1058,7 +1057,8 @@ export async function findWarpAsset() {
 }
 
 /** Download + extract the release, verify its sha256 against checksums.txt,
- *  install the binary under WARP_INSTALL_DIR and return its path, or
+ *  install the binary under the resolved install dir (`resolveWarpInstallDir()`)
+ *  and return its path, or
  *  undefined with the failure logged. `status` reports each stage to the host's
  *  notifications (Pi: ctx.ui.notify). Extraction uses the system `tar`
  *  (bsdtar), which ships with Windows 10+, macOS and Linux and handles the
