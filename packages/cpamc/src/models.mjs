@@ -20,18 +20,44 @@ export const PROVIDER_NAME = "free-bridge";
  *  Omitted: with one free provider in the file a prefix only gets in the way. */
 const PREFIX = undefined;
 
+/** The relay publishes MIME types (`image/png`) and CPAMC speaks tokens
+ *  (`image`). Four image MIME types are one token, and anything CPAMC cannot
+ *  express is dropped rather than written as a string it will ignore. */
+const MIME_TOKENS = [
+	[/^image\//, "image"],
+	[/^audio\//, "audio"],
+	[/^video\//, "video"],
+	[/^application\/pdf$/, "pdf"],
+];
+const CPAMC_INPUT_TOKENS = new Set(["text", "image", "audio", "video", "pdf"]);
+
+function inputTokens(declared) {
+	const tokens = [];
+	for (const item of declared) {
+		if (typeof item !== "string" || item.length === 0) continue;
+		const value = item.trim().toLowerCase();
+		const mapped = MIME_TOKENS.find(([pattern]) => pattern.test(value));
+		const token = mapped ? mapped[1] : value;
+		if (!CPAMC_INPUT_TOKENS.has(token) || tokens.includes(token)) continue;
+		tokens.push(token);
+	}
+	return tokens;
+}
+
 /** Input modalities as CPAMC spells them, or `undefined` when the catalog says
- *  nothing usable — an absent field inherits CPAMC's own default. */
+ *  nothing usable — an absent field inherits CPAMC's own default, which is not
+ *  the same as a model that declared itself text-only. The flattened `input` is
+ *  what the relay serves today; the nested shape stays readable for an older one. */
 function inputModalities(entry) {
-	const declared = entry?.meta?.modalities?.input;
+	const declared = entry?.input ?? entry?.meta?.modalities?.input;
 	if (!Array.isArray(declared)) return undefined;
-	const usable = declared.filter((item) => typeof item === "string" && item.length > 0);
-	return usable.length > 0 ? [...new Set(usable)] : undefined;
+	const tokens = inputTokens(declared);
+	return tokens.length > 0 ? tokens : undefined;
 }
 
 /** A positive context window, or `undefined` so CPAMC keeps its own value. */
 function contextLength(entry) {
-	const value = entry?.meta?.limit?.context;
+	const value = entry?.limit?.context ?? entry?.meta?.limit?.context;
 	return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : undefined;
 }
 

@@ -23,19 +23,45 @@ export const PROVIDER_NAME = "Pi Free Bridge";
  *  implementation pointed at a loopback base URL. */
 export const PROVIDER_PACKAGE = "@opencode/ai/providers/openai-compatible";
 
-/** Catalog entries carry the modalities under `meta.modalities.input`; a model
- *  that accepts images must say so or the host will never send them. */
+/** The two vocabularies differ: the relay publishes MIME types (`image/png`,
+ *  `image/jpeg`) and the host speaks tokens (`image`). Passing the MIME through
+ *  would leave the model text-only without saying so, which is why the four image
+ *  MIME types collapse into one token and anything the host cannot express is
+ *  dropped instead of forwarded as a string it will quietly ignore. */
+const MIME_TOKENS = [
+	[/^image\//, "image"],
+	[/^audio\//, "audio"],
+	[/^video\//, "video"],
+	[/^application\/pdf$/, "pdf"],
+];
+const HOST_INPUT_TOKENS = new Set(["text", "image", "audio", "video", "pdf"]);
+
+function inputTokens(declared) {
+	const tokens = [];
+	for (const item of declared) {
+		if (typeof item !== "string" || item.length === 0) continue;
+		const value = item.trim().toLowerCase();
+		const mapped = MIME_TOKENS.find(([pattern]) => pattern.test(value));
+		const token = mapped ? mapped[1] : value;
+		if (!HOST_INPUT_TOKENS.has(token) || tokens.includes(token)) continue;
+		tokens.push(token);
+	}
+	return tokens;
+}
+
+/** A model that accepts images must say so or the host will never send them. The
+ *  flattened `input` is what the relay serves today; the nested shape stays
+ *  readable so an older relay is not turned into a text-only catalog. */
 function inputModalities(entry) {
-	const declared = entry?.meta?.modalities?.input;
-	if (!Array.isArray(declared) || declared.length === 0) return ["text"];
-	const usable = declared.filter((item) => typeof item === "string" && item.length > 0);
-	return usable.length > 0 ? [...new Set(["text", ...usable])] : ["text"];
+	const declared = entry?.input ?? entry?.meta?.modalities?.input;
+	const tokens = Array.isArray(declared) ? inputTokens(declared) : [];
+	return tokens.length > 0 ? [...new Set(["text", ...tokens])] : ["text"];
 }
 
 /** A positive context window, or `undefined` so the schema default stands. A
  *  catalog that reports 0 or garbage must not overwrite the default with it. */
 function contextWindow(entry) {
-	const value = entry?.meta?.limit?.context;
+	const value = entry?.limit?.context ?? entry?.meta?.limit?.context;
 	return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : undefined;
 }
 
