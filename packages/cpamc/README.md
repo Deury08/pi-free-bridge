@@ -132,6 +132,30 @@ contenedor, que no es la interfaz a la que llega el mapeo de puertos. Y escuchar
 en `0.0.0.0` sería lo contrario de lo que el diseño pide. El único puerto que se
 publica es el de CPAMC.
 
+### El panel sí, con su propia puerta
+
+El panel es el hub visual del puente (S17, L43): estado medido, modo de WARP y
+reciclaje. Lo sirve el propio relay, pero `8788` no se publica, así que para verlo
+desde el navegador se abre **una puerta que sólo responde el panel**:
+
+```bash
+docker run -d --name cpamc-free \
+  -p 127.0.0.1:8317:8317 -p 127.0.0.1:8790:8790 \
+  -e RELAY_PANEL_PORT=8790 -e RELAY_PANEL_HOST=0.0.0.0 \
+  -v cpamc-data:/data pi-free-bridge-cpamc
+```
+
+`RELAY_PANEL_PORT` levanta un segundo listener que contesta `/panel`,
+`/panel/state`, `/panel/mode` y `/panel/recycle`, y nada más: `/health`,
+`/v1/models` y el chat siguen detrás. `RELAY_PANEL_HOST` decide la interfaz —por
+defecto `127.0.0.1`; acá hace falta `0.0.0.0` porque el mapeo de puertos llega a
+la interfaz del contenedor, no a su loopback—. Del lado del host conviene
+publicarlo sobre `127.0.0.1`, como en el ejemplo: así lo ve esta máquina y nadie
+más en la red.
+
+Sin `RELAY_PANEL_PORT` el relay es exactamente el de siempre, y el panel sigue
+respondiendo donde ya respondía.
+
 ### Build sin depender del rate limit de GitHub
 
 La etapa de WARP usa el instalador del core (asset correcto + sha256 verificado
