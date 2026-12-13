@@ -263,6 +263,10 @@ No tienen código de migración, así que no pueden dejar la máquina a medias.
 
 | T5 | Empaquetado opcional: imagen Docker de CPAMC con el relay y WARP adentro, volumen propio para el estado y arranque del relay al levantar. Sin `NET_ADMIN` ni `/dev/net/tun` (L27). | S13 | writer | hecho — imagen construida y corrida: relay + WARP + CPAMC sirviendo `/v1/models` con WARP 2/2. 24 tests. Publicar la imagen queda a decisión del dueño. |
 | T6 | Alias `GET /v1/models` en el relay, para que los clientes OpenAI-compatible encuentren el catálogo. | S13 | inline | hecho — 450/450. `GET /v1/models` cae en la misma rama que `/models`; el test fija que las dos rutas responden el mismo catálogo. |
+| T7 | Modelo de acciones compartido: estado, reciclar WARP, modo, diagnóstico; sin sockets, y con los avisos tal como los da el relay. | S4, L33, L34, L35 | inline | hecho — `core/menu.mjs` + 11 tests. Core 120/120. |
+| T8 | opencode: parte TUI del plugin, con menú real (`ui.dialog.select`), `/relay` y entrada en paleta, sobre `core/menu.mjs`. | S4, L34 | writer | pendiente |
+| T9 | CPAMC: la superficie que elija el dueño (plugin Go con entrada de menú, página sidecar del relay, o fork del panel). Bloqueado por esa decisión. | S4, L35 | writer | bloqueado |
+
 
 ### Cobertura: por qué T1 se parte y qué se puede probar
 
