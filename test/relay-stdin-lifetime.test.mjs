@@ -21,7 +21,7 @@
 // Node creates with stdio:"pipe" reports isSocket, not isFIFO. Missing it would
 // leave an orphan relay holding the port every time the editor closed.
 //
-// Run: bun test test/relay-stdin-lifetime.test.mjs
+// Run: node --test test/relay-stdin-lifetime.test.mjs
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { statSync } from "node:fs";
