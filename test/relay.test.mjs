@@ -1553,7 +1553,9 @@ test("relayEnv: a real PI_FREE_BRIDGE_WARP_MODE override is injected as RELAY_WA
 test("relayEnv: RELAY_CONFIG_PATH points at the extension's config file", async () => {
 	const mod = await withIndex();
 	const env = mod.relayEnv({ port: 8788, upstream: "https://example.test", cwd: "." });
-	assert.equal(env.RELAY_CONFIG_PATH, mod.BRIDGE_CONFIG_PATH);
+	// T2b2: the path is a function of the state pointer now, so the assertion calls
+	// the same resolver the extension and the spawn use.
+	assert.equal(env.RELAY_CONFIG_PATH, mod.BRIDGE_CONFIG_PATH());
 });
 
 test("fetchRelayHealth: parses warpModeSource from the /health payload", async () => {
@@ -1753,7 +1755,7 @@ test("relayEnv: a resolved proxy leaves the existing relay env contract intact",
 			cwd: ".",
 			warpProxy: "http://127.0.0.1:9000",
 		});
-		assert.equal(env.RELAY_CONFIG_PATH, mod.BRIDGE_CONFIG_PATH);
+		assert.equal(env.RELAY_CONFIG_PATH, mod.BRIDGE_CONFIG_PATH());
 		assert.equal(env.RELAY_WARP_MODE, "auto");
 		assert.equal(env.RELAY_WARP_PROXY, "http://127.0.0.1:9000", "the resolved target wins over a stale env value");
 	} finally {
@@ -5186,19 +5188,28 @@ test("the extension never names an installed relay after a version (S1)", () => 
 	// The container run that reported bin/relay-linux-x64.v0.5.0 was running the
 	// published 0.5.1, whose namer was relayBinaryFilename(asset, tag). This guard
 	// exists so that behaviour cannot come back: one namer, no version in a name.
-	const source = readFileSync(new URL("../index.ts", import.meta.url), "utf8");
-	assert.doesNotMatch(source, /relayBinaryFilename/, "the version-in-filename namer must not exist");
+	//
+	// T1c moved the download and the swap into core/relay-install.mjs, so the
+	// sweep follows the code instead of pinning it to the adapter file.
+	const sources = [
+		readFileSync(new URL("../index.ts", import.meta.url), "utf8"),
+		...readdirSync(new URL("../core/", import.meta.url))
+			.filter((name) => name.endsWith(".mjs"))
+			.map((name) => readFileSync(new URL(`../core/${name}`, import.meta.url), "utf8")),
+	];
+	const all = sources.join("\n");
+	assert.doesNotMatch(all, /relayBinaryFilename/, "the version-in-filename namer must not exist");
 	assert.doesNotMatch(
-		source,
+		all,
 		/\.v\$\{/,
 		"no path may interpolate a version into a file name",
 	);
 
 	// Every write of a binary goes through the two-name layout: the staged file is
 	// hand-built here and nowhere else.
-	const staged = source.match(/const staged = [^\n]+/g) ?? [];
+	const staged = all.match(/const staged = [^\n]+/g) ?? [];
 	assert.equal(staged.length, 1, "exactly one place stages a downloaded binary");
-	assert.match(staged[0], /relayBinaryPath\(RELAY_INSTALL_DIR/, staged[0]);
+	assert.match(staged[0], /relayBinaryPath\((?:RELAY_INSTALL_DIR|installDir)/, staged[0]);
 
 	// And the namer itself is version-free for every asset name.
 	for (const asset of ["relay-linux-x64", "relay-darwin-arm64", "relay-windows-x64.exe"]) {
@@ -9816,4 +9827,58 @@ test("enrollment window: a refused round does not enrol, and the reset clears th
 	relayApi.resetWarpStateForTests();
 	assert.equal(relayApi.enrollmentsInWindow(10), 0);
 	assert.equal(relayApi.enrollmentWindowOpen(10), true);
+});
+
+test("the relay answers GET /v1/models exactly like GET /models (S13, T6)", async () => {
+	// OpenAI-compatible clients discover a catalog at /v1/models. The relay only
+	// answered /models, so a client asking the standard way got a bare 404 and
+	// concluded this service had no models at all -- the opposite of the truth.
+	const upstream = createServer((req, res) => {
+		res.writeHead(200, { "content-type": "application/json" });
+		res.end(
+			JSON.stringify({
+				data: [
+					{
+						id: "free-one",
+						cost: { input: 0, output: 0 },
+						limit: {},
+						modalities: {},
+						capabilities: {},
+					},
+				],
+			}),
+		);
+	});
+	await new Promise((done) => upstream.listen(0, "127.0.0.1", done));
+	const relay = createServer((req, res) => {
+		void relayApi.handle(req, res, {
+			...WARP_CONFIG,
+			upstream: `http://127.0.0.1:${upstream.address().port}`,
+			warpMode: "off",
+		});
+	});
+	await new Promise((done) => relay.listen(0, "127.0.0.1", done));
+	const get = async (path) => {
+		const res = await fetch(`http://127.0.0.1:${relay.address().port}${path}`);
+		return { status: res.status, body: await res.json() };
+	};
+	try {
+		const canonical = await get("/models");
+		const openai = await get("/v1/models");
+		assert.equal(canonical.status, 200, "the canonical route serves the catalog");
+		assert.deepEqual(openai, canonical, "both spellings answer the same catalog");
+		assert.ok(Array.isArray(openai.body.models), "and it is a catalog, not an error");
+	} finally {
+		await new Promise((done) => relay.close(done));
+		await new Promise((done) => upstream.close(done));
+	}
+});
+
+test("T2b3 (S7/S15): index.ts resolves relay and WARP install dirs dynamically instead of hardcoding legacy constants", () => {
+	const source = readFileSync(new URL("../index.ts", import.meta.url), "utf8");
+	const runtimeBody = source
+		.slice(source.indexOf("function runRelayInstallFlow"))
+		.replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, "");
+	assert.doesNotMatch(runtimeBody, /\bRELAY_INSTALL_DIR\b/, "index.ts runtime paths must call resolveRelayInstallDir()");
+	assert.doesNotMatch(runtimeBody, /\bWARP_INSTALL_DIR\b/, "index.ts runtime paths must call resolveWarpInstallDir()");
 });

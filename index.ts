@@ -2,9 +2,9 @@ import type { ExtensionAPI, ProviderConfig } from "@earendil-works/pi-coding-age
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { request as httpRequest } from "node:http";
 import { connect as netConnect } from "node:net";
-import { appendFileSync, existsSync, copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, statSync, writeFileSync, chmodSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
-import { basename, delimiter, dirname, join, resolve } from "node:path";
+import { appendFileSync, existsSync, copyFileSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
 import { createHash } from "node:crypto";
@@ -158,6 +158,41 @@ export {
 	formatDownloadSize,
 	readDownloadBody,
 } from "./core/download.mjs";
+
+// Installing the relay is its own host-neutral slice (T1c): the release download,
+// the published-SHA256SUMS check, the versioned two-name swap, the guard that
+// keeps two installs apart — with its state — and the S9 materialization of
+// `relay.mjs` into the shared home. The *guided* install prompts stay below: they
+// are Pi's UI, and one of them asks this machine for a session id.
+import {
+	RELAY_RELEASE_API,
+	RELAY_SWAP_TIMEOUT_MS,
+	beginRelayInstall,
+	endRelayInstall,
+	findRelayRelease,
+	installRelayBinary,
+	materializeRelayScript,
+	migrateRelayBinConfig,
+	relayBinaryPath,
+	resolveRelayBin,
+	swapRelayBinary,
+} from "./core/relay-install.mjs";
+
+// The surface this file has always exported, kept whole across the move.
+export {
+	FAILED_LOG_MAX_LINES,
+	RELAY_RELEASE_API,
+	beginRelayInstall,
+	endRelayInstall,
+	isRelayInstallInFlight,
+	migrateRelayBinConfig,
+	parseChecksums,
+	relayAssetName,
+	relayBinaryPath,
+	resolveRelayBin,
+	swapRelayBinary,
+	verifyRelayChecksum,
+} from "./core/relay-install.mjs";
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -837,562 +872,11 @@ export function parseRelayVersion(health: unknown): string | undefined {
 	return typeof value === "string" && value.trim() ? value.trim() : undefined;
 }
 
-/** Where a relay binary lives under a directory. The name carries no version:
- *  `current` is what runs and `current.prev` is what ran before. */
-export function relayBinaryPath(dir: string, assetName: string): string {
-	return join(dir, assetName);
-}
-
-/** What a swap needs from the outside world, injected so the sequence can be
- *  tested with fake binaries and no process is ever spawned. */
-export type SwapDeps = {
-	dir: string;
-	name: string;
-	downloaded: string;
-	version: string;
-	timeoutMs: number;
-	/** The binary the config points at today. On a first update under the
-	 *  two-name layout it is the versioned file an older scheme installed, and it
-	 *  is the thing that actually answered `/health`, so it becomes `.prev`. */
-	previous?: string;
-	stopRelay: () => Promise<boolean>;
-	startRelay: () => Promise<boolean>;
-	askContinue: () => Promise<"wait" | "rollback" | "none">;
-	/** S33: what this swap is replacing. The helper is shared by the relay and by
-	 *  the proxy, so the noun in its messages comes from the caller and is never
-	 *  baked in as "the relay". */
-	label?: "relay" | "proxy";
-	/** S31/S33: the sentence the stop itself produced. It wins over the generic
-	 *  one, because only it can name the pid and the executable left alone. */
-	stopReason?: () => string | undefined;
-	logPath?: string;
-	now?: () => Date;
-};
-
-export type SwapResult = {
-	ok: boolean;
-	rolledBack: boolean;
-	reason?: string;
-	installed?: string;
-	/** S33: set only when nothing was replaced. It names the file still in place,
-	 *  which is the whole truth a caller may report — never "not restored". */
-	inPlace?: string;
-};
-
-/** Remove leftovers from the version-in-filename scheme.
- *
- *  Deliberately narrow: only files named after this binary with a `.` suffix
- *  that is not the two names this layout owns. `failed.log` and anything else a
- *  user put there is never touched — a cleanup step that deletes by wildcard is
- *  how a tool eats something it did not create. */
-function purgeVersionedLeftovers(dir: string, name: string): void {
-	for (const leftover of versionedLeftovers(dir, name)) rmSync(leftover, { force: true });
-}
-
-/** The version-in-filename scheme's leftovers, newest version first.
- *
- *  Matched narrowly — `<name>.` followed by an optional `v` and a digit — so this
- *  can never touch a file the tool did not create. `failed.log`, `.prev`, `.tmp`
- *  and the active binary are excluded by shape, not by allow-list. */
-function versionedLeftovers(dir: string, name: string): string[] {
-	let entries: string[];
-	try {
-		entries = readdirSync(dir);
-	} catch {
-		return [];
-	}
-	const found: { path: string; parts: number[] }[] = [];
-	for (const entry of entries) {
-		if (!entry.startsWith(`${name}.`)) continue;
-		const suffix = entry.slice(name.length + 1);
-		if (!/^v?\d[0-9A-Za-z._-]*$/.test(suffix)) continue;
-		const parts = suffix
-			.replace(/^v/, "")
-			.split(".")
-			.map((piece) => Number.parseInt(piece, 10));
-		if (parts.some((piece) => Number.isNaN(piece))) continue;
-		found.push({ path: join(dir, entry), parts });
-	}
-	found.sort((left, right) => {
-		for (let i = 0; i < Math.max(left.parts.length, right.parts.length); i += 1) {
-			const diff = (right.parts[i] ?? 0) - (left.parts[i] ?? 0);
-			if (diff !== 0) return diff;
-		}
-		return right.path.localeCompare(left.path);
-	});
-	return found.map((entry) => entry.path);
-}
-
-/** One line per failure, capped: a log that grows forever is a log nobody reads.
- *  The newest failure is the one that explains the current state, so the oldest
- *  lines are the ones dropped. */
-export const FAILED_LOG_MAX_LINES = 20;
-
-function appendFailedLog(path: string, line: string, max: number = FAILED_LOG_MAX_LINES): void {
-	let existing = "";
-	try {
-		existing = readFileSync(path, "utf8");
-	} catch {
-		existing = "";
-	}
-	const lines = existing.split("\n").filter((entry) => entry.trim().length > 0);
-	lines.push(line);
-	writeFileSync(path, `${lines.slice(-max).join("\n")}\n`);
-}
-
-/** Replace the running relay binary with a verified download.
- *
- *  INVARIANT (S4): whatever is named `current` has answered `/health` at least
- *  once, and so has `.prev`. A version that fails is deleted, never kept, so
- *  `.prev` is always a known-good build. With no `.prev` there is nothing to
- *  roll back to, and the honest outcome is a clean failure that leaves nothing
- *  installed — not a half-installed relay nobody can explain later.
- *
- *  Order matters (S3): the download is verified before anything is touched, so
- *  a bad download never leaves the relay down; and the swap is byte-identical
- *  on every platform, because the relay restarts anyway and therefore does not
- *  need Linux's rename-while-running.
- */
-export async function swapRelayBinary(deps: SwapDeps): Promise<SwapResult> {
-	const current = relayBinaryPath(deps.dir, deps.name);
-	const previous = `${current}.prev`;
-	const logPath = deps.logPath ?? join(deps.dir, "failed.log");
-	const now = deps.now ?? (() => new Date());
-	// S33: this helper serves the relay and the proxy, so it names the one its
-	// caller is replacing — never a noun baked into the helper.
-	const label = deps.label ?? "relay";
-
-	if (!existsSync(deps.downloaded)) {
-		return { ok: false, rolledBack: false, reason: `no está el binario descargado en ${deps.downloaded}` };
-	}
-
-	// S3.2-3 / S31(a): a process that will not stop must not be replaced
-	// underneath itself. Nothing was renamed, so the file it runs is still there.
-	let stopped = false;
-	try {
-		stopped = await deps.stopRelay();
-	} catch {
-		stopped = false;
-	}
-	if (!stopped) {
-		// S33: the stop's own sentence wins, because only it can name the pid and
-		// the executable it left alone.
-		let own: string | undefined;
-		try {
-			own = deps.stopReason?.()?.trim() || undefined;
-		} catch {
-			own = undefined;
-		}
-		return {
-			ok: false,
-			rolledBack: false,
-			reason: own ?? `no se pudo detener el ${label} que corre`,
-			inPlace: existsSync(current) ? current : undefined,
-		};
-	}
-
-	// S3.4: keep one known-good binary as the rollback target, never a pile.
-	//
-	// Precedence, and why it is not simply "the newest file": the spare's whole
-	// job is to be the build that already answered /health, so the file the config
-	// names as running wins even when a higher number sits next to it — a newer
-	// build that was rolled back from is precisely the one we must not keep as the
-	// known-good spare. Only when nothing on disk tells us what ran do we fall back
-	// to the newest version.
-	const leftovers = versionedLeftovers(deps.dir, deps.name);
-	const incumbent = existsSync(current)
-		? current
-		: deps.previous && existsSync(deps.previous)
-			? deps.previous
-			: undefined;
-	const spare = incumbent ?? leftovers[0];
-	rmSync(previous, { force: true });
-	if (spare) renameSync(spare, previous);
-	renameSync(deps.downloaded, current);
-	if (process.platform !== "win32") chmodSync(current, 0o755);
-
-	// S1: two names, not a cemetery. The scheme before this one left one file per
-	// release (`relay-linux-x64.v0.3.0`, `.v0.4.0`, ...) and nothing ever removed
-	// them — 109 MB of binaries nobody will ever run again. Exactly one is adopted
-	// above; the rest go now.
-	purgeVersionedLeftovers(deps.dir, deps.name);
-
-	// S3.5
-	let started = false;
-	try {
-		started = await deps.startRelay();
-	} catch {
-		started = false;
-	}
-	if (started) return { ok: true, rolledBack: false, installed: current };
-
-	// S3.6: one more chance if the user asks for it. Nobody answering is not
-	// permission to wait forever, so anything but an explicit "wait" rolls back.
-	let answer: "wait" | "rollback" | "none" = "none";
-	try {
-		answer = await deps.askContinue();
-	} catch {
-		answer = "none";
-	}
-	if (answer === "wait") {
-		let retried = false;
-		try {
-			retried = await deps.startRelay();
-		} catch {
-			retried = false;
-		}
-		if (retried) return { ok: true, rolledBack: false, installed: current };
-	}
-
-	// S3.6-7: roll back, delete the binary that failed, keep the evidence.
-	//
-	// Order matters more than anything else in this function. The old sequence
-	// deleted `current` first and only then asked whether `.prev` existed, so a
-	// machine whose spare was missing ended up with NO relay binary at all: worse
-	// than an update that failed, because there is nothing left to run. So:
-	//   1. decide whether there is anything to restore;
-	//   2. move the failed binary aside to its own name — it can never be confused
-	//      with the restored file, because the restore lands on `current` after;
-	//   3. restore, then delete the failed copy.
-	// The only binary this function removes is one whose bytes already failed, and
-	// only after a known-good one is back in place.
-	const reason = `el ${label} ${deps.version} no respondió /health`;
-	appendFailedLog(logPath, `${now().toISOString()}\t${deps.version}\t${reason}`);
-
-	// The build we just started is **still running** — that is the whole reason we
-	// are here: nothing answered, but nothing died either. It must be stopped
-	// before a single file moves, for two different reasons:
-	//   - on Windows a running executable cannot be renamed or deleted at all, so
-	//     the order below would fail with EBUSY and leave the update half done;
-	//   - on Unix the rename succeeds and the process keeps running a file that no
-	//     longer has a name. That orphan then holds the port, and no later stop can
-	//     identify it as ours, because `/proc/<pid>/exe` points at a deleted
-	//     `…​.failed`: every future update is refused before it starts.
-	// So: stop, then rename, then start. In that order and no other.
-	let stoppedNew = false;
-	try {
-		stoppedNew = await deps.stopRelay();
-	} catch {
-		stoppedNew = false;
-	}
-	if (!stoppedNew) {
-		return {
-			ok: false,
-			rolledBack: false,
-			reason: `${reason}; no se pudo detener el build nuevo, así que no se renombró ningún archivo`,
-		};
-	}
-
-	if (!existsSync(previous)) {
-		// Nothing to restore, so nothing good can be lost: the only binary here is
-		// the one that just failed, and a corpse at the canonical name would be
-		// adopted as the next `.prev` — poisoning the spare with bytes already
-		// known to fail. Remove it and leave `failed.log` as the evidence.
-		rmSync(current, { force: true });
-		return { ok: false, rolledBack: false, reason: `${reason}; no previous version to fall back to` };
-	}
-
-	const failedPath = `${current}.failed`;
-	rmSync(failedPath, { force: true });
-	if (existsSync(current)) renameSync(current, failedPath);
-	renameSync(previous, current);
-	if (process.platform !== "win32") chmodSync(current, 0o755);
-	rmSync(failedPath, { force: true });
-	let restored = false;
-	try {
-		restored = await deps.startRelay();
-	} catch {
-		restored = false;
-	}
-	return {
-		ok: false,
-		rolledBack: true,
-		reason: restored ? reason : `${reason}; la versión anterior tampoco respondió`,
-	};
-}
-
-export const RELAY_RELEASE_API = "https://api.github.com/repos/Deury08/pi-free-bridge/releases/latest";
-
-/** How long a swap waits for the relay to stop and then to answer /health.
- *  Shared by both waits on purpose: the same patience, applied twice. */
-const RELAY_SWAP_TIMEOUT_MS = 15000;
-
-/** The published asset name for a platform/arch pair, or a thrown error naming
- *  both so an unsupported machine reads as unsupported, not as a bug. */
-export function relayAssetName(platform: string = process.platform, arch: string = process.arch): string {
-	const name = RELAY_ASSETS[`${platform}/${arch}`];
-	if (!name) {
-		throw new Error(
-			`pi-free-bridge: no relay binary is published for ${platform}/${arch}. ` +
-				`Published: ${Object.keys(RELAY_ASSETS).join(", ")}.`,
-		);
-	}
-	return name;
-}
-
-/** Parse a published SHA256SUMS file into name -> lowercase hex digest.
- *  Ordinary parse problems are collected instead of thrown, so the caller can
- *  refuse rather than crash. Tolerates CRLF, blank lines and the binary-marker
- *  form (`hash *name`) that `sha256sum --binary` emits. */
-export function parseChecksums(text: unknown): { entries: Map<string, string>; errors: string[] } {
-	const entries = new Map<string, string>();
-	const errors: string[] = [];
-	const lines = String(text ?? "").split(/\r?\n/);
-	for (const [index, raw] of lines.entries()) {
-		const line = raw.trim();
-		if (!line) continue;
-		const match = line.match(/^([0-9a-fA-F]{64})\s+\*?(.+)$/);
-		if (!match) {
-			errors.push(`line ${index + 1} is not a sha256 entry: ${line}`);
-			continue;
-		}
-		const digest = match[1].toLowerCase();
-		const name = match[2].trim();
-		const previous = entries.get(name);
-		if (previous && previous !== digest) {
-			errors.push(`line ${index + 1} lists ${name} twice with different digests`);
-			continue;
-		}
-		entries.set(name, digest);
-	}
-	return { entries, errors };
-}
-
-/** Whether the downloaded bytes may be executed.
- *  Refuses on a digest mismatch — the security-critical path — and on an asset
- *  the manifest does not list, because an unlisted binary cannot be verified.
- *  No refusal ever returns a success shape. */
-export function verifyRelayChecksum(input: {
-	assetName?: string;
-	bytes?: Uint8Array | Buffer | string;
-	checksums?: unknown;
-}): {
-	ok: boolean;
-	reason?: "mismatch" | "not-listed";
-	assetName?: string;
-	expected?: string;
-	actual: string;
-	message?: string;
-} {
-	const assetName = input?.assetName ?? "";
-	const raw = input?.bytes;
-	const body = raw === undefined ? Buffer.alloc(0) : Buffer.isBuffer(raw) ? raw : Buffer.from(raw as Uint8Array);
-	const actual = createHash("sha256").update(body).digest("hex");
-
-	const parsed = input?.checksums instanceof Map
-		? { entries: input.checksums as Map<string, string>, errors: [] as string[] }
-		: input?.checksums && typeof input.checksums === "object" && "entries" in (input.checksums as object)
-			? (input.checksums as { entries: Map<string, string>; errors: string[] })
-			: parseChecksums(input?.checksums);
-
-	const expected = parsed.entries.get(assetName);
-	if (!expected) {
-		return {
-			ok: false,
-			reason: "not-listed",
-			assetName,
-			actual,
-			message:
-				`pi-free-bridge: ${assetName || "the download"} is not listed in the published SHA256SUMS — ` +
-				"refusing to run an unverifiable download.",
-		};
-	}
-	if (expected !== actual) {
-		return {
-			ok: false,
-			reason: "mismatch",
-			assetName,
-			expected,
-			actual,
-			message:
-				`pi-free-bridge: checksum mismatch for ${assetName} — expected ${expected}, got ${actual}. ` +
-				"The download was discarded and nothing was replaced.",
-		};
-	}
-	return { ok: true, assetName, expected, actual };
-}
-
-/** The release asset for this machine plus the SHA256SUMS that must verify it. */
-async function findRelayRelease(): Promise<
-	{ tag: string; asset: { name: string; url: string; size: number }; checksumsUrl: string } | undefined
-> {
-	try {
-		const name = relayAssetName();
-		const res = await fetch(RELAY_RELEASE_API, {
-			headers: { "user-agent": "pi-free-bridge" },
-			signal: AbortSignal.timeout(10000),
-		});
-		if (!res.ok) return undefined;
-		const release = (await res.json()) as {
-			tag_name?: unknown;
-			assets?: { name?: unknown; browser_download_url?: unknown; size?: unknown }[];
-		};
-		const assets = release.assets ?? [];
-		const asset = assets.find((a) => a.name === name && typeof a.browser_download_url === "string");
-		const sums = assets.find((a) => a.name === "SHA256SUMS" && typeof a.browser_download_url === "string");
-		if (!asset || !sums) return undefined;
-		return {
-			tag: typeof release.tag_name === "string" ? release.tag_name : "unknown",
-			asset: {
-				name,
-				url: asset.browser_download_url as string,
-				size: typeof asset.size === "number" ? asset.size : 0,
-			},
-			checksumsUrl: sums.browser_download_url as string,
-		};
-	} catch {
-		return undefined;
-	}
-}
-
-/** Download, verify against the published SHA256SUMS, and install the relay
- *  binary for this machine. Returns the installed path, or undefined after
- *  reporting why — a refusal leaves the current runtime untouched. */
-async function installRelayBinary(
-	release: { tag: string; asset: { name: string; url: string; size: number }; checksumsUrl: string },
-	status?: (message: string) => void,
-): Promise<string | undefined> {
-	const tmpDir = mkdtempSync(join(tmpdir(), "pfb-relay-"));
-	try {
-		const label = `Downloading ${release.asset.name} ${release.tag}…`;
-		status?.(label);
-		const res = await fetch(release.asset.url, {
-			headers: { "user-agent": "pi-free-bridge" },
-			signal: AbortSignal.timeout(120000),
-		});
-		if (!res.ok) {
-			console.error(`pi-free-bridge: relay download failed — HTTP ${res.status}`);
-			return undefined;
-		}
-		// Complete-or-throw: a half-read body rejects here, lands in the catch below
-		// and is reported as a failure, leaving the staged path unwritten.
-		const bytes = await readDownloadBody({
-			body: res.body,
-			label,
-			total: contentLengthFrom(res.headers),
-			report: status,
-		});
-
-		status?.("Verifying the published SHA256SUMS…");
-		const sumsRes = await fetch(release.checksumsUrl, {
-			headers: { "user-agent": "pi-free-bridge" },
-			signal: AbortSignal.timeout(15000),
-		});
-		if (!sumsRes.ok) {
-			console.error(`pi-free-bridge: SHA256SUMS unreachable — HTTP ${sumsRes.status}`);
-			return undefined;
-		}
-		const verdict = verifyRelayChecksum({
-			assetName: release.asset.name,
-			bytes,
-			checksums: await sumsRes.text(),
-		});
-		if (!verdict.ok) {
-			console.error(verdict.message);
-			status?.(verdict.message ?? "checksum verification failed");
-			return undefined;
-		}
-
-		status?.(`Descargando en ${RELAY_INSTALL_DIR}…`);
-		mkdirSync(RELAY_INSTALL_DIR, { recursive: true });
-		// S3.1: the verified bytes land in a transient `.tmp` beside the two names
-		// that matter, while the old relay keeps serving. Nothing is renamed until
-		// the swap runs, so a bad download never leaves the relay down.
-		const staged = `${relayBinaryPath(RELAY_INSTALL_DIR, release.asset.name)}.tmp`;
-		if (existsSync(staged)) rmSync(staged, { force: true });
-		writeFileSync(staged, bytes);
-		if (process.platform !== "win32") chmodSync(staged, 0o755);
-		return staged;
-	} catch (err) {
-		const message = `relay install failed: ${(err as Error).message}`;
-		console.error(`pi-free-bridge: ${message}`);
-		status?.(message);
-		return undefined;
-	} finally {
-		rmSync(tmpDir, { recursive: true, force: true });
-	}
-}
-
 /** Guided relay install/update: the only place a binary is ever downloaded.
  *  Asks first and says that it restarts the relay, verifies the published
  *  checksum before executing anything, swaps atomically, restarts, polls
  *  /health, and rolls back to the previous runtime when the new binary does
  *  not come up. */
-/** Which binary the relay should be started from, migrating a config that names a
- *  file the current layout no longer produces.
- *
- *  Installs before the two-name layout wrote `relayBin` as
- *  `.../bin/relay-linux-x64.v0.4.0`. Nothing produces that name any more, so a
- *  config still naming one points every start at a path that will never exist:
- *  the relay never answers, the swap rolls back, and a machine that was healthy a
- *  minute ago is left with no relay. That stale path IS the bug, so ignoring it
- *  is not enough — it is rewritten once, so the next start cannot repeat it.
- *
- *  The versioned file is not thrown away: the swap adopts it as `.prev`
- *  (versionedLeftovers), which is the one thing those leftovers are good for. */
-export type RelayBinDeps = {
-	read?: () => BridgeConfig;
-	write?: (patch: BridgeConfig) => unknown;
-	exists?: (path: string) => boolean;
-};
-
-export function resolveRelayBin(dir: string, assetName: string, deps: RelayBinDeps = {}): string {
-	const read = deps.read ?? readBridgeConfig;
-	const exists = deps.exists ?? existsSync;
-	const canonical = relayBinaryPath(dir, assetName);
-	const configured = read().relayBin?.trim();
-	if (!configured) return canonical;
-	if (!isStaleRelayBin(configured, assetName, exists)) return configured;
-	return canonical;
-}
-
-/** True when a configured `relayBin` names something the layout no longer
- *  produces, or nothing at all. */
-function isStaleRelayBin(configured: string, assetName: string, exists: (path: string) => boolean): boolean {
-	const base = basename(configured);
-	const suffix = base.startsWith(`${assetName}.`) ? base.slice(assetName.length + 1) : undefined;
-	// Version-shaped is stale even when the file is still there: the swap adopts
-	// it as `.prev`, and nothing may start from that name again.
-	if (suffix !== undefined && /^v?\d/.test(suffix)) return true;
-	return !exists(configured);
-}
-
-/** Rewrite the config once, and only after the human said yes.
- *
- *  Split from `resolveRelayBin` on purpose: resolving is free and happens before
- *  the confirm so the message can name the real previous binary, while writing is
- *  a mutation that must not happen when the answer is "no" — declining an
- *  install has to leave the machine exactly as it was. */
-export function migrateRelayBinConfig(dir: string, assetName: string, deps: RelayBinDeps = {}): string {
-	const read = deps.read ?? readBridgeConfig;
-	const write = deps.write ?? ((patch: BridgeConfig) => writeBridgeConfig(patch));
-	const exists = deps.exists ?? existsSync;
-	const canonical = relayBinaryPath(dir, assetName);
-	const configured = read().relayBin?.trim();
-	if (!configured || !isStaleRelayBin(configured, assetName, exists)) return canonical;
-	write({ relayBin: canonical });
-	return canonical;
-}
-
-/** True while an install is running. Two installs at once would each stop the
- *  relay the other just started and then swap the same two names; a second Enter
- *  during a download is enough to do it. */
-let relayInstallInFlight = false;
-
-export function beginRelayInstall(): boolean {
-	if (relayInstallInFlight) return false;
-	relayInstallInFlight = true;
-	return true;
-}
-
-export function endRelayInstall(): void {
-	relayInstallInFlight = false;
-}
-
-export function isRelayInstallInFlight(): boolean {
-	return relayInstallInFlight;
-}
-
 async function runRelayInstallWithPrompt(ctx: WarpPromptContext): Promise<boolean> {
 	if (!beginRelayInstall()) {
 		ctx.ui.notify(
@@ -1840,6 +1324,21 @@ export default async function (pi: ExtensionAPI) {
 	}
 
 	const session = resolveSessionId();
+
+	// S9: the packaged `relay.mjs` travels to the shared home at startup — one
+	// script for every host on this machine — with no `postinstall`. A copy that
+	// cannot be placed is reported, never thrown: it must not take Pi down, and
+	// the packaged script is still what runs in this slice.
+	if (process.env.PI_FREE_BRIDGE_DRY_RUN !== "1") {
+		try {
+			const placed = await materializeRelayScript();
+			if (placed.status === "failed") {
+				console.error(`pi-free-bridge: could not place relay.mjs in the shared home — ${placed.reason}`);
+			}
+		} catch (err) {
+			console.error(`pi-free-bridge: could not place relay.mjs in the shared home — ${(err as Error).message}`);
+		}
+	}
 
 	// The relay first, then its catalog: the extension no longer has a door of
 	// its own to the service, so asking for models before the relay exists is
