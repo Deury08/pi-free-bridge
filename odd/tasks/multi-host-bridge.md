@@ -273,7 +273,7 @@ No tienen código de migración, así que no pueden dejar la máquina a medias.
 | T7 | Modelo de acciones compartido: estado, reciclar WARP, modo, diagnóstico; sin sockets, y con los avisos tal como los da el relay. | S4, L33, L34, L35 | inline | hecho — `core/menu.mjs` + 11 tests. Core 120/120. |
 | T8 | opencode: parte TUI del plugin, con menú real (`ui.dialog.select`), `/relay` y entrada en paleta, sobre `core/menu.mjs`. | S4, L34 | writer | d3ebe67 |
 | T9 | CPAMC: plugin Go `c-shared` con entrada de menú en el Management Center (estado, reciclar WARP, modo, diagnóstico) sobre `core/menu.mjs`. | S16, L35, L36 | writer | pendiente |
-| T10a | Consola de operador: la dirección `02-consola-operador.html` servida por el propio relay (`core/panel.mjs` + una rama de ruta en `relay.mjs`), con estado medido y dos acciones reales: escribir el modo y reciclar WARP. | S17, L39 | inline | hecho (sin commit) |
+| T10a | Consola de operador: la dirección `02-consola-operador.html` servida por el propio relay (`core/panel.mjs` + una rama de ruta en `relay.mjs`), con estado medido y dos acciones reales: escribir el modo y reciclar WARP. | S17, L39 | inline | hecho (0e92996, 6e70e9a) |
 | T10b | Lo que la consola todavía no hace: reiniciar los servicios desde el navegador (el relay no puede reiniciarse a sí mismo) y alcanzarla en el contenedor, donde el `127.0.0.1` del relay es el de adentro. | S17 | diseño → writer | pendiente |
 
 
@@ -993,3 +993,8 @@ con escritura atómica y hot reload efectivo, y reciclar devolviendo la negativa
 
 Deuda declarada en T10b: reiniciar servicios desde el navegador no se implementó porque el relay no
 puede reiniciarse a sí mismo, y en el contenedor la página no es alcanzable desde el navegador del host.
+
+Commit de cierre de T10a: `0e92996` (módulo y pruebas) y `6e70e9a` (rama de ruta en el relay y este documento).
+El plan de revisión de ese candidato salió medium, `reviewDue: false` (bajo presupuesto), con
+autoverificación del escritor como camino: suites core 132/132, relay 451/451, packages 50/50 y la
+verificación en vivo sobre un relay propio en 18788.
