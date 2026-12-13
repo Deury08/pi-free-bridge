@@ -75,6 +75,34 @@ Measured overlap: **none**.
 7. **Isolate `HOME`/`USERPROFILE` in every test that reads it** (`mkdtemp`, then restore), and
    never bind `8788`, `8789` or `8317`: those are held by running instances on the other side.
 
+## Delivery boundary
+
+`isues` measures 13,426 insertions and 3,273 deletions across 35 commits against
+`origin/master`. That is the branch, not this work: it sits on top of the host-neutral
+commits, so most of those belong to the other side.
+
+The slice that belongs here is eight commits over `361f6fb` — **1,107 insertions and 49
+deletions in 11 files**:
+
+| Commit | Unit |
+| --- | --- |
+| `5807669` | #38 — the guard re-publishes the registry it was handed |
+| `8d57b5a` | #41 — one `image` token, whatever the MIME spelling |
+| `5ef340a` | #40 — an absent settings file is a state, not a fault |
+| `d56039b` | #39 — a stdin that was never a lease does not end the relay |
+| `2942f8e` | WARP — the probe waits for `active > 0`, not for any 200 |
+| `2ed69ba` | an empty catalog is retried, not remembered |
+| `edaa48e` | this map and `AGENTS.md` |
+| `1791525` | the runner and the session environment the review caught |
+
+Natively reviewed as `review-cd157cb6418c9996`: **approved, acknowledged, authority
+burned** over `361f6fb..edaa48e` — eleven files, 1,147 changed lines, tier medium, four
+lenses. The last commit is thirteen lines of tests and comments; `assess` put it under
+budget, so it carries no review of its own.
+
+Whether that ships as one branch, as eight commits, or as a chained PR is the repository
+owner's decision at publishing time.
+
 ## Open decisions
 
 - **Documenting the test runner.** The repository shows `bun test`, which is wrong for this
@@ -111,3 +139,10 @@ cause in code instead of in the docs; `node --test` remains the only valid runne
 **L6 — cross-verification.** Each side re-ran the other's claims instead of accepting them:
 `node --test packages/` 62/62; the reconciliation of the two branches 23/23; and the container
 started three times with the WARP wait disabled and the reuse fix in place, all three usable.
+
+**L7 — review.** `review-cd157cb6418c9996` closed approved and its authority is burned. The
+first attempt lost two groups to the 120 s first-output bound: four reviewer lenses run in
+parallel, the group is all-or-nothing, and one slow lens discarded the others. Submitted one
+slot at a time, the same lenses finished in 41 s, 13 s, 76 s and 47 s. Five findings came back
+non-blocking; three of them were real contradictions in the tests this slice added, and were
+fixed in `1791525`.
