@@ -1016,3 +1016,28 @@ Verificación: 0 de 11 modelos con visión antes, 7 de 11 después, con `deepsee
 200000 en los dos hosts. Suites: packages 62/62, test/ 583/583 con HOME aislado.
 
 Commit: `09ceb43`.
+
+### L41 — El home que el proceso cree tener, y el runner que miente
+
+Medido en esta máquina: `bun -e 'process.env.HOME="/tmp/fakehome"; os.homedir()'` devuelve
+`/home/polanco`. Node devuelve `/tmp/fakehome`. Bun 1.4.4 no honra `HOME` en `os.homedir()`.
+
+La consecuencia no era sólo cosmética. Todos los módulos construían sus rutas con `homedir()`:
+`~/.free-bridge`, `~/.pi/agent/pi-free-bridge`, `~/.bun/bin`. Un test que aislaba `HOME` en un
+directorio temporal resolvía, en cambio, el home real — o sea que la isolation era ilusoria y el
+aislamiento que protege el estado del dueño no existía bajo ese runner.
+
+`resolveHome()` en `core/state.mjs` invierte la precedencia: un `HOME` explícito manda, en Windows manda
+`USERPROFILE`, y sólo si no hay ninguno decide la plataforma. `relay.mjs` lleva su propia copia porque se
+distribuye solo.
+
+Queda un residuo que no se arregla desde el código: `bun test` comparte un único grafo de módulos entre
+archivos, así que las constantes de nivel de módulo se calculan con el `HOME` del primer archivo. Un
+archivo solo bajo `bun test`: 26/26. Dos archivos: 2 fallos por esa razón. El runner del repo es
+`node --test test/*.test.mjs`; `test/settings.mjs` es un script suelto. Falta esa línea en el README, que
+está congelado hasta que se decida la entrega.
+
+Verificación: `test/` 588/588, `packages/` 62/62, y `bun test test/core-state.test.mjs` 26/26 (antes, 2
+fallos).
+
+Commit: `026ad12`.
