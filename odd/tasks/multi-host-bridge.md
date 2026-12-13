@@ -273,7 +273,8 @@ No tienen código de migración, así que no pueden dejar la máquina a medias.
 | T7 | Modelo de acciones compartido: estado, reciclar WARP, modo, diagnóstico; sin sockets, y con los avisos tal como los da el relay. | S4, L33, L34, L35 | inline | hecho — `core/menu.mjs` + 11 tests. Core 120/120. |
 | T8 | opencode: parte TUI del plugin, con menú real (`ui.dialog.select`), `/relay` y entrada en paleta, sobre `core/menu.mjs`. | S4, L34 | writer | d3ebe67 |
 | T9 | CPAMC: plugin Go `c-shared` con entrada de menú en el Management Center (estado, reciclar WARP, modo, diagnóstico) sobre `core/menu.mjs`. | S16, L35, L36 | writer | pendiente |
-| T10 | Panel web propio del puente y del WARP, estilo panel de CPAMC: ver el estado y configurar (modo de WARP, reciclar, reiniciar) desde el navegador. `design/bridge-web/` tiene las tres direcciones. | S17 | design → writer | pendiente |
+| T10a | Consola de operador: la dirección `02-consola-operador.html` servida por el propio relay (`core/panel.mjs` + una rama de ruta en `relay.mjs`), con estado medido y dos acciones reales: escribir el modo y reciclar WARP. | S17, L39 | inline | hecho (sin commit) |
+| T10b | Lo que la consola todavía no hace: reiniciar los servicios desde el navegador (el relay no puede reiniciarse a sí mismo) y alcanzarla en el contenedor, donde el `127.0.0.1` del relay es el de adentro. | S17 | diseño → writer | pendiente |
 
 
 ### Cobertura: por qué T1 se parte y qué se puede probar
@@ -971,3 +972,24 @@ loopback sin una decisión explícita.
 Queda abierto, y es decisión del dueño: dónde se sirve para el **contenedor**. Servido por el relay del
 host, el navegador llega; servido por el relay del contenedor, no, porque su `127.0.0.1` es el de adentro.
 Las salidas son publicar el puerto del panel en el host, o servirlo desde el plugin de CPAMC (T9).
+
+### L39 — La consola de operador, implementada sobre el relay
+
+Handoff de `design/bridge-web/02-consola-operador.html`: el dueño eligió la pantalla única, sin
+navegación. Se implementó en el stack real del proyecto, que no tiene framework ni build: el panel es un
+string que devuelve un módulo y el relay lo sirve donde ya responde.
+
+`core/panel.mjs` es la unidad con pruebas (11): la barra de instrumentos queda pegada arriba, tres
+columnas y el catálogo comparten una pantalla, todo valor que venga de un archivo de configuración se
+escapa, la página no carga nada de afuera, un modo fuera de `off|auto|on` se rechaza sin escribir, y una
+negativa del relay conserva su texto y su 409. `relay.mjs` sólo suma una rama de ruta y un `loadState`
+que lee el estado vivo; si el módulo no está, el relay sigue igual.
+
+Lo que se verificó contra un relay de verdad en 18788 (HOME y estado en `mkdtemp`, WARP simulado en
+18789; el 8788 y el 8789 del dueño no se tocaron): `/panel` 200 con 12.367 bytes, `/panel/state` con
+puerto, versión, modo, origen, exits y 11 modelos, modo inválido 400 con la lista válida, modo `on` 200
+con escritura atómica y hot reload efectivo, y reciclar devolviendo la negativa real del relay
+(`not_confirmed`, 409) en vez de un éxito inventado.
+
+Deuda declarada en T10b: reiniciar servicios desde el navegador no se implementó porque el relay no
+puede reiniciarse a sí mismo, y en el contenedor la página no es alcanzable desde el navegador del host.
