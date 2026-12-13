@@ -1,0 +1,281 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Puente · Consola</title>
+<style>
+	:root {
+		--bg: #07090c;
+		--panel: #0d1117;
+		--line: #1b232e;
+		--line-2: #111823;
+		--text: #dbe4ee;
+		--muted: #7d8b9a;
+		--dim: #4d5a68;
+		--ok: #22c55e;
+		--warn: #eab308;
+		--bad: #f87171;
+		--mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+	}
+	* { box-sizing: border-box; }
+	html, body { margin: 0; }
+	body {
+		background: var(--bg); color: var(--text);
+		font: 13px/1.55 var(--mono);
+		padding-bottom: 26px;
+	}
+	:focus-visible { outline: 2px solid var(--ok); outline-offset: 2px; }
+	a { color: var(--ok); }
+
+	/* sticky instrument bar: the whole point of this direction */
+	.bar {
+		position: sticky; top: 0; z-index: 5;
+		display: flex; align-items: stretch; flex-wrap: wrap;
+		background: #05070a; border-bottom: 1px solid var(--line);
+	}
+	.bar > div {
+		padding: 9px 15px; border-right: 1px solid var(--line-2);
+		display: flex; flex-direction: column; justify-content: center; gap: 1px;
+	}
+	.bar .k { color: var(--dim); font-size: 10px; letter-spacing: .9px; text-transform: uppercase; }
+	.bar .v { font-size: 13.5px; font-weight: 600; }
+	.bar .v.ok { color: var(--ok); }
+	.bar .v.warn { color: var(--warn); }
+	.bar .v.bad { color: var(--bad); }
+	.bar .grow { margin-left: auto; border-right: 0; align-items: flex-end; }
+	.bar .clock { color: var(--dim); font-size: 11px; }
+
+	main { display: grid; gap: 1px; background: var(--line-2); padding: 1px; }
+	.cols { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 1px; background: var(--line-2); }
+	section.panel { background: var(--panel); padding: 0; min-width: 0; }
+	section.panel > h2 {
+		margin: 0; padding: 8px 12px; font-size: 10.5px; font-weight: 500;
+		letter-spacing: 1.1px; text-transform: uppercase; color: var(--muted);
+		border-bottom: 1px solid var(--line-2);
+		display: flex; justify-content: space-between; gap: 10px; align-items: center;
+	}
+	section.panel > h2 span { color: var(--dim); letter-spacing: 0; text-transform: none; }
+	.pad { padding: 12px; display: grid; gap: 10px; }
+
+	/* key/value list, aligned numeric column */
+	.kv { display: grid; grid-template-columns: 1fr auto; gap: 3px 12px; font-size: 12.5px; }
+	.kv dt { color: var(--muted); }
+	.kv dd { margin: 0; text-align: right; }
+	.kv dd.ok { color: var(--ok); }
+	.kv dd.warn { color: var(--warn); }
+	.kv dd.bad { color: var(--bad); }
+
+	/* bar gauges instead of numbers-only */
+	.gauge { display: grid; gap: 4px; }
+	.gauge .label { display: flex; justify-content: space-between; font-size: 11.5px; color: var(--muted); }
+	.gauge .track { height: 6px; background: #131b26; border-radius: 2px; overflow: hidden; }
+	.gauge .fill { height: 100%; background: var(--ok); }
+	.gauge .fill.warn { background: var(--warn); }
+	.gauge .fill.bad { background: var(--bad); }
+
+	.note {
+		border-left: 2px solid var(--warn); background: #12100a;
+		padding: 9px 11px; color: #e3cd7f; font-size: 12px; line-height: 1.55;
+	}
+	.note b { color: #f6e2a0; }
+	.note code { color: #d8c07a; }
+
+	button {
+		font: 12px var(--mono); cursor: pointer;
+		background: #131b26; color: var(--text);
+		border: 1px solid var(--line); border-radius: 4px; padding: 6px 11px;
+	}
+	button:hover { background: #1a2431; }
+	button.warn { border-color: #4a3a08; color: #f3d67a; background: #14110a; }
+	button.bad { border-color: #4a1a1a; color: #fca5a5; background: #150d0d; }
+	button[aria-pressed="true"] { background: #0d2a1a; border-color: #1c6b3f; color: #86efac; }
+	.row { display: flex; flex-wrap: wrap; gap: 7px; align-items: center; }
+	.hint { color: var(--dim); font-size: 11px; }
+
+	/* mode matrix: three explicit states, one chosen */
+	.modes { display: grid; grid-template-columns: repeat(3, 1fr); gap: 1px; background: var(--line-2); border: 1px solid var(--line-2); }
+	.modes button {
+		border: 0; border-radius: 0; background: var(--panel);
+		display: grid; gap: 3px; text-align: left; padding: 9px 11px;
+	}
+	.modes button[aria-pressed="true"] { background: #0b2417; box-shadow: inset 0 -2px 0 var(--ok); }
+	.modes .m { font-weight: 600; }
+	.modes .d { color: var(--dim); font-size: 10.5px; line-height: 1.4; }
+
+	/* log, monospace fixed rhythm */
+	pre.log {
+		margin: 0; padding: 10px 12px; background: #05070a;
+		border-top: 1px solid var(--line-2);
+		font: 11.5px/1.75 var(--mono); color: #8b9cad;
+		max-height: 178px; overflow: auto; white-space: pre-wrap;
+	}
+	pre.log .t { color: var(--dim); }
+	pre.log .ok { color: var(--ok); }
+	pre.log .w { color: var(--warn); }
+	pre.log .b { color: var(--bad); }
+
+	/* table dense */
+	table { width: 100%; border-collapse: collapse; font-size: 12px; }
+	th, td { padding: 6px 12px; text-align: left; border-bottom: 1px solid var(--line-2); }
+	th { color: var(--dim); font-weight: 400; font-size: 10px; letter-spacing: .9px; text-transform: uppercase; }
+	td.r { text-align: right; }
+	tr:last-child td { border-bottom: 0; }
+	.t { font-size: 10.5px; padding: 1px 6px; border: 1px solid var(--line); border-radius: 3px; color: var(--muted); }
+	.t.ok { color: #86efac; border-color: #1c6b3f; }
+	.t.w { color: #f3d67a; border-color: #4a3a08; }
+	.t.b { color: #fca5a5; border-color: #4a1a1a; }
+
+	@media (max-width: 1180px) { .cols { grid-template-columns: 1fr 1fr; } }
+	@media (max-width: 760px) { .cols { grid-template-columns: 1fr; } .bar > div { flex: 1 1 45%; } }
+	@media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
+</style>
+</head>
+<body>
+
+<div class="bar" role="status" aria-label="Estado al instante">
+	<div><span class="k">relay</span><span class="v ok">8788 up</span></div>
+	<div><span class="k">warp</span><span class="v ok">8789 · 2 exits</span></div>
+	<div><span class="k">modo</span><span class="v">auto</span></div>
+	<div><span class="k">egress local</span><span class="v warn">parkeado 9h58</span></div>
+	<div><span class="k">modelos</span><span class="v">10</span></div>
+	<div><span class="k">429</span><span class="v bad">1 terminal</span></div>
+	<div class="grow"><span class="k">actualizado</span><span class="clock">hace 4 s</span></div>
+</div>
+
+<main>
+	<div class="cols">
+		<section class="panel">
+			<h2>Egress <span>de dónde sale cada llamada</span></h2>
+			<div class="pad">
+				<div class="note">
+					<b>La IP local gastó su cuota.</b> Parkeada 9 h 58 min. Con <code>auto</code> el relay prefiere
+					WARP; si los exits también están gastados, la llamada devuelve 429 y no hay reintento útil.
+				</div>
+				<div class="gauge">
+					<div class="label"><span>cuota local</span><span class="bad" style="color:var(--bad)">0 %</span></div>
+					<div class="track"><div class="fill bad" style="width:2%"></div></div>
+				</div>
+				<div class="gauge">
+					<div class="label"><span>exits WARP usables</span><span style="color:var(--ok)">2 / 2</span></div>
+					<div class="track"><div class="fill ok" style="width:100%"></div></div>
+				</div>
+				<div class="gauge">
+					<div class="label"><span>429 por exit</span><span style="color:var(--warn)">1 de 2</span></div>
+					<div class="track"><div class="fill warn" style="width:50%"></div></div>
+				</div>
+				<dl class="kv">
+					<dt>modo efectivo</dt><dd>auto</dd>
+					<dt>origen</dt><dd>env</dd>
+					<dt>reciclados</dt><dd>4</dd>
+					<dt>cross-exit</dt><dd>5 intentos</dd>
+				</dl>
+				<div class="row">
+					<button class="bad" type="button" data-arm="Reciclar WARP">Reciclar WARP</button>
+					<button type="button" data-shortcut="r">Ver exits</button>
+				</div>
+				<p class="hint">Reciclar rota los exits y puede cortar llamadas en curso.</p>
+			</div>
+		</section>
+
+		<section class="panel">
+			<h2>Modo <span>se aplica al relay de 8788</span></h2>
+			<div class="pad">
+				<div class="modes" role="group" aria-label="Modo de WARP">
+					<button type="button" aria-pressed="false">
+						<span class="m">off</span>
+						<span class="d">nunca sale por WARP</span>
+					</button>
+					<button type="button" aria-pressed="true">
+						<span class="m">auto</span>
+						<span class="d">tu IP primero, WARP al agotarse</span>
+					</button>
+					<button type="button" aria-pressed="false">
+						<span class="m">on</span>
+						<span class="d">todo por WARP, 502 si falla</span>
+					</button>
+				</div>
+				<dl class="kv">
+					<dt>relay</dt><dd>/data/free-bridge/config.json</dd>
+					<dt>warp bin</dt><dd>/opt/free-bridge/warp-minimal</dd>
+					<dt>ledger</dt><dd>en volumen</dd>
+				</dl>
+				<div class="row">
+					<button type="button" aria-pressed="true">Aplicar</button>
+					<button type="button">Reiniciar relay</button>
+					<button class="warn" type="button">Reiniciar WARP</button>
+				</div>
+				<p class="hint">Aplicar escribe la config; el relay la relee sin reiniciar.</p>
+			</div>
+		</section>
+
+		<section class="panel">
+			<h2>Qué está pasando <span>en vivo</span></h2>
+			<pre class="log" role="log" aria-live="polite" aria-label="Actividad del relay"><span class="t">14:02:29</span> <span class="ok">relay</span> listening 127.0.0.1:8788
+<span class="t">14:02:32</span> <span class="ok">warp</span>  masque tunnel up
+<span class="t">14:02:33</span> <span class="ok">warp</span>  usable=2
+<span class="t">14:07:11</span> gate  200 subq-savant-1.4-free 1.4s
+<span class="t">14:07:44</span> <span class="w">gate  429 flint-v1.1-free local parked</span>
+<span class="t">14:08:02</span> <span class="ok">warp</span>  swap accepted usable=1
+<span class="t">14:08:09</span> <span class="b">gate  429 terminal: ip quota</span>
+<span class="t">14:08:10</span> <span class="t">relay sin reintento hasta nuevo egress</span></pre>
+			<div class="pad" style="padding-top:8px">
+				<dl class="kv">
+					<dt>última llamada</dt><dd>hace 3 min</dd>
+					<dt>peticiones 1 h</dt><dd>37</dd>
+					<dt>fallidas</dt><dd class="bad">31</dd>
+					<dt>p50</dt><dd>1,2 s</dd>
+				</dl>
+			</div>
+		</section>
+	</div>
+
+	<section class="panel">
+		<h2>Modelos <span>10 en el catálogo · mismo egress para todos</span></h2>
+		<table>
+			<thead>
+				<tr>
+					<th scope="col">modelo</th>
+					<th scope="col">hosts</th>
+					<th scope="col">estado</th>
+					<th scope="col" class="r">p50</th>
+					<th scope="col" class="r">llamadas</th>
+				</tr>
+			</thead>
+			<tbody>
+				<tr><td>flint-v1.1-free</td><td>Pi · opencode · CPAMC</td><td><span class="t w">429 cuota</span></td><td class="r">1,4 s</td><td class="r">12</td></tr>
+				<tr><td>subq-savant-1.4-free</td><td>Pi · opencode · CPAMC</td><td><span class="t w">429 cuota</span></td><td class="r">1,4 s</td><td class="r">9</td></tr>
+				<tr><td>iceman-free</td><td>Pi · CPAMC</td><td><span class="t ok">200</span></td><td class="r">980 ms</td><td class="r">7</td></tr>
+				<tr><td>big-pickle</td><td>opencode</td><td><span class="t w">429 cuota</span></td><td class="r">1,1 s</td><td class="r">5</td></tr>
+				<tr><td>y 6 más</td><td>—</td><td><span class="t">sin tráfico</span></td><td class="r">—</td><td class="r">0</td></tr>
+			</tbody>
+		</table>
+	</section>
+</main>
+
+<script>
+	for (const group of document.querySelectorAll(".modes")) {
+		group.addEventListener("click", (event) => {
+			const button = event.target.closest("button");
+			if (!button) return;
+			for (const sibling of group.querySelectorAll("button")) {
+				sibling.setAttribute("aria-pressed", String(sibling === button));
+			}
+		});
+	}
+
+	for (const button of document.querySelectorAll("[data-arm]")) {
+		const idle = button.textContent;
+		button.addEventListener("click", () => {
+			if (button.dataset.armed === "yes") {
+				button.dataset.armed = "no";
+				button.textContent = idle;
+				return;
+			}
+			button.dataset.armed = "yes";
+			button.textContent = "Confirmar: " + button.dataset.arm;
+		});
+	}
+</script>
+</body>
+</html>

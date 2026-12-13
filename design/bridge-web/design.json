@@ -1,0 +1,28 @@
+{
+	"title": "Panel web del puente",
+	"brief": "Una interfaz web propia, al estilo del panel de CPAMC pero sólo del bridge y del WARP: ver qué pasa y configurarlo desde ahí, en vez de repartir el estado entre /health, el menú de Pi y la terminal.",
+	"feature": "odd/tasks/multi-host-bridge.md",
+	"artboards": [
+		{
+			"file": "01-sala-de-control.html",
+			"title": "Sala de control",
+			"tradeoff": "Es la más parecida al panel de CPAMC: rail de navegación, tira de métricas y tablas densas. Escanea rápido y aguanta muchas secciones, pero gasta ancho en navegación y obliga a saber qué querés mirar.",
+			"width": 1440,
+			"height": 980
+		},
+		{
+			"file": "02-consola-operador.html",
+			"title": "Consola de operador",
+			"tradeoff": "Todo en una pantalla, sin navegación: barra de instrumentos fija arriba y tres columnas con egress, modo y actividad. La mejor para vigilar sin scrollear y la más barata de servir; la peor cuando el contenido crezca, porque no hay dónde ponerlo.",
+			"width": 1440,
+			"height": 900
+		},
+		{
+			"file": "03-asistente-guiado.html",
+			"title": "Asistente guiado",
+			"tradeoff": "Encabeza con un veredicto en una frase y sigue con pasos numerados, en claro y espacioso. Explica el 429 en vez de sólo mostrarlo, así que sirve a quien no conoce el puente; paga con menos datos a la vista y más scroll para quien ya lo conoce.",
+			"width": 1440,
+			"height": 1200
+		}
+	]
+}
