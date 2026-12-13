@@ -112,8 +112,11 @@ y la forma del entry point que opencode carga.
 
 ## Menú
 
-opencode no trae menú propio, así que el puente aporta uno: `/relay` en el prompt y
-la entrada **Puente** en la paleta de comandos. Ambas abren el mismo diálogo.
+opencode no trae menú propio, así que el puente aporta uno: `/free-bridge` en el prompt y
+la entrada **Puente** en la paleta de comandos. Ambas abren el mismo diálogo, con las
+mismas acciones que el menú `/free-bridge` de Pi y las que sirve el panel.
+
+`/relay` sigue funcionando como alias, para quien aprendió esa forma.
 
 | Acción | Qué hace |
 | --- | --- |
