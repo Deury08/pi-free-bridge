@@ -42,6 +42,14 @@ by `deepseek-v4.1-flash-free` (declares gif) with 200 and rejected by `nemotron-
 `nemotron-3.5-super-vl-free`. `flint-v1.1-free`, which declares text only, accepts a PNG without
 refusing it: the reverse direction is not enforced upstream.
 
+L6 — T3 reviewed on its own lineage (`review-8db9ed2d55c71c75`, one lens, tier high via my item-4
+escalation): approved, authority burned, one SUGGESTION. The reviewer's point is real and stays open: when
+the deadline wins, `onExpiry` aborts the read, `relayCatalog`'s catch turns it into `{ok:false}`, and the
+request fails open with **nothing recorded at that line**. During a sustained stall every image request
+would abort silently, and to the client that reads exactly like a per-model MIME refusal. A refusal is
+logged (`image_mime_refused`); an expired check is not. Follow-up, not a rider on this unit: record the
+expiry (event or counter) so an aborted check is distinguishable from a refused model.
+
 L5 — the review approved with five advisory findings and burned its authority. One refuted from code
 (relay.mjs:4642 flattens `input: modalities.input`), one resolved by the other agent reading
 `relayCatalog`'s body: it cannot reject, every failure is a `return`, so no call-site catch is needed and
