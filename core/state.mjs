@@ -55,9 +55,27 @@ export const POINTER_VERSION = 1;
  *  changes for Pi. */
 const PINNED_STATE_DIR = process.env.FREE_BRIDGE_STATE_DIR?.trim() || undefined;
 
+/** S10: whose home the layout is built on.
+ *
+ *  `os.homedir()` is not the same answer everywhere: Bun 1.4.4 ignores an
+ *  explicitly set HOME and returns the real one. A program should not overrule a
+ *  home that was named on purpose — that is how a test's isolation becomes
+ *  illusory and a scratch run lands in the real `~/.free-bridge`. An explicit HOME
+ *  wins; on Windows the profile variable is the home; only then the platform. */
+export function resolveHome(env = process.env, fallback = homedir) {
+	const home = String(env?.HOME ?? "").trim();
+	if (home) return home;
+	const profile = String(env?.USERPROFILE ?? "").trim();
+	if (profile) return profile;
+	return fallback();
+}
+
+/** The home every module-level path below is built on. */
+const HOME = resolveHome();
+
 /** S6: the shared state directory of a new installation. The pointer file lives
  *  here even when `stateDir` names the old layout — configuration is not state. */
-export const POINTER_DIR = PINNED_STATE_DIR ?? join(homedir(), ".free-bridge");
+export const POINTER_DIR = PINNED_STATE_DIR ?? join(HOME, ".free-bridge");
 
 /** S10.1: the pointer, always here, never moved. */
 export const POINTER_PATH = join(POINTER_DIR, "config.json");
@@ -72,13 +90,13 @@ export const CANONICAL_STATE_DIR = POINTER_DIR;
 /** The layout Pi wrote before S6: state (bin/, run/, the ledger) lives here. It is
  *  the *directory* that decides where the state is (S10.8 step 1, L12). A pinned
  *  root has no legacy layout to find, so it is canonical. */
-export const LEGACY_STATE_DIR = PINNED_STATE_DIR ?? join(homedir(), ".pi", "agent", "pi-free-bridge");
+export const LEGACY_STATE_DIR = PINNED_STATE_DIR ?? join(HOME, ".pi", "agent", "pi-free-bridge");
 
 /** The old config file. The bootstrap reads it and never writes it (S11.9). */
 export const LEGACY_CONFIG_PATH =
 	PINNED_STATE_DIR !== undefined
 		? join(PINNED_STATE_DIR, "config.json")
-		: join(homedir(), ".pi", "agent", "pi-free-bridge.json");
+		: join(HOME, ".pi", "agent", "pi-free-bridge.json");
 
 /** S11.5: on Windows a rename fails while the destination is open — an antivirus
  *  opens files without asking — so one attempt is not enough. */
@@ -146,7 +164,7 @@ function realpathDeep(absolutePath) {
 export function canonicalStateDir(value) {
 	const text = String(value ?? "").trim();
 	if (!text) return "";
-	const home = homedir();
+	const home = HOME;
 	let expanded = text;
 	if (expanded === "~") expanded = home;
 	else if (expanded.startsWith("~/") || expanded.startsWith("~\\")) expanded = join(home, expanded.slice(2));

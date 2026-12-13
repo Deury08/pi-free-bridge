@@ -24,6 +24,7 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { createServer } from "node:http";
+
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -177,16 +178,28 @@ export function harvestNewestSessionId(runSql, tables = SESSION_TABLES) {
 	return undefined;
 }
 
+/** The home the paths below are built on. An explicit HOME wins over the
+ *  platform answer: Bun ignores HOME in `os.homedir()`, and a run that named a
+ *  home on purpose must not be quietly redirected to the real one. This file is
+ *  shipped alone, so the resolver lives here instead of importing core/. */
+function homeDir() {
+	const named = String(process.env.HOME ?? "").trim();
+	if (named) return named;
+	const profile = String(process.env.USERPROFILE ?? "").trim();
+	if (profile) return profile;
+	return homedir();
+}
+
 /** `~/.local/share/opencode`, the store the official client writes. */
 function openCodeShareDir() {
-	return join(homedir(), ".local", "share", "opencode");
+	return join(homeDir(), ".local", "share", "opencode");
 }
 
 /** OpenCode's state root. It branches on nothing: the XDG layout is used on
  *  every platform, so `~/.local/state` applies on Windows too
  *  (`packages/util/src/global-roots.ts`). `XDG_STATE_HOME` still wins. */
 function openCodeStateDir() {
-	return join(process.env.XDG_STATE_HOME || join(homedir(), ".local", "state"), "opencode");
+	return join(process.env.XDG_STATE_HOME || join(homeDir(), ".local", "state"), "opencode");
 }
 
 /** The local server's registration file. Only `--service` mode writes it, and
@@ -2345,7 +2358,7 @@ export function chooseWarpExit(entries, ledger, now = Date.now()) {
 export function quotaLedgerPath(env = process.env) {
 	const override = String(env.RELAY_QUOTA_PATH ?? "").trim();
 	if (override) return override;
-	return join(homedir(), ".pi", "agent", "pi-free-bridge-quota.json");
+	return join(homeDir(), ".pi", "agent", "pi-free-bridge-quota.json");
 }
 
 // The ledger as this process knows it: read once at startup and replaced by

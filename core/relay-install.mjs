@@ -26,6 +26,8 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
+
+import { resolveHome } from "./state.mjs";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -602,7 +604,7 @@ export function isRelayInstallInFlight() {
 /** S6: the shared state directory of a new installation. T2 replaces this
  *  default with the `stateDir` the pointer records; it is a default, not a
  *  deduction. */
-export const SHARED_STATE_DIR = join(homedir(), ".free-bridge");
+export const SHARED_STATE_DIR = join(resolveHome(), ".free-bridge");
 
 /** The single script every host on this machine runs (S9). */
 export const SHARED_RELAY_SCRIPT = join(SHARED_STATE_DIR, "relay.mjs");
