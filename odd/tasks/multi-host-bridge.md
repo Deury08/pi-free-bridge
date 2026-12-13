@@ -929,3 +929,20 @@ proxy del lado servidor, o sea sin un plugin igual; y CPAMC nativo deja de ser c
 
 Queda escrito como **S16** con el alcance cerrado: estado, reciclar WARP, modo y diagnóstico. Instalar
 binarios no entra.
+
+**L37** — «en el ocntenedor debe estar abilitado el warp y deben correr por el bridge». Tres defectos
+reales, medidos sobre un contenedor de verdad, detrás de un solo síntoma (WARP sano con dos exits, relay en
+`warpMode: "off"`, todos los modelos libres saliendo por la dirección del contenedor hasta que la cuota la
+dejó parkeada):
+
+1. `FREE_BRIDGE_STATE_DIR` no lo honraba nadie: el entrypoint escribía en el volumen y el relay resolvía
+   su estado bajo `/root`. Dos layouts en un contenedor. Ahora el directorio pinneado *es* la raíz.
+2. El relay lee `RELAY_WARP_MODE` / `RELAY_CONFIG_PATH`; la traducción desde `PI_FREE_BRIDGE_WARP_MODE`
+   la hace el manager de `core/relay.mjs`, y el entrypoint arranca el servidor directo, así que nunca
+   ocurría. Además no conocía el binario (`PI_FREE_BRIDGE_WARP_BIN`).
+3. Los dos procesos nacían en el mismo segundo y el túnel masque tardaba tres más: el relay sondeaba una
+   vez, no veía exit y degradaba para siempre.
+
+Verificado: `warpMode: "auto"`, origen `env`, dos exits usables, y las peticiones saliendo por WARP — el
+relay cicló cinco intentos cross-exit y cuatro reciclados antes de un 429 terminal. Ese 429 es cuota
+agotada de las IPs de WARP, no cableado. Commits `93f6478` y `34856d6`.
