@@ -61,6 +61,11 @@ function makeRegistry() {
 // the module is being evaluated, so the session environment has to be in place
 // before the first import, and the import has to be dynamic.
 const home = mkdtempSync(join(tmpdir(), "pfb-reload-"));
+// Kept so the test can put the session environment back: a temp HOME left behind
+// makes later files in the same process resolve into a directory that no longer
+// exists, which turns their failures into an accident of ordering.
+const realHome = process.env.HOME;
+const realUserProfile = process.env.USERPROFILE;
 process.env.HOME = home;
 process.env.USERPROFILE = home;
 // The agreeing dry run: no relay spawn and no state-pointer work, so the only
@@ -99,6 +104,10 @@ test("a second activation re-publishes the provider and the three commands", asy
 	t.after(() => {
 		console.log = realLog;
 		globalThis.fetch = realFetch;
+		if (realHome === undefined) delete process.env.HOME;
+		else process.env.HOME = realHome;
+		if (realUserProfile === undefined) delete process.env.USERPROFILE;
+		else process.env.USERPROFILE = realUserProfile;
 		rmSync(home, { recursive: true, force: true });
 	});
 	assert.equal(typeof realFetch, "function");
