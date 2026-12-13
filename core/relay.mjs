@@ -1005,6 +1005,9 @@ async function fetchDirectCatalog(signal) {
 // install paths are in `core/warp.mjs` (T1b), and the host menu bodies that drive
 // them stay with the host adapter.
 
+/** S10/legacy: the pre-pointer install dir, kept so migration can recognise it.
+ *  Never write a new binary here — the authoritative location is
+ *  `resolveWarpInstallDir()`, which follows the state pointer. */
 export const WARP_INSTALL_DIR = join(resolveHome(), ".pi", "agent", "pi-free-bridge", "warp");
 
 /** Resolved WARP install directory from the active pointer (`<stateDir>/warp`). */
@@ -1544,6 +1547,9 @@ export async function ensureWarp() {
 // Relay command resolution
 // ---------------------------------------------------------------------------
 
+/** S10/legacy: the pre-pointer install dir, kept so migration can recognise it.
+ *  Never write a new binary here — the authoritative location is
+ *  `resolveRelayInstallDir()`, which follows the state pointer. */
 export const RELAY_INSTALL_DIR = join(resolveHome(), ".pi", "agent", "pi-free-bridge", "bin");
 
 /** Resolved relay binary install directory from the active pointer (`<stateDir>/bin`). */

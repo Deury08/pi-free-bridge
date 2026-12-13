@@ -32,7 +32,7 @@ import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { contentLengthFrom, readDownloadBody } from "./download.mjs";
-import { RELAY_ASSETS, RELAY_INSTALL_DIR, readBridgeConfig, resolveRelayInstallDir, writeBridgeConfig } from "./relay.mjs";
+import { RELAY_ASSETS, readBridgeConfig, resolveRelayInstallDir, writeBridgeConfig } from "./relay.mjs";
 
 /** Where a relay binary lives under a directory. The name carries no version:
  *  `current` is what runs and `current.prev` is what ran before. */
