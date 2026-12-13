@@ -877,3 +877,35 @@ registrar modelos, así que S4 se reescribe en la próxima tarea, con este alcan
 WARP, modo de WARP, modo de cable y diagnóstico sí; **instalar o actualizar binarios, no** — en el
 contenedor el binario es la imagen, y en el host instalar sigue siendo trabajo de Pi, que es el único
 que pregunta antes de tocar el proxy.
+
+**L35** — Segundo explorador, CPAMC. Y acá la cosa se pone cara: **no existe una forma barata de meter
+el menú adentro del panel de CPAMC**.
+
+Lo que encontró, con nombres exactos:
+
+- **`plugins:` carga bibliotecas nativas Go** (`-buildmode=c-shared`, `cliproxy_plugin_init`, protocolo
+  JSON por tabla de funciones C). No es un motor de scripts. Está **deshabilitado** en el config del
+  dueño (`plugins.enabled: false`) y `~/cpamc/plugins/` está vacío.
+- Un plugin **sí** puede aportar entradas al menú del Management Center: `ResourceRoute.Menu` y
+  `ManagementRoute.Menu` (`sdk/pluginapi/types.go`), más ajustes vía `ConfigField`. O sea, la paridad
+  literal existe… a cambio de escribir y compilar Go para `linux/amd64` contra el SDK v8, y de habilitar
+  código en proceso que, según la propia documentación, «no puede impedirse que termine el proceso o
+  filtre datos».
+- **El panel es un SPA descargado**, no compilado: `panel-github-repository`, servido en
+  `/management.html`, y con `disable-auto-update-panel` en false se **re-descarga y sobrescribe** lo que
+  se toque. Forkearlo es posible y se degrada solo.
+- **El 401 no es un flag**: el middleware compara con bcrypt contra el hash guardado
+  (`config.yaml:104` es `$2a$10$…`), así que mandar el valor guardado nunca puede coincidir. Las salidas
+  son conocer el texto plano, `MANAGEMENT_PASSWORD`, o `--password` (sólo localhost). Además: 5 fallos
+  por IP → 30 minutos de ban.
+- **CPAMC no sabe qué es WARP, el relay ni el modo de red.** Ninguna ruta `/v0|/v8/management` los
+  expone; viven en el relay. Un plugin tendría que llamar al sidecar igual.
+- Instalar binarios ajenos está **fuera** del alcance de CPAMC: sólo gestiona plugins propios
+  (`plugin-store/:id/install`).
+
+Recomendación del explorador, que comparto: **plugin fino que sólo es proxy autenticado y aporta la
+entrada de menú, y el sidecar como las manos**. Pero el costo real es un componente Go nuevo.
+
+Mientras tanto, lo que ya está hecho y no depende de esta decisión: `core/menu.mjs`, el modelo de
+acciones compartido —estado, reciclar WARP, modo, diagnóstico— con 11 tests y sin abrir un socket en
+ninguno. Es lo que opencode va a dibujar con diálogos, y lo que un plugin de CPAMC expondría.
