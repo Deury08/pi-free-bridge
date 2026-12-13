@@ -254,7 +254,8 @@ No tienen código de migración, así que no pueden dejar la máquina a medias.
 | T2b2 | **Todo sigue al puntero, sin cambiar nada observable**: la ruta de la config se deriva del puntero (`stateDir` legacy → el JSON viejo, por compatibilidad S7; `stateDir` canónico → `<stateDir>/config.json`) y `RELAY_SCRIPT` resuelve a `<stateDir>/relay.mjs` si existe, si no al del paquete. Hoy el puntero dice legacy, así que el comportamiento no cambia: es lo que hace que T2b3 sea un solo interruptor. | S7, S15, L19 | writer | hecho — 450 + 22 + 24 + 16 + 25 + 10. Prueba de cero cambio contra el HOME real: config `~/.pi/agent/pi-free-bridge.json` y script del paquete, los dos idénticos a antes. |
 | T2b3 | **Encender la migración**, al arrancar y sólo si hay migración pendiente. Cuatro obligaciones: (a) copiar con `copyStateLayout`; (b) copiar aparte el ledger hermano `~/.pi/agent/pi-free-bridge-quota.json`, que la copia del directorio no ve (L22); (c) reescribir `relayBin` y `warpBin` a las rutas nuevas **sólo después** de una copia verificada, o el layout viejo queda cargando para siempre; (d) escribir con `patchPointerConfig`, no con el escritor genérico, o se borran `version` y `stateDir` (L23). Sin borrar nada, sin tocar el relay. | S15, L22, L23 | writer | hecho — `core/state.mjs` (`repointStateDir`), `core/migrate.mjs` (`migrateLegacyState`), `index.ts` (arranque) y los tres resolvedores de directorio. 451 + 103 tests + gate + settings. Dos blockers de la verificación independiente cerrados: `fetchRelayHealth` ya no descarta `quotaLedger` (S15.5), e `index.ts` ya no hardcodea los directorios legacy (S7). |
 | T3 | Paquete `packages/opencode/`: adaptador que registra modelos con `ctx.provider.transform` y maneja el relay. **No incluye código de migración.** | S3, S4, S5, S8, S12 | writer | hecho — 14 tests en `packages/opencode/test/`. Sin subagentes (proveedor caído): verificado inline 451 + 103 + 14. |
-| T4 | Paquete `packages/cpamc/`: adaptador de CPAMC. Registra los modelos en CPAMC por config, dispara recycle y muestra estado por HTTP. Funciona nativo y en contenedor sin cambiar de código. Sin plugin nativo. | S4, S5, S13, S14 | writer | pendiente |
+| T4 | Paquete `packages/cpamc/`: adaptador de CPAMC. Registra los modelos en CPAMC por config, dispara recycle y muestra estado por HTTP. Funciona nativo y en contenedor sin cambiar de código. Sin plugin nativo. | S4, S5, S13, S14 | writer | hecho — 13 tests en `packages/cpamc/test/`. Verificado inline: 451 + 103 + 14 + 13. |
+
 | T5 | Empaquetado opcional: imagen Docker de CPAMC con el relay y WARP adentro: `NET_ADMIN`, `/dev/net/tun`, volumen propio para el estado, y arranque del relay al levantar. Primero un spike que pruebe que WARP arranca en un contenedor. | S13 | writer | pendiente |
 | T6 | Alias `GET /v1/models` en el relay, para que los clientes OpenAI-compatible encuentren el catálogo. | S13 | inline | hecho — 450/450. `GET /v1/models` cae en la misma rama que `/models`; el test fija que las dos rutas responden el mismo catálogo. |
 
@@ -582,3 +583,45 @@ es la verificación que falta cuando quieras probarlo en la máquina.
 por ruta relativa (`../../../core/relay.mjs`) y el `files` del paquete raíz ya incluye `packages`,
 así que viaja dentro de `pi-free-bridge`. Publicarlo como paquete npm propio exige decidir si el
 core sale también como dependencia; es una decisión de entrega, no de código.
+
+**L26** — T4 hecho, y el primer hallazgo fue un «no» útil: **la Management API de CPAMC no está
+disponible**. El `secret-key` de `~/cpamc/config.yaml` ya está hasheado en el archivo (CPAMC hashea
+en el arranque lo que encuentra en claro), así que `GET /v0/management/config` con esa clave
+devuelve 401 igual. Adivinar rutas y cuerpos contra un servicio que el dueño tiene corriendo no es
+una opción, así que CPAMC se integra por **configuración**, que es exactamente cómo registra
+proveedores: no tiene plugins de modelo.
+
+**El adaptador escribe en `config.yaml`, pero sólo en un bloque suyo.** CPAMC lee un único YAML y no
+tiene `include`, así que hay que editar ese archivo. La forma segura de hacerlo, sin meter una
+librería de YAML en el camino caliente de la config de un proxy ajeno:
+
+- El bloque va entre dos comentarios marcadores (`# >>> pi-free-bridge managed block` … `# <<<`),
+  así que «¿esto es nuestro?» lo responde el archivo, no una heurística.
+- Todo lo de afuera se copia byte a byte: comentarios, orden, otros proveedores, `routing`.
+  El test lo verifica explícitamente con un proveedor `openrouter` y su `api-key` enmascarada.
+- Reaplicar el mismo catálogo no escribe nada (`unchanged`), porque un archivo que el usuario está
+  mirando o editando no puede cambiar solo.
+- Se escribe con staging + `rename`, así nadie lee medio config.
+
+**Un catálogo que no se pudo leer no borra nada.** Igual que en opencode: `unavailable` o cero
+modelos devuelven `undefined` y el adaptador no toca el archivo. Un 429 del relay no es un catálogo
+vacío, y escribir un proveedor vacío le sacaría los modelos a alguien cuyo relay apenas tosió.
+
+**S14 se cumple por construcción, no por promesa:** dentro del contenedor el relay también escucha
+en `127.0.0.1:8788`, así que la `base-url` es la misma y el código no tiene ninguna rama de entorno.
+Hay un test que lo fija en los dos sentidos: ningún archivo del adaptador puede mencionar docker ni
+`host.docker.internal`, y la URL es la loopback en ambos modos. T5 sigue siendo empaquetado opcional.
+
+**Refactor que valió la pena en el camino:** «manejar y hablar con el relay» (`/health`,
+`/warp/recycle`, arrancar si hace falta) resultó ser host-neutral, así que se movió a
+`core/control.mjs` y ahora lo comparten opencode y CPAMC. `packages/opencode/src/control.mjs` quedó
+como re-export. Un solo relay, una sola copia del código (S1), y ninguna duplicación entre hosts.
+
+**Estado de verificación:** 13/13 en `packages/cpamc/`, 14/14 en `packages/opencode/`, 103/103 en
+core y 451/451 en `test/relay.test.mjs` (dos corridas limpias seguidas; una corrida anterior mostró
+un fallo que no se reprodujo y que anoto como flake, no como verde).
+
+**Lo que falta para que esto sea usable de verdad:** nada de esto se probó todavía contra el CPAMC
+real del dueño (`127.0.0.1:8317`), porque escribir en su `config.yaml` vivo sin que lo pida sería
+exactamente lo que S8 prohíbe. El paso siguiente natural es un dry-run que muestre el bloque que se
+escribiría, y que el dueño lo apruebe.

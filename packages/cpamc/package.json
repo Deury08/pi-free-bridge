@@ -1,0 +1,20 @@
+{
+  "name": "pi-free-bridge-cpamc",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "CPAMC adapter for pi-free-bridge: registers the shared relay's free models in config.yaml and manages the relay.",
+  "license": "MIT",
+  "engines": {
+    "node": ">=20"
+  },
+  "exports": {
+    ".": "./src/status.mjs",
+    "./models": "./src/models.mjs",
+    "./config": "./src/config.mjs",
+    "./status": "./src/status.mjs"
+  },
+  "files": [
+    "src"
+  ]
+}
