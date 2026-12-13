@@ -14,6 +14,7 @@ import { randomBytes } from "node:crypto";
 import {
 	appendFileSync,
 	existsSync,
+	fstatSync,
 	mkdirSync,
 	readFileSync,
 	readdirSync,
@@ -5074,16 +5075,56 @@ async function startServer() {
 		// has no parent, so `RELAY_STDIN_LIFETIME=off` detaches the lifetime: the
 		// binary then keeps serving after stdin closes, as it does in a service.
 		if (process.env.RELAY_STDIN_LIFETIME !== "off") {
+			// Decide before resume(): resume() is what makes the EOF arrive, and by
+			// then the evidence that it was never a lease is gone (#39).
+			const live = stdinIsLiveLease({ isTTY: !!process.stdin.isTTY });
 			process.stdin.resume();
-			process.stdin.on("end", () => process.exit(0));
-			process.stdin.on("close", () => process.exit(0));
-			process.stdin.on("error", () => process.exit(0));
+			armStdinLifetime(process.stdin, live);
 		}
 
 		// The console's own door (S17), opted into by a port and nothing else.
 		const panelPort = Number(process.env.RELAY_PANEL_PORT || 0);
 		if (Number.isInteger(panelPort) && panelPort > 0) void startPanelDoor(panelPort, config);
 	});
+}
+
+/** Does fd 0 belong to a parent that is holding it open?
+ *
+ *  The relay takes its lifetime from stdin: the editor holds the pipe open and
+ *  its end means the owner is gone. A container starts the relay with stdin on
+ *  /dev/null, which reads EOF straight away — an EOF that was never a lease
+ *  ending, but that the old code could not tell apart from one.
+ *
+ *  `readableEnded` and `destroyed` are no help: both are false at startup for
+ *  /dev/null, for a closed fd 0 AND for a live pipe, and only become true after
+ *  the EOF they were supposed to predict. The fd itself is the evidence.
+ *
+ *  A socket counts, which is the part that is easy to miss: a pipe Node creates
+ *  with `stdio: "pipe"` — what the extension spawns — reports isSocket, not
+ *  isFIFO. Treating it as a hole would orphan a relay on every editor exit. */
+export function stdinIsLiveLease({ isTTY = false, fstat = fstatSync } = {}) {
+	if (isTTY) return true;
+	try {
+		const stat = fstat(0);
+		return Boolean(stat.isFIFO?.() || stat.isSocket?.());
+	} catch {
+		// EBADF: nothing to lease from.
+		return false;
+	}
+}
+
+/** Arm the stdin lifetime handlers with the decision made once, at startup.
+ *
+ *  `isLive` false means the EOF this process is about to receive is a hole
+ *  reading back at it, so it must not end the relay. `exit` is injectable so
+ *  this can be tested without killing the test runner. */
+export function armStdinLifetime(stdin, isLive, exit = (code) => process.exit(code)) {
+	const onEnd = () => {
+		if (isLive) exit(0);
+	};
+	stdin.on("end", onEnd);
+	stdin.on("close", onEnd);
+	stdin.on("error", onEnd);
 }
 
 /** True when this file is the entry point, under both Node and Bun. */
