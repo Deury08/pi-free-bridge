@@ -271,7 +271,7 @@ No tienen código de migración, así que no pueden dejar la máquina a medias.
 | T5 | Empaquetado opcional: imagen Docker de CPAMC con el relay y WARP adentro, volumen propio para el estado y arranque del relay al levantar. Sin `NET_ADMIN` ni `/dev/net/tun` (L27). | S13 | writer | hecho — imagen construida y corrida: relay + WARP + CPAMC sirviendo `/v1/models` con WARP 2/2. 24 tests. Publicar la imagen queda a decisión del dueño. |
 | T6 | Alias `GET /v1/models` en el relay, para que los clientes OpenAI-compatible encuentren el catálogo. | S13 | inline | hecho — 450/450. `GET /v1/models` cae en la misma rama que `/models`; el test fija que las dos rutas responden el mismo catálogo. |
 | T7 | Modelo de acciones compartido: estado, reciclar WARP, modo, diagnóstico; sin sockets, y con los avisos tal como los da el relay. | S4, L33, L34, L35 | inline | hecho — `core/menu.mjs` + 11 tests. Core 120/120. |
-| T8 | opencode: parte TUI del plugin, con menú real (`ui.dialog.select`), `/relay` y entrada en paleta, sobre `core/menu.mjs`. | S4, L34 | writer | pendiente |
+| T8 | opencode: parte TUI del plugin, con menú real (`ui.dialog.select`), `/relay` y entrada en paleta, sobre `core/menu.mjs`. | S4, L34 | writer | d3ebe67 |
 | T9 | CPAMC: plugin Go `c-shared` con entrada de menú en el Management Center (estado, reciclar WARP, modo, diagnóstico) sobre `core/menu.mjs`. | S16, L35, L36 | writer | pendiente |
 
 
@@ -946,3 +946,13 @@ dejó parkeada):
 Verificado: `warpMode: "auto"`, origen `env`, dos exits usables, y las peticiones saliendo por WARP — el
 relay cicló cinco intentos cross-exit y cuatro reciclados antes de un 429 terminal. Ese 429 es cuota
 agotada de las IPs de WARP, no cableado. Commits `93f6478` y `34856d6`.
+
+**L38** — T8 cerrado en `d3ebe67`. El menú de opencode existe: `/relay` en el prompt, **Puente** en la paleta,
+y las cuatro acciones de `core/menu.mjs` sin reimplementar nada. Ocho tests manejan la secuencia completa con
+un runner inyectado, porque un test de node no puede levantar el runtime TUI. Instalado en
+`~/.config/opencode/plugins/pi-free-bridge/tui.js` (re-exporta el repo, igual que `index.js`), y verificado
+que el punto de entrada resuelve y carga.
+
+Dos intentos previos de delegar esta tarea se colgaron; el segundo, además, intentó arrancar un relay en
+8788 y rebotó contra el puerto ocupado. Se hizo inline con la superficie de la API leída del `.d.ts` real,
+que es lo que faltaba: contrato verificado en vez de adivinado.
