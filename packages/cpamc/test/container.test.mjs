@@ -166,3 +166,13 @@ test("S14: the entrypoint speaks the relay's own variable names", () => {
 	assert.match(entrypoint, /RELAY_CONFIG_PATH:\s*plan\.bridgeConfigPath/,
 		"and so does the config path, so a hot reload reads the volume");
 });
+
+// Measured after the relay learned to wait for a tunnel that admits traffic: three
+// cold containers started with no wait at all and still came up in `auto` with two
+// usable exits. So the entrypoint's wait is a belt, and its ceiling is a cost paid
+// before CPAMC starts — a network that cannot reach Cloudflare should look slow,
+// not hung.
+test("S14: the WARP belt has a short ceiling, because CPAMC starts behind it", () => {
+	assert.ok(container.WARP_READY_TIMEOUT_MS <= 20_000, "a generous ceiling is a container that looks hung");
+	assert.ok(container.WARP_READY_TIMEOUT_MS >= 10_000, "and a ceiling that short is no belt at all");
+});

@@ -60,8 +60,17 @@ export async function waitForWarpHealth(deps) {
 }
 
 /** How long the entrypoint waits for a WARP exit before starting the relay, and
- *  how often it asks. Generous on purpose: giving up is safe, hanging is not. */
-export const WARP_READY_TIMEOUT_MS = 90000;
+ *  how often it asks.
+ *
+ *  This is a belt, not the fix. The relay's own probe now waits for a tunnel that
+ *  admits traffic instead of trusting the first 200 the proxy returns, so it does
+ *  not spawn onto a dead route; measured on this machine, three cold containers
+ *  started without any wait at all and still came up in `auto` with two usable
+ *  exits. What the belt still covers is a tunnel slower than the relay's own
+ *  patience, and the ceiling is short on purpose: the clock runs before CPAMC
+ *  starts, so a generous ceiling is paid by a container that looks hung on a
+ *  network that cannot reach Cloudflare at all. */
+export const WARP_READY_TIMEOUT_MS = 20000;
 export const WARP_READY_INTERVAL_MS = 500;
 
 /** The three modes the relay understands. A container has no menu, so an
