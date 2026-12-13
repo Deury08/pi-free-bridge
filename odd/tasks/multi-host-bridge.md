@@ -850,3 +850,30 @@ Ninguna de las dos superficies está supuesta: hay que averiguar qué permite ca
 Queda abierto también si esto contradice S4 tal como está escrito, o si S4 hablaba de no exponer la
 instalación de binarios por HTTP y el dueño ahora pide justamente lo contrario para CPAMC. Se resuelve
 con evidencia, no por interpretación.
+
+**L34** — Exploración de superficies para la paridad de menú (L33). Hechos, con evidencia en el código.
+
+**opencode sí tiene menú, pero no en la parte de servidor.** El plugin que hoy tenemos corre del lado
+servidor (`promise/plugin.d.ts`): ahí no existe ningún `ui`, sólo texto de sesión. La superficie
+interactiva está en el **plugin de TUI**, que el mismo directorio puede aportar con un entrypoint
+`tui.js` (`plugin/module.ts:151-157`, `packages/tui/src/plugin/context.tsx:96-104`). Ahí sí hay
+`ui.dialog.select/confirm/prompt` (menú real con flechas), `ui.toast.show`, `ui.slot` para estado
+persistente, `ui.router` para una pantalla propia, y `keymap.layer` con `palette: true` y
+`slash: {name, arguments}` — o sea `/relay` en el composer, entrada en `ctrl+p` y tecla propia.
+
+Hay dos mecanismos de slash command: `ctx.command.transform` del lado servidor (3 líneas, pero la
+salida es texto en el transcript) y `keymap.layer` del lado TUI (menú de verdad). El patrón exacto a
+copiar es un plugin integrado, `feature-plugins/prompt/btw.tsx:24-92`. **No hay** subcomando de CLI
+extensible: el árbol de comandos del CLI es estático.
+
+Dos trampas de empaquetado, medidas: el descubrimiento de TUI **sólo acepta directorios** en
+`<config>/plugins`, y el entrypoint se resuelve por nombre de archivo convencional (`tui.js` al lado
+de `index.js`), no por `exports` del `package.json`.
+
+**CPAMC**: pendiente de la segunda exploración.
+
+**Consecuencia para S4**: S4 decía que cada host hace sólo dos cosas. Exponer estado y acciones no es
+registrar modelos, así que S4 se reescribe en la próxima tarea, con este alcance: estado, reciclar
+WARP, modo de WARP, modo de cable y diagnóstico sí; **instalar o actualizar binarios, no** — en el
+contenedor el binario es la imagen, y en el host instalar sigue siendo trabajo de Pi, que es el único
+que pregunta antes de tocar el proxy.
