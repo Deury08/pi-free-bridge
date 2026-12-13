@@ -31,6 +31,60 @@ export const DEFAULT_CPAMC_PORT = 8317;
 /** Where the container keeps everything the owner would keep at home. */
 export const DATA_ROOT = "/data";
 
+/** Where the image puts the WARP binary it builds. The relay cannot guess this:
+ *  it looks in `PI_FREE_BRIDGE_WARP_BIN`, then the configuration, then
+ *  `<stateDir>/warp`, and the state dir starts empty. Measured: with this unset,
+ *  a container ran a perfectly healthy WARP with two exits while the relay
+ *  reported `warpMode: "off"` and every free model was rate-limited on the
+ *  container's own address. Healthy WARP the relay cannot see is no WARP. */
+/** Wait until the WARP proxy reports a ready exit, bounded.
+ *
+ *  Measured on a fresh container: `warp-minimal listening` and the relay's own
+ *  `listening` line landed in the same second, while the masque tunnel came up
+ *  three seconds later. The relay probes once, so it saw no exit and degraded to
+ *  `warpMode: "off"` permanently — with a WARP that was healthy the whole time.
+ *  Nobody can enable it from inside a container afterwards, so the order matters:
+ *  WARP first, the relay second.
+ *  @returns {Promise<boolean>} whether an exit became ready before the deadline. */
+export async function waitForWarpHealth(deps) {
+	const probe = deps.probe;
+	const timeoutMs = deps.timeoutMs ?? WARP_READY_TIMEOUT_MS;
+	const sleep = deps.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
+	const now = deps.now ?? Date.now;
+	const started = now();
+	for (;;) {
+		if (await probe()) return true;
+		if (now() - started >= timeoutMs) return false;
+		await sleep(WARP_READY_INTERVAL_MS);
+	}
+}
+
+/** How long the entrypoint waits for a WARP exit before starting the relay, and
+ *  how often it asks.
+ *
+ *  This is a belt, not the fix. The relay's own probe now waits for a tunnel that
+ *  admits traffic instead of trusting the first 200 the proxy returns, so it does
+ *  not spawn onto a dead route; measured on this machine, three cold containers
+ *  started without any wait at all and still came up in `auto` with two usable
+ *  exits. What the belt still covers is a tunnel slower than the relay's own
+ *  patience, and the ceiling is short on purpose: the clock runs before CPAMC
+ *  starts, so a generous ceiling is paid by a container that looks hung on a
+ *  network that cannot reach Cloudflare at all. */
+export const WARP_READY_TIMEOUT_MS = 20000;
+export const WARP_READY_INTERVAL_MS = 500;
+
+/** The three modes the relay understands. A container has no menu, so an
+ *  unrecognized value must not silently become "off": the fallback is "auto". */
+export const WARP_MODES = ["off", "auto", "on"];
+
+/** @returns {string | undefined} the normalized mode, or undefined. */
+export function normalizeWarpMode(value) {
+	const mode = String(value ?? "").trim().toLowerCase();
+	return WARP_MODES.includes(mode) ? mode : undefined;
+}
+
+export const PACKAGED_WARP_BIN = "/opt/free-bridge/warp-minimal";
+
 /** The mount point CPAMC reads its own configuration from. */
 export const DEFAULT_CPAMC_CONFIG = join(DATA_ROOT, "config.yaml");
 
@@ -60,6 +114,10 @@ export function containerPlan(env = {}) {
 	return {
 		stateDir,
 		warpDir: join(stateDir, "warp"),
+		warpBin: env.WARP_BIN?.trim() || PACKAGED_WARP_BIN,
+		warpMode: normalizeWarpMode(env.PI_FREE_BRIDGE_WARP_MODE) ?? "auto",
+		bridgeConfigPath: join(stateDir, "config.json"),
+		warpReadyTimeoutMs: WARP_READY_TIMEOUT_MS,
 		relayScript: new URL("../../../relay.mjs", import.meta.url).pathname,
 		cpamcConfig: env.CPAMC_CONFIG?.trim() || DEFAULT_CPAMC_CONFIG,
 		relayPort: portFrom(env, "FREE_BRIDGE_RELAY_PORT", RELAY_PORT),

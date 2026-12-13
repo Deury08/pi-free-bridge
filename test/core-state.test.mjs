@@ -31,6 +31,7 @@ import {
 	symlinkSync,
 	writeFileSync,
 } from "node:fs";
+import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -699,4 +700,39 @@ test("the extension resolves the pointer once at startup and reports it in docto
 	// T2a repoints no path: the pointer is written, nothing is moved (T2b).
 	assert.doesNotMatch(source, /SHARED_RELAY_SCRIPT\s*=/, "the relay script target is T2b's change, not this one");
 	assert.doesNotMatch(source, /RELAY_SCRIPT\s*=/, "where the relay is spawned from stays untouched here");
+});
+
+// Measured inside the packaged image: with HOME=/root and no pointer file, the
+// relay resolved its state to the legacy path /root/.pi/agent and read its
+// config from a file that did not exist. The entrypoint, meanwhile, wrote the
+// quota ledger and the WARP directory into the /data volume. One container, two
+// state layouts — and the WARP mode resolved against the empty one, so a healthy
+// WARP with two exits was reported as `warpMode: "off"`.
+//
+// A container has no $HOME worth persisting. When the operator pins the dir,
+// every path must come from it; when nobody pins it, nothing changes for Pi.
+test("S13: FREE_BRIDGE_STATE_DIR pins every state path", () => {
+	const pinned = join(mkdtempSync(join(tmpdir(), "fb-pinned-")), "state");
+	const probe = [
+		"const s = await import(process.argv[1]);",
+		"console.log(JSON.stringify({",
+		"  pointerDir: s.POINTER_DIR, pointerPath: s.POINTER_PATH,",
+		"  canonical: s.CANONICAL_STATE_DIR, legacy: s.LEGACY_STATE_DIR,",
+		"  legacyConfig: s.LEGACY_CONFIG_PATH,",
+		"  mode: s.stateMode(s.LEGACY_STATE_DIR),",
+		"}));",
+	].join("\n");
+	const out = execFileSync(
+		process.execPath,
+		["--input-type=module", "-e", probe, new URL("../core/state.mjs", import.meta.url).href],
+		{ env: { ...process.env, FREE_BRIDGE_STATE_DIR: pinned, HOME: join(tmpdir(), "fb-ignored-home") }, encoding: "utf8" },
+	);
+	const got = JSON.parse(out);
+	const files = new Set(["pointerPath", "legacyConfig"]);
+	for (const [field, value] of Object.entries(got)) {
+		if (field === "mode") continue;
+		assert.equal(value, files.has(field) ? join(pinned, "config.json") : pinned,
+			`${field} comes from the pinned directory`);
+	}
+	assert.equal(got.mode, "canonical", "and the pinned directory is the canonical layout, not legacy");
 });
