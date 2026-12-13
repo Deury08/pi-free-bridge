@@ -607,11 +607,21 @@ function buildPiModels(raw: RegistryModel[]) {
 		const modalities = (m.meta.modalities ?? {}) as Record<string, string[]>;
 		const family = (m.meta.family as string) || "";
 
-		// Pi accepts only "text" | "image" inputs; the registry also lists
-		// video/pdf/audio.
-		const declaredInput = (modalities.input ?? ["text"]).filter(
-			(x) => x === "text" || x === "image",
-		);
+		// Pi accepts only "text" | "image" inputs, while the registry sends MIME
+		// types (`image/jpeg`, `image/png`, ...) next to video/pdf/audio. Comparing
+		// the two by equality kept every vision model out of the picker: no MIME
+		// type is the string "image", so `deepseek-v4.1-flash-free` and 90 other
+		// free models arrived saying they read text only (#41). Normalize to Pi's
+		// vocabulary, drop what Pi cannot express, and dedupe: four image MIME
+		// types are one `image` token, and claiming it four times would be a lie
+		// that survives all the way to the UI.
+		const declaredInput = [
+			...new Set(
+				(modalities.input ?? ["text"])
+					.map((x) => (x === "text" ? "text" : x === "image" || x.startsWith("image/") ? "image" : undefined))
+					.filter((x): x is "text" | "image" => x !== undefined),
+			),
+		];
 
 		const model: Record<string, unknown> = {
 			id: m.id,
