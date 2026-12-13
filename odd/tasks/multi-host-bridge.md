@@ -838,3 +838,15 @@ comportamiento del modelo, no del puente: los otros dos contestaron en `content`
 **Conclusión para S3/S14**: la distinción no es «nativo vs Docker» sino **dónde vive el proceso
 respecto del relay**. CPAMC como proceso del host alcanza `127.0.0.1:8788` y funciona; CPAMC en
 contenedor necesita su relay adentro. Las dos cosas están medidas ahora, no supuestas.
+
+**L33** — «ademas opencode no tiene menu, y cepan debe tener las opciones que tiene elmenu en la interfaz de cpamc»
+
+Requirement change. Hasta acá cada adaptador sólo registraba modelos y hablaba con el relay por HTTP
+(S4). El dueño pide que las **acciones del menú de Pi** —estado del relay, reciclar WARP, modo de red,
+modo de WARP, instalar/actualizar binarios, diagnóstico— sean alcanzables desde opencode (que no tiene
+menú propio) y desde la interfaz de CPAMC.
+
+Ninguna de las dos superficies está supuesta: hay que averiguar qué permite cada host antes de elegir.
+Queda abierto también si esto contradice S4 tal como está escrito, o si S4 hablaba de no exponer la
+instalación de binarios por HTTP y el dueño ahora pide justamente lo contrario para CPAMC. Se resuelve
+con evidencia, no por interpretación.
