@@ -44,9 +44,20 @@ import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 /** The pointer format version (S11.8). Without it the format cannot evolve. */
 export const POINTER_VERSION = 1;
 
+/** A container has no `$HOME` worth persisting: the image's home is thrown away
+ *  with the container, while the volume is what survives. When the operator pins
+ *  the directory, it *is* the installation root — pointer, canonical layout and
+ *  legacy layout all resolve inside it, so there is exactly one state layout.
+ *  Measured without this: the packaged container wrote its ledger and WARP
+ *  directory into the volume while the relay read its configuration from
+ *  `/root/.pi/agent`, and the WARP mode was resolved against that empty file —
+ *  a healthy WARP with two exits reported as `warpMode: "off"`. Unset, nothing
+ *  changes for Pi. */
+const PINNED_STATE_DIR = process.env.FREE_BRIDGE_STATE_DIR?.trim() || undefined;
+
 /** S6: the shared state directory of a new installation. The pointer file lives
  *  here even when `stateDir` names the old layout — configuration is not state. */
-export const POINTER_DIR = join(homedir(), ".free-bridge");
+export const POINTER_DIR = PINNED_STATE_DIR ?? join(homedir(), ".free-bridge");
 
 /** S10.1: the pointer, always here, never moved. */
 export const POINTER_PATH = join(POINTER_DIR, "config.json");
@@ -59,11 +70,15 @@ export const POINTER_LOCK_PATH = join(POINTER_DIR, "config.json.lock");
 export const CANONICAL_STATE_DIR = POINTER_DIR;
 
 /** The layout Pi wrote before S6: state (bin/, run/, the ledger) lives here. It is
- *  the *directory* that decides where the state is (S10.8 step 1, L12). */
-export const LEGACY_STATE_DIR = join(homedir(), ".pi", "agent", "pi-free-bridge");
+ *  the *directory* that decides where the state is (S10.8 step 1, L12). A pinned
+ *  root has no legacy layout to find, so it is canonical. */
+export const LEGACY_STATE_DIR = PINNED_STATE_DIR ?? join(homedir(), ".pi", "agent", "pi-free-bridge");
 
 /** The old config file. The bootstrap reads it and never writes it (S11.9). */
-export const LEGACY_CONFIG_PATH = join(homedir(), ".pi", "agent", "pi-free-bridge.json");
+export const LEGACY_CONFIG_PATH =
+	PINNED_STATE_DIR !== undefined
+		? join(PINNED_STATE_DIR, "config.json")
+		: join(homedir(), ".pi", "agent", "pi-free-bridge.json");
 
 /** S11.5: on Windows a rename fails while the destination is open — an antivirus
  *  opens files without asking — so one attempt is not enough. */
