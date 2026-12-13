@@ -1,0 +1,13 @@
+# The build context is the repository root, so this file trims what the image
+# never needs: tests, task notes, tool sockets, and the runtime state a
+# developer machine has and an image must not carry.
+.git
+node_modules
+.codegraph/
+**/.codegraph/
+**/daemon.sock
+design
+odd
+test
+**/test
+*.log
