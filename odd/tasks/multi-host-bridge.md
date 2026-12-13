@@ -998,3 +998,21 @@ Commit de cierre de T10a: `0e92996` (módulo y pruebas) y `6e70e9a` (rama de rut
 El plan de revisión de ese candidato salió medium, `reviewDue: false` (bajo presupuesto), con
 autoverificación del escritor como camino: suites core 132/132, relay 451/451, packages 50/50 y la
 verificación en vivo sobre un relay propio en 18788.
+
+### L40 — El catálogo que el relay sirve no era el que los adaptadores leían
+
+Medido contra un `/models` vivo: la entrada viene plana, con `input: ["text","image/jpeg","image/png",
+"image/gif","image/webp"]` y `limit` en la raíz. Los dos adaptadores leían `meta.modalities.input` y
+`meta.limit.context`, que no existen. Un campo ausente se lee igual que un catálogo que no dijo nada, así
+que el defecto era mudo: todos los modelos llegaban text-only a opencode y a CPAMC, y ninguna ventana de
+contexto se aplicaba.
+
+Los tests no lo veían porque afirmaban la forma inventada, no la servida. Ahora los fixtures son la forma
+medida y las dos direcciones quedan fijadas: MIME se vuelve token del host (cuatro MIME de imagen son un
+`image`) y un modelo que el catálogo declara text-only nunca se asciende. Lo que el host no puede
+expresar se descarta en vez de reenviarse.
+
+Verificación: 0 de 11 modelos con visión antes, 7 de 11 después, con `deepseek-v4.1-flash-free` en ctx
+200000 en los dos hosts. Suites: packages 62/62, test/ 583/583 con HOME aislado.
+
+Commit: `09ceb43`.
