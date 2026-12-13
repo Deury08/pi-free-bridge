@@ -783,3 +783,34 @@ demostrable; los anoto porque uno es un desvío real respecto de la letra del sp
 que correr; `index.ts` quedó verificado estáticamente más el guard de `relay.test.mjs`.
 
 **Costo**: una corrida de verificador, cero re-trabajo. T2b3 queda cerrado con veredicto por S#.
+
+**L31** — Instalación real en opencode y en CPAMC, pedida para probar. Dos resultados distintos, y el
+segundo destapó un límite que la documentación no cubría.
+
+**opencode: funciona, extremo a extremo.** `opencode models` lista los 10 modelos con prefijo y
+`opencode run --model pi-free-bridge/flint-v1.1-free "Respondé solamente: opencode-ok-2"` devolvió
+`opencode-ok-2`. Antes había fallado con `big-pickle`, pero ese modelo devuelve «Free usage limit
+reached» de su upstream: cuota agotada, no un defecto del puente. Lo separé llamando directo al relay
+(streaming correcto) y repitiendo con otro modelo.
+
+**CPAMC: el adaptador sí, el enlace no.** El bloque se escribió sobre el `config.yaml` real
+(backup previo, +60 líneas, 0 líneas modificadas, primera mitad del archivo con sha256 idéntico), YAML
+válido, y tras reiniciar el contenedor CPAMC sirvió los 10 modelos con `owned_by: free-bridge`: el
+adaptador y el schema están bien —`api-keys` de primer nivel con `openai-compatibility` adentro, que
+es lo que muestra el ejemplo del propio CPAMC en su línea 618, distinto de `access.api-keys`, que son
+las claves de entrada—.
+
+Pero **la primera llamada real dio 500**: `dial tcp 127.0.0.1:8788: connect: connection refused`.
+CPAMC corre como contenedor (`cli-proxy-api`, `eceasy/cli-proxy-api`), así que `127.0.0.1` adentro es
+su propio loopback, no el relay del host. Los modelos quedaban listados y fallando, que es peor que no
+tenerlos, así que **restauré el backup y reinicié el contenedor**: CPAMC vuelve a tener 0 modelos del
+puente y el relay del dueño sigue intacto (`ok:true`, nunca se tocó).
+
+**Lo que esto significa para S3/S14**: «nativo» quiere decir CPAMC como proceso del host, y ahí
+`127.0.0.1:8788` alcanza. Un CPAMC en contenedor es otro entorno y necesita su propio relay adentro —
+exactamente el caso que resuelve la imagen de T5, ya medida con WARP 2/2. Conectar el contenedor al
+relay del host no es una opción: el relay escucha sólo en loopback a propósito, y cambiarlo obligaría
+a reiniciarlo, que S8 prohíbe.
+
+**Queda**: o correr la imagen autocontenida de T5 (con los `auths` y el `config.yaml` del dueño
+montados, en su propio puerto), o dejar CPAMC fuera del puente. Decisión del dueño.

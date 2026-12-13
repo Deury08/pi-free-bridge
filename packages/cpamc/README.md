@@ -69,6 +69,22 @@ las versiones; si no, reinicialo).
 `providerBlock()` es texto, así que se puede imprimir y decidir con la evidencia
 en la mano.
 
+## Importante: dónde corre CPAMC
+
+`127.0.0.1` significa cosas distintas según dónde viva el proceso, y esto decide
+si el puente funciona:
+
+- **CPAMC como proceso del host**: `base-url: http://127.0.0.1:8788/v1` alcanza
+  al relay. Es el caso «nativo».
+- **CPAMC en un contenedor**: ese `127.0.0.1` es el loopback del contenedor, no
+  el del host. Los modelos se registran y se ven en `/v1/models`, pero cada
+  llamada falla con `connect: connection refused`. Un contenedor es **otro
+  entorno** y necesita su propio relay adentro: para eso está la imagen de acá
+  abajo.
+
+Apuntar el contenedor al relay del host no es una opción: el relay escucha sólo
+en loopback a propósito, y hacerlo escuchar más obligaría a reiniciarlo.
+
 ## Uso en Docker
 
 La imagen es autocontenida: relay, WARP y CPAMC adentro, con el estado en un
