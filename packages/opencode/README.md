@@ -109,24 +109,3 @@ node --test packages/opencode/test/
 Catorce casos: registro del catálogo, las tres reglas de arriba, las tres
 respuestas del reciclado, el reuso del relay, la ausencia de código de migración
 y la forma del entry point que opencode carga.
-
-## Menú
-
-opencode no trae menú propio, así que el puente aporta uno: `/relay` en el prompt y
-la entrada **Puente** en la paleta de comandos. Ambas abren el mismo diálogo.
-
-| Acción | Qué hace |
-| --- | --- |
-| Estado del relay | Puerto, versión, modo de WARP y exits usables |
-| Reciclar WARP | Pide confirmación y rota los exits; las llamadas en curso pueden cortarse |
-| Modo de WARP | Elige entre `off`, `auto` y `on` |
-| Diagnóstico | Lo que el relay sabe de su cuota y su egress |
-
-Las cuatro acciones no viven acá: son las de `core/menu.mjs`, el mismo modelo que
-renderiza el menú de Pi y el plugin de CPAMC. Este adaptador sólo las muestra y
-repite lo que devuelven, sin inventar un resultado: si el relay se niega, el toast
-dice exactamente lo que dijo el relay.
-
-El menú necesita el archivo `tui.js` junto a `index.js` en el directorio del
-plugin: opencode descubre la parte TUI por directorio y resuelve el punto de
-entrada por nombre de archivo, sin mirar `package.json`.

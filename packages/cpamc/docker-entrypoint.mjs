@@ -1,0 +1,122 @@
+#!/usr/bin/env node
+// The container's entrypoint (multi-host-bridge T5).
+//
+// It runs the same three things the native install runs — the shared relay, WARP,
+// and CPAMC — and the only difference is where they live: a `/data` volume
+// instead of a home directory (S14). The plan it follows comes from
+// `src/container.mjs`, which is the tested part; this file is the thin part that
+// spawns processes, so it is deliberately small.
+//
+// Order matters. The relay must be up before CPAMC starts, or the first request a
+// client makes finds nothing behind the provider. WARP is started first of all,
+// because the relay probes for it and degrades when it is missing.
+
+import { spawn } from "node:child_process";
+import { existsSync, mkdirSync } from "node:fs";
+import { join } from "node:path";
+
+import { containerPlan, containerSteps, DATA_ROOT } from "./src/container.mjs";
+
+const plan = containerPlan(process.env);
+
+/** Print the plan, so a container log explains itself without reading the image. */
+for (const entry of containerSteps(plan)) {
+	console.log(`pi-free-bridge: ${entry.step}: ${entry.description}`);
+}
+
+mkdirSync(plan.warpDir, { recursive: true });
+
+/** Spawn a process and forward its output, without ever letting a dead child take
+ *  the container down with it: CPAMC is the foreground process, and a relay that
+ *  crashed is restarted by the next host request. */
+function spawnForwarded(command, args, env = process.env) {
+	const child = spawn(command, args, { stdio: ["ignore", "inherit", "inherit"], env });
+	child.on("error", (err) => console.error(`pi-free-bridge: ${command} failed to start — ${err.message}`));
+	return child;
+}
+
+// WARP: the userspace client, on loopback. No capability, no device (the T5 spike
+// measured this). It fills its pool in the background; the relay waits on its
+// health probe, not on this process.
+//
+// Two locations, in order: the volume, so an owner can update the binary without
+// rebuilding, then the one the image ships.
+const warpBin = [join(plan.warpDir, "warp-minimal"), "/opt/free-bridge/warp-minimal"].find((path) => existsSync(path));
+if (warpBin) {
+	spawnForwarded(warpBin, [], {
+		...process.env,
+		// Keep any bundle the image ships; a Go binary reads this before the
+		// system store, and the spike failed without one.
+		SSL_CERT_FILE: process.env.SSL_CERT_FILE ?? plan.requiredCertificateBundle,
+	});
+} else {
+	console.error(`pi-free-bridge: no warp-minimal at ${plan.warpDir} or /opt/free-bridge; the relay will run without WARP`);
+}
+
+// The relay, from the packaged script. `RELAY_QUOTA_PATH` keeps its ledger on the
+// volume so a restart does not lose the quota accounting.
+const relay = spawnForwarded(process.execPath, [plan.relayScript], {
+	...process.env,
+	// The port variable the relay actually reads, and the switch that turns off
+	// the parent-lifetime pipe: in a container there is no parent to hold it, and
+	// stdin is closed from the start, so without this the relay exits on boot.
+	PI_FREE_BRIDGE_RELAY_PORT: String(plan.relayPort),
+	RELAY_STDIN_LIFETIME: "off",
+	RELAY_QUOTA_PATH: join(plan.stateDir, "quota-ledger.json"),
+});
+
+/** Wait, boundedly, for the relay to answer. A relay that never comes up is
+ *  reported and stepped over: CPAMC without a provider is still a working CPAMC,
+ *  and a container that refuses to boot is worse than one running degraded. */
+async function waitForRelay(timeoutMs = 15_000) {
+	const deadline = Date.now() + timeoutMs;
+	while (Date.now() < deadline) {
+		try {
+			const res = await fetch(`http://127.0.0.1:${plan.relayPort}/health`, { signal: AbortSignal.timeout(2000) });
+			if (res.ok) return await res.json().catch(() => ({}));
+		} catch {
+			// Not up yet: the next attempt is the answer.
+		}
+		await new Promise((resolve) => setTimeout(resolve, 500));
+	}
+	return undefined;
+}
+
+// Register the provider, so a client that asks CPAMC for a free model finds one.
+// The catalog decides: no reachable relay or no free models writes nothing, which
+// is the same rule the native adapter follows. The configuration file itself is
+// created first and unconditionally: CPAMC refuses to start without one, and a
+// degraded CPAMC beats a container that exits.
+const { ensureConfigFile, applyProviderBlock } = await import("./src/config.mjs");
+const ensured = ensureConfigFile(plan.cpamcConfig, { port: plan.cpamcPort });
+console.log(`pi-free-bridge: configuration ${ensured.status} at ${ensured.path}`);
+
+const health = await waitForRelay();
+if (!health) {
+	console.error(`pi-free-bridge: the relay did not answer on ${plan.relayPort}; CPAMC starts without a provider`);
+} else {
+	const { fetchRelayCatalog } = await import("../../core/relay.mjs");
+	const { providerBlock } = await import("./src/models.mjs");
+	const catalog = await fetchRelayCatalog();
+	const written = applyProviderBlock(plan.cpamcConfig, providerBlock(catalog));
+	console.log(`pi-free-bridge: provider block ${written.status} at ${written.path}`);
+}
+
+// CPAMC in the foreground: the container lives exactly as long as it does.
+const cpamcBin = process.env.CPAMC_BIN ?? "/CLIProxyAPI/CLIProxyAPI";
+// CPAMC reads `config.yaml` from its working directory when it is not told
+// otherwise, so the file is always passed explicitly: the volume is the config,
+// not whatever happens to sit next to the binary.
+const cpamc = spawnForwarded(cpamcBin, ["--config", plan.cpamcConfig], { ...process.env, PWD: DATA_ROOT });
+
+for (const signal of ["SIGTERM", "SIGINT"]) {
+	process.on(signal, () => {
+		cpamc.kill(signal);
+	});
+}
+
+cpamc.on("exit", (code, signal) => {
+	relay.kill("SIGTERM");
+	console.log(`pi-free-bridge: CPAMC exited (${signal ?? code}); stopping the container`);
+	process.exit(code ?? 0);
+});
