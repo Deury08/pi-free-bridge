@@ -1041,3 +1041,21 @@ Verificación: `test/` 588/588, `packages/` 62/62, y `bun test test/core-state.t
 fallos).
 
 Commit: `026ad12`.
+
+### L42 — El 429 era el probe, y la espera del contenedor era un cinturón largo
+
+La otra sesión arregló la causa raíz en `core/relay.mjs`: `probeWarp` aceptaba cualquier 200 como
+"WARP listo", y un proxy contesta `/health` apenas arranca el proceso, segundos antes de que el túnel
+admita un byte. Ahora exige `active > 0`, con tolerancia a un body que no declare el campo para no
+declarar caído a un proxy compatible.
+
+Verificado acá por dos vías. Primero el probe contra un stub: `active:0` no listo, `active:2` listo, 200
+sin el campo listo, y una secuencia `0, 0, 2` espera y lo ve en el sondeo 3. Después la prueba que importa,
+con un contenedor construido **sin** la espera del entrypoint: tres arranques en frío, volumen nuevo cada
+uno, y los tres terminaron en `warpMode: auto` con 2 exits usables desde adentro. Su fix basta solo.
+
+De ahí salió un defecto propio: mi espera de 90 s corría antes de que CPAMC arrancara, así que en una red
+que no alcanza Cloudflare el contenedor parecía colgado minuto y medio. Baja a 20 s y queda como cinturón,
+con una prueba que impide volver a estirarlo sin pensar (`container.test.mjs`, 14/14).
+
+Commit: `5a9e9f6`.
