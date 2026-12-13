@@ -251,6 +251,14 @@ RELAY_PANEL_PORT=8790 node relay.mjs
 `RELAY_PANEL_HOST` elige la interfaz y por defecto es `127.0.0.1`. El tráfico del
 relay —`/v1`, el catálogo, el chat— no se publica por esa puerta: sigue detrás.
 
+Dentro de un contenedor el puerto del host va **corrido**, igual que el de CPAMC,
+para no pisar el del relay nativo: adentro `8790`, afuera `18790`.
+
+```bash
+-p 127.0.0.1:18790:8790 -e RELAY_PANEL_PORT=8790 -e RELAY_PANEL_HOST=0.0.0.0
+# http://127.0.0.1:18790/panel
+```
+
 ## Si algo falla
 
 - **El menú muestra un solo ítem.** Es lo normal antes de instalar el relay:

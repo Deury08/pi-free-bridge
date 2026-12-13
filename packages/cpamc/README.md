@@ -140,10 +140,15 @@ desde el navegador se abre **una puerta que sólo responde el panel**:
 
 ```bash
 docker run -d --name cpamc-free \
-  -p 127.0.0.1:8317:8317 -p 127.0.0.1:8790:8790 \
+  -p 127.0.0.1:18317:8317 -p 127.0.0.1:18790:8790 \
   -e RELAY_PANEL_PORT=8790 -e RELAY_PANEL_HOST=0.0.0.0 \
   -v cpamc-data:/data pi-free-bridge-cpamc
 ```
+
+Los dos números son distintos a propósito, y por el mismo motivo que CPAMC usa
+`18317` en vez de `8317`: el puerto del host no puede pisar el de la instalación
+nativa, que ya tiene su relay y su panel. Adentro del contenedor los puertos son
+los del diseño (`8317` y `8790`); afuera se publican corridos, sobre `127.0.0.1`.
 
 `RELAY_PANEL_PORT` levanta un segundo listener que contesta `/panel`,
 `/panel/state`, `/panel/mode` y `/panel/recycle`, y nada más: `/health`,
