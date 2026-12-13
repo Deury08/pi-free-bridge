@@ -711,3 +711,27 @@ Se le agregó `main` además de `exports`, porque es lo que el cargador mira pri
 **Lo que sigue sin probarse**: la distribución. Hoy el paquete importa el core por ruta relativa y
 viaja dentro de `pi-free-bridge`; publicarlo como paquete npm propio exige decidir si el core sale
 como dependencia. Es una decisión de entrega.
+
+**L29** — Documentación de los adaptadores, que era el hueco más grande: el README hablaba de los
+modelos de OpenCode como *upstream*, no de opencode como *host*, y de CPAMC no decía nada.
+
+Qué quedó escrito, y con qué criterio:
+
+- **README raíz**: una tabla chica que dice qué es cada host y a quién le toca qué. La regla que
+  más importa queda explícita ahí: los adaptadores **no instalan ni actualizan binarios**; eso
+  sigue viviendo en Pi, que es el único que pregunta antes de tocar el proxy.
+- **`packages/opencode/README.md`**: cómo se instala de verdad (directorio con `package.json`, no
+  archivo suelto), el `opencode service restart` que casi me olvido, cómo verificar, qué registra, y
+  la trampa de `opencode plugin list` que no lo muestra aunque funcione.
+- **`packages/cpamc/README.md`**: por qué no usa la Management API (el secreto hasheado), el bloque
+  delimitado con sus garantías, uso nativo, imagen Docker, y las dos cosas que el spike midió: sin
+  `NET_ADMIN`/`/dev/net/tun`, con bundle de confianza; y por qué el relay no se publica.
+
+Los tres documentos dicen **lo que se midió**, no lo que se esperaba. En particular el de CPAMC
+avisa que el adaptador nativo todavía no se probó contra la instalación real del dueño, y que el
+bloque se puede imprimir antes de aplicarlo.
+
+Esto cierra T0–T6 y la documentación. Lo que sigue pendiente es **entrega**, no código: el branch
+`feat/multi-host-bridge` no está pusheada (14 commits, 11.135 líneas) y hay que decidir cómo
+partirla en PRs y si los adaptadores se publican como paquetes npm propios (hoy viajan dentro de
+`pi-free-bridge` y el `index.js` instalado apunta al repo).

@@ -23,6 +23,7 @@
     "./control": "./src/control.mjs"
   },
   "files": [
-    "src"
+    "src",
+    "README.md"
   ]
 }

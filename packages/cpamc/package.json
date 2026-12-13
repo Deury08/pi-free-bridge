@@ -15,6 +15,7 @@
     "./status": "./src/status.mjs"
   },
   "files": [
-    "src"
+    "src",
+    "README.md"
   ]
 }

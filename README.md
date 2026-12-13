@@ -215,6 +215,23 @@ binario cambia debajo del proceso que sirve, y pregunta antes de tocarlo.
 **Nada lo detiene automáticamente**: ni cerrar una sesión de Pi, ni recargar,
 ni desactivar WARP.
 
+## También para opencode y CPAMC
+
+El puente no es sólo de Pi. El relay es uno solo por máquina, y cada host tiene
+su adaptador: registra los modelos en la plataforma y maneja el relay por HTTP.
+Si Pi ya lo levantó, el otro host lo encuentra y lo reusa — nunca arranca un
+segundo.
+
+| Host | Adaptador | Qué hace |
+| --- | --- | --- |
+| Pi | la extensión misma | menú, relay, WARP, sesiones |
+| opencode | [`packages/opencode`](packages/opencode/README.md) | registra los modelos como el provider `pi-free-bridge` |
+| CPAMC | [`packages/cpamc`](packages/cpamc/README.md) | escribe el provider en su `config.yaml`, y hay imagen Docker |
+
+Los adaptadores **no instalan ni actualizan binarios**: eso sigue viviendo en
+Pi, que es el único que pregunta antes de tocar el proxy. Ellos sólo registran
+modelos y hablan con el relay.
+
 ## Si algo falla
 
 - **El menú muestra un solo ítem.** Es lo normal antes de instalar el relay:
