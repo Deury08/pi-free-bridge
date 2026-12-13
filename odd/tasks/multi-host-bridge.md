@@ -1076,3 +1076,27 @@ siempre y el panel sigue donde estaba.
 
 Medido hasta acá: `test/relay-panel-door.test.mjs` (2 pruebas) en verde, y `docker port` del contenedor
 mostrando sólo lo publicado a propósito. La imagen que corre hoy es anterior al panel: se reconstruye.
+
+## Plan de entrega — PRs encadenados
+
+Decisión del dueño: la entrega va en **PRs encadenados**, acordados con la sesión que lleva la rama
+`isues`. Esta es la única pasada de corte; el presupuesto de ~400 líneas por PR no se puede cumplir en
+las dos primeras, y el motivo está abajo, no en ganas de cortar menos.
+
+| # | PR | Commits | Líneas | Depende de |
+|---|---|---|---|---|
+| 1 | relay materializado + extracción del core | `a3176eb` `0b36923` `0b860b3` `73dc76c` | ~8.860 | — |
+| 2 | puntero de estado + migración (S10, S15) | `ffdeb54` `f93be5e` `a3b6399` `1fba442` `8af792c` `c1cf230` | ~3.460 | 1 |
+| 3 | adaptadores de host: opencode, CPAMC, imagen | `a1a67fc` `c8335df` `bce95bc` `0c3b560` `79e8206` `8612f72` | ~2.680 | 1, 2 |
+| 4 | paridad de menú (S16, T7-T9) | `ff123fb` `d3ebe67` + docs | ~800 | 3 |
+| 5 | defectos del contenedor en WARP | `ef78e04` `93f6478` `34856d6` `5a9e9f6` + docs | ~330 | 3 |
+| 6 | panel del puente (S17, T10) | `0e92996` `6e70e9a` `09ceb43` `026ad12` `2314add` + docs | ~1.900 | 2, 3 |
+
+Por qué 1 y 2 no bajan de 400: `relay.mjs` entra al repositorio como archivo materializado (es código
+que ya se distribuía, mudado de lugar, no lógica nueva), y la máquina de estado + migración son un
+contrato con reglas propias (S10 trae 12 reglas, S15 copia y repunta). Cortarlas por commit dejaría
+PRs que no se pueden probar solos. El resto sí entra en el presupuesto.
+
+Regla de orden: los arreglos de `isues` (`#38`, `#41`, `#40`, `#39`, probe de 429) van **primero**; esta
+cadena se rebasa una sola vez sobre un master que ya los tiene, porque tocan `relay.mjs` en arranque y
+stdin, región distinta a la mía pero mismo archivo.
