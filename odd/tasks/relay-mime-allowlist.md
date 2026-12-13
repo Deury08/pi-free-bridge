@@ -1,0 +1,48 @@
+# relay-mime-allowlist
+
+Refuse an image whose MIME the target model does not declare, before the request leaves the relay.
+
+Region: the forwarding path of `relay.mjs`. The other agent confirmed no work in flight there.
+
+## Specs
+
+S1. A request that attaches an image whose MIME is not declared by the target model is refused before
+it reaches the upstream, with a 4xx of our own and a message that names the refused MIME and the list
+that model does accept.
+
+S2. A declared MIME changes nothing: same status, same stream, byte for byte, as today.
+
+S3. When the catalog says nothing about the model — absent entry, empty list, failed or not yet
+completed catalog read — nothing is refused. The relay does not guess; guessing breaks traffic that
+works today.
+
+S4. The catalog read behind that decision is bounded by a short deadline. On expiry the request is
+forwarded, exactly as S3 already requires for an unreadable catalog. A stall is worse than a refusal:
+a refusal names itself, while a stall reads to the user as "the model hangs" and leaves nothing to act on.
+
+## Tasks
+
+T1 — `relay.mjs`: per-model MIME allowlist derived from the catalog, plus its test. No commit.
+
+T2 — `relay.mjs`: bound that catalog read with a short deadline, failing open on expiry (S4). No commit.
+
+## Log
+
+L1 — the owner's request, verbatim: "Y LO DE LAS IMAGENES VER QUE PODEMOS TRAER , SI ES POR MODELO ETC"
+
+L2 — measured 2026-12-13 against the live upstream through the relay on 8788. The same GIF is accepted
+by `deepseek-v4.1-flash-free` (declares gif) with 200 and rejected by `nemotron-3.5-super-vl-free`
+(declares only png and jpeg) with `415 Unsupported Media Type`. A real 64x64 PNG is accepted by
+`nemotron-3.5-super-vl-free`. `flint-v1.1-free`, which declares text only, accepts a PNG without
+refusing it: the reverse direction is not enforced upstream.
+
+L4 — the other agent reviewed T1 and asked for two things before it ships, both accepted. A bounded catalog
+deadline (S4), because it is the only new failure mode the unit introduces. And a paid native review, because
+the failure mode of this guard is refusing a request that works, which presents as "this model does not work"
+— the symptom family the unit exists to fix, hidden inside the fix itself.
+
+L3 — correction to an earlier claim of mine: `relay.mjs:4490` already propagates `response.status` for
+every upstream `>= 400`, and the string "Streaming response failed: [415]" is not in `relay.mjs` or
+`core/*.mjs`. The MIME failure arrives in-band on an upstream 200. That is the reason this refusal has
+to happen locally: it is not about reporting a status we never received, it is about not handing a
+client a successful empty answer it cannot diagnose.
