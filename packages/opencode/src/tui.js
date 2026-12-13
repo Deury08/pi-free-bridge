@@ -1,0 +1,123 @@
+/**
+ * opencode has no menu of its own, so this is where the bridge gets one.
+ *
+ * The commands come from `core/menu.mjs`, the same shared action model Pi's
+ * `/free-bridge` menu and CPAMC's panel render. This file adds no behaviour of
+ * its own: it asks the model for the actions, shows them in a dialog, and
+ * reports what the action returned. A refusal keeps the relay's own words.
+ *
+ * The TUI is discovered by directory, with the entrypoint resolved by filename,
+ * so this file has to sit next to `index.js` and be named `tui.js`. The plugin
+ * id below is registered by the sibling module; TUI plugins declare only an id
+ * and a setup function.
+ *
+ * @see https://opencode.ai/docs/plugins
+ */
+
+import { menuActions, menuAction, runMenuAction } from "../../../core/menu.mjs";
+
+/** The slash command and palette entry, in one place so the test can pin it. */
+export const COMMAND = {
+	id: "pi-free-bridge.relay",
+	title: "Puente",
+	description: "Estado del relay, reciclar WARP, modo de WARP y diagnóstico",
+	group: "Pi Free Bridge",
+	slash: "relay",
+};
+
+/** Turn the action model into dialog options. Pure, so it can be tested without
+ *  a terminal: the TUI's own dialog renders these and nothing else. */
+export function actionOptions(actions = menuActions()) {
+	return actions.map((action) => ({
+		title: action.label ?? action.title ?? action.id,
+		value: action.id,
+		description: action.hint ?? action.description,
+	}));
+}
+
+/**
+ * What to do once an action is chosen. Pure for the same reason: the branches
+ * are the whole decision, and a confirmation or a mode choice must come from the
+ * action itself, never from this file.
+ *
+ * @returns {{kind: "confirm", text: string} | {kind: "choose", title: string, choices: Array<{title: string, value: string}>} | {kind: "run", value?: string}}
+ */
+export function planFor(id, actions = menuActions()) {
+	const action = menuAction(id) ?? actions.find((candidate) => candidate.id === id);
+	if (!action) return { kind: "run" };
+	if (action.kind === "choice") {
+		return {
+			kind: "choose",
+			title: action.confirm ?? action.label ?? action.id,
+			choices: (action.choices ?? []).map((choice) => ({
+				title: choice.label ?? choice.title ?? String(choice.value ?? choice),
+				value: String(choice.value ?? choice),
+				description: choice.description,
+			})),
+		};
+	}
+	if (action.confirm) return { kind: "confirm", text: action.confirm };
+	return { kind: "run" };
+}
+
+/** Render a result as a toast. The title and lines are the relay's, verbatim. */
+export function toastFor(result) {
+	return {
+		title: result.title,
+		message: (result.lines ?? []).join("\n"),
+		variant: result.ok ? "info" : "error",
+		duration: 8000,
+	};
+}
+
+/** The interactive menu: choose an action, confirm or pick a mode, report back.
+ *  `run` is injectable so the whole sequence can be driven without a relay. */
+export async function openMenu(ui, run = runMenuAction) {
+	const id = await ui.dialog.select({
+		title: "Puente Pi Free Bridge",
+		placeholder: "Elegí una acción",
+		options: actionOptions(),
+	});
+	if (!id) return;
+
+	const plan = planFor(id);
+	if (plan.kind === "confirm") {
+		const yes = await ui.dialog.confirm({ title: "Confirmar", message: plan.text });
+		if (!yes) return;
+	}
+
+	let value;
+	if (plan.kind === "choose") {
+		value = await ui.dialog.select({
+			title: plan.title,
+			placeholder: "Elegí un modo",
+			options: plan.choices,
+		});
+		if (value === undefined) return;
+	}
+
+	ui.toast.show(toastFor(await run(id, { value })));
+}
+
+export const plugin = {
+	id: "pi-free-bridge.relay-menu",
+	async setup(context) {
+		context.keymap.layer(() => ({
+			commands: [
+				{
+					id: COMMAND.id,
+					title: COMMAND.title,
+					description: COMMAND.description,
+					group: COMMAND.group,
+					palette: true,
+					slash: { name: COMMAND.slash },
+					run: () => {
+						void openMenu(context.ui);
+					},
+				},
+			],
+		}));
+	},
+};
+
+export default plugin;

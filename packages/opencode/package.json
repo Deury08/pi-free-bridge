@@ -1,29 +1,30 @@
 {
-  "name": "pi-free-bridge-opencode",
-  "version": "0.1.0",
-  "private": true,
-  "type": "module",
-  "description": "opencode adapter for pi-free-bridge: registers the shared relay's free models and manages the relay.",
-  "license": "MIT",
-  "engines": {
-    "node": ">=20"
-  },
-  "main": "./src/plugin.mjs",
-  "peerDependencies": {
-    "@opencode/plugin": ">=2.0.4"
-  },
-  "peerDependenciesMeta": {
-    "@opencode/plugin": {
-      "optional": false
-    }
-  },
-  "exports": {
-    ".": "./src/plugin.mjs",
-    "./models": "./src/models.mjs",
-    "./control": "./src/control.mjs"
-  },
-  "files": [
-    "src",
-    "README.md"
-  ]
+	"name": "pi-free-bridge-opencode",
+	"version": "0.1.0",
+	"private": true,
+	"type": "module",
+	"description": "opencode adapter for pi-free-bridge: registers the shared relay's free models and manages the relay.",
+	"license": "MIT",
+	"engines": {
+		"node": ">=20"
+	},
+	"main": "./src/plugin.mjs",
+	"peerDependencies": {
+		"@opencode/plugin": ">=2.0.4"
+	},
+	"peerDependenciesMeta": {
+		"@opencode/plugin": {
+			"optional": false
+		}
+	},
+	"exports": {
+		".": "./src/plugin.mjs",
+		"./models": "./src/models.mjs",
+		"./control": "./src/control.mjs",
+		"./tui": "./src/tui.js"
+	},
+	"files": [
+		"src",
+		"README.md"
+	]
 }
