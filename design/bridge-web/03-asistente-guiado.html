@@ -1,0 +1,290 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Puente · Asistente</title>
+<style>
+	:root {
+		--page: #f6f7f9;
+		--card: #ffffff;
+		--ink: #10151c;
+		--ink-2: #3d4854;
+		--muted: #6b7684;
+		--line: #dfe3e8;
+		--accent: #0f766e;
+		--accent-soft: #e6f4f1;
+		--amber: #92400e;
+		--amber-soft: #fef3c7;
+		--red: #b42318;
+		--red-soft: #fef3f2;
+		--mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+		--sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+	}
+	* { box-sizing: border-box; }
+	body {
+		margin: 0; background: var(--page); color: var(--ink);
+		font: 15px/1.6 var(--sans);
+	}
+	:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+	.wrap { max-width: 940px; margin: 0 auto; padding: 30px 22px 64px; display: grid; gap: 20px; }
+	a { color: var(--accent); }
+
+	header.top { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
+	.logo { display: flex; align-items: center; gap: 11px; }
+	.logo span.mark {
+		width: 30px; height: 30px; border-radius: 8px; background: var(--accent);
+		color: #fff; display: grid; place-items: center; font: 700 13px var(--mono);
+	}
+	.logo strong { font-size: 15px; letter-spacing: .1px; }
+	.logo em { display: block; font-style: normal; color: var(--muted); font: 11.5px var(--mono); }
+	.linkish {
+		background: none; border: 0; padding: 0; font: 13.5px var(--sans);
+		color: var(--accent); cursor: pointer; text-decoration: underline;
+	}
+
+	/* the verdict leads: one sentence, no dashboards */
+	.verdict {
+		background: var(--card); border: 1px solid var(--line); border-radius: 14px;
+		padding: 22px 24px; display: grid; gap: 13px;
+		box-shadow: 0 1px 2px rgba(16,21,28,.05);
+	}
+	.verdict .eyebrow {
+		font: 11.5px var(--mono); letter-spacing: 1px; text-transform: uppercase; color: var(--muted);
+	}
+	.verdict h1 { margin: 0; font-size: 22px; line-height: 1.3; letter-spacing: -.2px; max-width: 34ch; }
+	.verdict p { margin: 0; color: var(--ink-2); max-width: 62ch; }
+	.facts { display: flex; flex-wrap: wrap; gap: 8px; }
+	.chip {
+		font: 12px var(--mono); padding: 4px 10px; border-radius: 999px;
+		border: 1px solid var(--line); color: var(--ink-2); background: #fafbfc;
+	}
+	.chip.ok { border-color: #b7ddd4; background: var(--accent-soft); color: #0b5750; }
+	.chip.warn { border-color: #f0d9a8; background: var(--amber-soft); color: var(--amber); }
+
+	/* numbered next steps: the user asked "what is happening" AND "what do I do" */
+	h2.sec { margin: 6px 0 -6px; font-size: 13px; letter-spacing: .8px; text-transform: uppercase; color: var(--muted); }
+	ol.steps { list-style: none; counter-reset: step; margin: 0; padding: 0; display: grid; gap: 12px; }
+	ol.steps li {
+		counter-increment: step; background: var(--card); border: 1px solid var(--line);
+		border-radius: 12px; padding: 17px 19px 17px 54px; position: relative;
+	}
+	ol.steps li::before {
+		content: counter(step); position: absolute; left: 17px; top: 16px;
+		width: 24px; height: 24px; border-radius: 50%;
+		background: var(--accent-soft); color: var(--accent);
+		display: grid; place-items: center; font: 600 12.5px var(--mono);
+	}
+	ol.steps h3 { margin: 0 0 4px; font-size: 15.5px; }
+	ol.steps p { margin: 0 0 11px; color: var(--ink-2); font-size: 14px; max-width: 64ch; }
+	ol.steps p:last-child { margin-bottom: 0; }
+	ol.steps .why { color: var(--muted); font-size: 13px; }
+
+	button.act {
+		font: 14px var(--sans); cursor: pointer; padding: 8px 15px; border-radius: 8px;
+		border: 1px solid var(--accent); background: var(--accent); color: #fff;
+	}
+	button.act:hover { background: #0b5f59; }
+	button.ghost {
+		font: 14px var(--sans); cursor: pointer; padding: 8px 15px; border-radius: 8px;
+		border: 1px solid var(--line); background: #fff; color: var(--ink);
+	}
+	button.ghost:hover { background: #f4f6f8; }
+	button.danger { border-color: #e7c2bd; color: var(--red); background: #fff; }
+	button.danger[data-armed="yes"] { background: var(--red); color: #fff; border-color: var(--red); }
+	.row { display: flex; flex-wrap: wrap; gap: 9px; align-items: center; }
+
+	/* configuration as a plain form, each choice explaining itself */
+	.card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 20px 22px; }
+	.card h2 { margin: 0 0 4px; font-size: 16px; }
+	.card > p.lede { margin: 0 0 16px; color: var(--muted); font-size: 13.5px; }
+	fieldset { border: 0; margin: 0; padding: 0; display: grid; gap: 9px; }
+	legend { font-size: 13px; font-weight: 600; color: var(--ink-2); padding: 0 0 6px; }
+	.choice {
+		display: grid; grid-template-columns: auto 1fr; gap: 11px; align-items: start;
+		border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; cursor: pointer;
+	}
+	.choice:hover { background: #fafbfc; }
+	.choice:has(input:checked) { border-color: var(--accent); background: var(--accent-soft); }
+	.choice input { margin: 4px 0 0; accent-color: var(--accent); }
+	.choice b { display: block; font: 13.5px var(--mono); }
+	.choice span { color: var(--muted); font-size: 13px; line-height: 1.5; }
+	.choice .risk { color: var(--amber); }
+
+	table.mini { width: 100%; border-collapse: collapse; font-size: 13.5px; margin-top: 4px; }
+	table.mini th, table.mini td { text-align: left; padding: 8px 0; border-bottom: 1px solid var(--line); }
+	table.mini th { font-weight: 500; color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .6px; }
+	table.mini td.num { font: 13px var(--mono); text-align: right; }
+	table.mini tr:last-child td { border-bottom: 0; }
+
+	details.diag { background: var(--card); border: 1px solid var(--line); border-radius: 12px; }
+	details.diag summary { padding: 15px 20px; cursor: pointer; font-weight: 600; font-size: 14.5px; }
+	details.diag .body { padding: 0 20px 18px; display: grid; gap: 12px; }
+	pre.log {
+		margin: 0; background: #f2f4f6; border: 1px solid var(--line); border-radius: 8px;
+		padding: 12px 14px; font: 12px/1.7 var(--mono); color: #33414f;
+		max-height: 200px; overflow: auto; white-space: pre-wrap;
+	}
+	.footnote { color: var(--muted); font-size: 12.5px; margin: 0; }
+
+	@media (max-width: 620px) {
+		ol.steps li { padding-left: 19px; padding-top: 44px; }
+		ol.steps li::before { top: 14px; }
+		.verdict h1 { font-size: 19px; }
+	}
+	@media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+	<header class="top">
+		<div class="logo">
+			<span class="mark" aria-hidden="true">PB</span>
+			<span><strong>Puente</strong><em>relay 0.7.5 · 127.0.0.1</em></span>
+		</div>
+		<button class="linkish" type="button">Ver actividad completa</button>
+	</header>
+
+	<section class="verdict" aria-labelledby="verdict-title">
+		<span class="eyebrow">Estado · hace 4 segundos</span>
+		<h1 id="verdict-title">Todo está bien cableado. Lo que se agotó es la cuota.</h1>
+		<p>
+			El relay escucha, WARP tiene dos exits usables y los diez modelos están publicados. Los 429 que ves
+			vienen de las IPs: tu conexión gastó su cuota libre y las de WARP también. No hay nada que arreglar
+			en la configuración.
+		</p>
+		<div class="facts">
+			<span class="chip ok">relay 8788 · activo</span>
+			<span class="chip ok">WARP 8789 · 2 exits</span>
+			<span class="chip">modo auto</span>
+			<span class="chip warn">local parkeado 9 h 58 min</span>
+			<span class="chip warn">1 exit con 429</span>
+		</div>
+	</section>
+
+	<h2 class="sec">Qué podés hacer ahora</h2>
+	<ol class="steps">
+		<li>
+			<h3>Rotar los exits de WARP</h3>
+			<p>
+				Consigue direcciones nuevas. Sirve cuando el 429 es de las IPs actuales; no sirve si la cuota
+				libre está agotada para toda la región.
+				<span class="why">Puede cortar llamadas en curso.</span>
+			</p>
+			<div class="row">
+				<button class="act danger" type="button" data-armed="no">Reciclar WARP</button>
+				<button class="ghost" type="button">Ver los 2 exits</button>
+			</div>
+		</li>
+		<li>
+			<h3>Esperar la ventana</h3>
+			<p>
+				El egress local se libera solo en 9 h 58 min. Mientras tanto, las llamadas que salen por tu IP
+				van a seguir fallando sin importar el modelo que elijas.
+				<span class="why">No hay comando que acorte la espera.</span>
+			</p>
+		</li>
+		<li>
+			<h3>Cambiar el modo de salida</h3>
+			<p>
+				Si preferís que todo salga por WARP y no depender de tu IP, cambiá el modo abajo. Un fallo de
+				WARP en modo <code>on</code> devuelve 502 con el diagnóstico en vez de reintentar en silencio.
+			</p>
+		</li>
+	</ol>
+
+	<section class="card">
+		<h2>Modo de salida</h2>
+		<p class="lede">Se escribe en la configuración del relay y se relee sin reiniciarlo.</p>
+		<form id="mode-form">
+			<fieldset>
+				<legend>¿Por dónde salen las llamadas?</legend>
+				<label class="choice">
+					<input type="radio" name="mode" value="off">
+					<span><b>off</b><span>Nunca usa WARP. Si tu IP está castigada, todo falla.</span></span>
+				</label>
+				<label class="choice">
+					<input type="radio" name="mode" value="auto" checked>
+					<span><b>auto</b><span>Tu IP primero y WARP cuando se agota. Es el que conviene por defecto.</span></span>
+				</label>
+				<label class="choice">
+					<input type="radio" name="mode" value="on">
+					<span><b>on</b><span>Todo por WARP. <span class="risk">Si WARP falla, la llamada falla con 502.</span></span></span>
+				</label>
+			</fieldset>
+			<div class="row" style="margin-top:15px">
+				<button class="act" type="submit">Guardar modo</button>
+				<button class="ghost" type="button">Reiniciar relay</button>
+			</div>
+			<p class="footnote" style="margin-top:11px">
+				Reiniciar el relay corta el puente para Pi, opencode y CPAMC durante un par de segundos.
+			</p>
+		</form>
+	</section>
+
+	<section class="card">
+		<h2>Los diez modelos</h2>
+		<p class="lede">Comparten el mismo egress, así que el 429 es del entorno y no del modelo.</p>
+		<table class="mini">
+			<thead>
+				<tr><th scope="col">Modelo</th><th scope="col">Última llamada</th><th scope="col" style="text-align:right">p50</th></tr>
+			</thead>
+			<tbody>
+				<tr><td>flint-v1.1-free</td><td>429 · cuota</td><td class="num">1,4 s</td></tr>
+				<tr><td>subq-savant-1.4-free</td><td>429 · cuota</td><td class="num">1,4 s</td></tr>
+				<tr><td>iceman-free</td><td>200 · ok</td><td class="num">980 ms</td></tr>
+				<tr><td>big-pickle</td><td>429 · cuota</td><td class="num">1,1 s</td></tr>
+				<tr><td>y 6 más</td><td>sin tráfico</td><td class="num">—</td></tr>
+			</tbody>
+		</table>
+	</section>
+
+	<details class="diag">
+		<summary>Diagnóstico del relay</summary>
+		<div class="body">
+			<dl style="display:grid;grid-template-columns:1fr auto;gap:6px 14px;margin:0;font-size:13.5px">
+				<dt style="color:var(--muted)">modo efectivo</dt><dd style="margin:0;font-family:var(--mono)">auto (env)</dd>
+				<dt style="color:var(--muted)">reciclados</dt><dd style="margin:0;font-family:var(--mono)">4</dd>
+				<dt style="color:var(--muted)">intentos cross-exit</dt><dd style="margin:0;font-family:var(--mono)">5</dd>
+				<dt style="color:var(--muted)">429 terminales</dt><dd style="margin:0;font-family:var(--mono)">1</dd>
+			</dl>
+			<pre class="log">14:02:29 relay listening 127.0.0.1:8788
+14:02:32 warp  masque tunnel up
+14:02:33 warp  usable=2
+14:07:11 gate  200 subq-savant-1.4-free 1.4s
+14:07:44 gate  429 flint-v1.1-free local parked
+14:08:02 warp  swap accepted usable=1
+14:08:09 gate  429 terminal: ip quota
+14:08:10 relay sin reintento hasta nuevo egress</pre>
+			<p class="footnote">
+				Estos datos salen de <code>/health</code> del relay. La actividad se lee de su registro.
+			</p>
+		</div>
+	</details>
+
+</div>
+
+<script>
+	// Destructive action: the label states the consequence before it fires.
+	const recycle = document.querySelector('[data-armed]');
+	recycle.addEventListener('click', () => {
+		if (recycle.dataset.armed === 'yes') {
+			recycle.dataset.armed = 'no';
+			recycle.textContent = 'Reciclar WARP';
+			return;
+		}
+		recycle.dataset.armed = 'yes';
+		recycle.textContent = 'Confirmar: rota los exits ahora';
+	});
+
+	// The form never claims success on its own.
+	document.getElementById('mode-form').addEventListener('submit', (event) => {
+		event.preventDefault();
+		const chosen = new FormData(event.currentTarget).get('mode');
+		const button = event.currentTarget.querySelector('button[type="submit"]');
+		button.textContent = 'Guardando ' + chosen + '…';
+	});
+</script>
+</body>
+</html>

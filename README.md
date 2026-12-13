@@ -215,6 +215,50 @@ binario cambia debajo del proceso que sirve, y pregunta antes de tocarlo.
 **Nada lo detiene automáticamente**: ni cerrar una sesión de Pi, ni recargar,
 ni desactivar WARP.
 
+## También para opencode y CPAMC
+
+El puente no es sólo de Pi. El relay es uno solo por máquina, y cada host tiene
+su adaptador: registra los modelos en la plataforma y maneja el relay por HTTP.
+Si Pi ya lo levantó, el otro host lo encuentra y lo reusa — nunca arranca un
+segundo.
+
+| Host | Adaptador | Qué hace |
+| --- | --- | --- |
+| Pi | la extensión misma | menú, relay, WARP, sesiones |
+| opencode | [`packages/opencode`](packages/opencode/README.md) | registra los modelos como el provider `pi-free-bridge` |
+| CPAMC | [`packages/cpamc`](packages/cpamc/README.md) | escribe el provider en su `config.yaml`, y hay imagen Docker |
+
+Los adaptadores **no instalan ni actualizan binarios**: eso sigue viviendo en
+Pi, que es el único que pregunta antes de tocar el proxy. Ellos sólo registran
+modelos y hablan con el relay.
+
+## El panel del puente
+
+El panel muestra el estado medido del puente —relay, WARP, exits usables, modelos
+en catálogo— y desde ahí se recicla WARP o se cambia el modo. Lo sirve el propio
+relay, así que no agrega servicio, puerto ni dependencia: está en la misma
+dirección donde el relay ya responde, en `/panel`.
+
+Cuando el panel tiene que verse desde otro lado —o desde el navegador, si el relay
+vive dentro de un contenedor— se abre una puerta propia con `RELAY_PANEL_PORT`.
+Esa puerta contesta el panel y nada más:
+
+```bash
+RELAY_PANEL_PORT=8790 node relay.mjs
+# http://127.0.0.1:8790/panel
+```
+
+`RELAY_PANEL_HOST` elige la interfaz y por defecto es `127.0.0.1`. El tráfico del
+relay —`/v1`, el catálogo, el chat— no se publica por esa puerta: sigue detrás.
+
+Dentro de un contenedor el puerto del host va **corrido**, igual que el de CPAMC,
+para no pisar el del relay nativo: adentro `8790`, afuera `18790`.
+
+```bash
+-p 127.0.0.1:18790:8790 -e RELAY_PANEL_PORT=8790 -e RELAY_PANEL_HOST=0.0.0.0
+# http://127.0.0.1:18790/panel
+```
+
 ## Si algo falla
 
 - **El menú muestra un solo ítem.** Es lo normal antes de instalar el relay:
