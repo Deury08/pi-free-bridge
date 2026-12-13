@@ -735,3 +735,51 @@ Esto cierra T0–T6 y la documentación. Lo que sigue pendiente es **entrega**, 
 `feat/multi-host-bridge` no está pusheada (14 commits, 11.135 líneas) y hay que decidir cómo
 partirla en PRs y si los adaptadores se publican como paquetes npm propios (hoy viajan dentro de
 `pi-free-bridge` y el `index.js` instalado apunta al repo).
+
+**L30** — Re-verificación independiente de T2b3, la que había quedado colgada cuando el verificador
+se cayó por el modelo. Veredicto: **todas las reglas de S15 cumplidas**, y los dos blockers de L24
+confirmados cerrados con evidencia en el árbol de base.
+
+Lo que probó el verificador, por su cuenta y no con los tests del writer:
+
+- **Los dos defectos de L24 están cerrados.** (a) `fetchRelayHealth` conserva `quotaLedger.path`
+  (`core/relay.mjs:803+`), así que la detección de «relay legacy adoptado» de S15.5 ya no es código
+  muerto: con un relay legacy contestando, la config se escribe en el JSON legacy y el puntero queda
+  byte a byte igual. (b) `index.ts:923,1477,1635,1752` usan `resolveRelayInstallDir()`/
+  `resolveWarpInstallDir()`; ya no quedan las constantes legacy salvo imports y comentarios. El
+  probe que importa: `dirname(resolveRelayCommand().path) === resolveRelayInstallDir()` y lo mismo
+  para warp — o sea, el directorio donde se cambia el binario es el mismo del que se lanza.
+- **Evidencia RED de los dos arreglos**: contra `1fba442`, `grep quotaLedger` no existe en
+  `core/relay.mjs`, y `index.ts` pasaba las constantes legacy en siete lugares. Los defectos eran
+  reales, no teóricos.
+- **El invariante que más me importaba**: `core/migrate.mjs` importa sólo `node:crypto/fs/path` y
+  `./state.mjs`. No puede renombrar en el lugar, ni señalar, ni reiniciar nada. S15.2 y S15.4 no
+  dependen de la buena voluntad del código: no hay con qué hacerlo.
+- Copy-not-move, puntero último bajo lock, ledger hermano arrastrado, bins reescritos sólo tras
+  copia verificada, ledger roto descartado, copia interrumpida reintentada, layout viejo intacto
+  después de cada corrida incluida las fallidas: **cumplidas**, cada una con su probe.
+
+**Tests de regresión incorporados**: `test/core-migrate-t2b3.test.mjs`, seis casos que el
+verificador escribió y validó en su copia; los corrí en el repo: 6/6. Core 103 → **109**.
+
+**Avisos aceptados, sin corrección en esta ronda** (el verificador concluyó que ninguno causa daño
+demostrable; los anoto porque uno es un desvío real respecto de la letra del spec):
+
+1. `writeBridgeConfig` (`core/relay.mjs:111-140`) escribe el archivo del puntero **sin el lock**,
+   mientras S10.3 dice que escribirlo siempre lo toma. Probe: con `config.json.lock` tomado por un
+   pid vivo, `writeBridgeConfig` devuelve `true` y `patchPointerConfig` devuelve `busy`. El daño no
+   es demostrable —relee con `readPointer`, preserva `stateDir`/`version`, el rename es atómico y
+   durante una migración escribe en el JSON legacy— pero es una desviación que conviene cerrar
+   cuando se toque ese archivo.
+2. `WARP_INSTALL_DIR`/`RELAY_INSTALL_DIR` se siguen exportando como literal legacy y `index.ts:100`
+   los re-exporta. Después de migrar, esa superficie nombra un directorio viejo. Nada en el repo lo
+   lee.
+3. Un puntero editado a mano apuntando a un directorio no canónico se clasifica «legacy» y se copia
+   *ese* directorio; los datos se preservan y el layout original no se toca.
+4. `index.ts:1352` ignora `migrated.copy`/`migrated.ledger`, así que un ledger roto descartado no se
+   informa al usuario.
+
+**No verificado**: typecheck/build. `package.json` no tiene scripts ni devDeps, así que no hay nada
+que correr; `index.ts` quedó verificado estáticamente más el guard de `relay.test.mjs`.
+
+**Costo**: una corrida de verificador, cero re-trabajo. T2b3 queda cerrado con veredicto por S#.
