@@ -34,9 +34,14 @@ Una versión anterior de S3 decía «una sola instancia» sin acotar el entorno.
 propiedad vale dentro de cada entorno, no entre entornos.
 
 **S13 — CPAMC es autocontenido: relay y WARP dentro del contenedor.**
-CPAMC corre en Docker y lleva **su propio relay y su propio WARP** adentro de la imagen. Eso
-exige `--cap-add NET_ADMIN` y `--device /dev/net/tun`, más el cliente WARP instalado en la
-imagen; `installWarpBinary` ya resuelve Linux y se reusa sin escribir código nuevo.
+CPAMC corre en Docker y lleva **su propio relay y su propio WARP** adentro de la imagen.
+`installWarpBinary` ya resuelve Linux y se reusa sin escribir código nuevo.
+
+*(Corregido el 13/12 por medición, no por opinión — ver L27.)* No hacen falta
+`--cap-add NET_ADMIN` ni `/dev/net/tun`: `warp-minimal` es un cliente masque de espacio de
+usuario que escucha en loopback y sirve `/health`, así que dentro de un contenedor corre sin
+ningún privilegio. Lo que sí hace falta es un almacén de confianza: `node:24-slim` no trae
+ninguno y sin él Go rechaza el certificado de Cloudflare y el pool nunca se llena.
 
 Consecuencias obligatorias:
 
@@ -256,7 +261,7 @@ No tienen código de migración, así que no pueden dejar la máquina a medias.
 | T3 | Paquete `packages/opencode/`: adaptador que registra modelos con `ctx.provider.transform` y maneja el relay. **No incluye código de migración.** | S3, S4, S5, S8, S12 | writer | hecho — 14 tests en `packages/opencode/test/`. Sin subagentes (proveedor caído): verificado inline 451 + 103 + 14. |
 | T4 | Paquete `packages/cpamc/`: adaptador de CPAMC. Registra los modelos en CPAMC por config, dispara recycle y muestra estado por HTTP. Funciona nativo y en contenedor sin cambiar de código. Sin plugin nativo. | S4, S5, S13, S14 | writer | hecho — 13 tests en `packages/cpamc/test/`. Verificado inline: 451 + 103 + 14 + 13. |
 
-| T5 | Empaquetado opcional: imagen Docker de CPAMC con el relay y WARP adentro: `NET_ADMIN`, `/dev/net/tun`, volumen propio para el estado, y arranque del relay al levantar. Primero un spike que pruebe que WARP arranca en un contenedor. | S13 | writer | pendiente |
+| T5 | Empaquetado opcional: imagen Docker de CPAMC con el relay y WARP adentro, volumen propio para el estado y arranque del relay al levantar. Sin `NET_ADMIN` ni `/dev/net/tun` (L27). | S13 | writer | hecho — imagen construida y corrida: relay + WARP + CPAMC sirviendo `/v1/models` con WARP 2/2. 24 tests. Publicar la imagen queda a decisión del dueño. |
 | T6 | Alias `GET /v1/models` en el relay, para que los clientes OpenAI-compatible encuentren el catálogo. | S13 | inline | hecho — 450/450. `GET /v1/models` cae en la misma rama que `/models`; el test fija que las dos rutas responden el mismo catálogo. |
 
 ### Cobertura: por qué T1 se parte y qué se puede probar
@@ -625,3 +630,55 @@ un fallo que no se reprodujo y que anoto como flake, no como verde).
 real del dueño (`127.0.0.1:8317`), porque escribir en su `config.yaml` vivo sin que lo pida sería
 exactamente lo que S8 prohíbe. El paso siguiente natural es un dry-run que muestre el bloque que se
 escribiría, y que el dueño lo apruebe.
+
+**L27** — T5 empezó como «imagen con `NET_ADMIN` y `/dev/net/tun`» y terminó sin ninguna de las
+dos cosas, porque el spike las midió antes de que las escribiéramos en serio. Las dos corridas
+que lo probaron, en orden:
+
+1. **`warp-minimal` corre en un contenedor pelado.** Copié el binario del host a `node:24-slim`,
+   sin `--privileged`, sin capabilities, sin `/dev/net/tun`. Resultado: escuchó en `127.0.0.1:8789`
+   y `/health` contestó `ok:true`. La primera corrida igual falló al llenar el pool:
+   `register device: tls: failed to verify certificate: x509: certificate signed by unknown
+   authority`. No era la red ni Cloudflare: **`node:24-slim` no trae `/etc/ssl/certs/ca-certificates.crt`**,
+   y un binario Go sin almacén de confianza no puede verificar nada.
+2. Con el bundle de la imagen de CPAMC copiado y `SSL_CERT_FILE` apuntándolo, el pool se llenó
+   entero: `WARP masque tunnel up` y `healthy 2 / 2` con dos exits reales.
+
+De ahí salieron las tres decisiones de la imagen, y las tres están fijadas por test:
+
+- **Sin capabilities y sin devices.** El test lee el Dockerfile sin comentarios y falla si
+  aparece `--cap-add`, `NET_ADMIN`, `/dev/net/tun` o `--privileged`.
+- **Con bundle de confianza.** Se copia de la imagen de CPAMC (`/etc/ssl/certs/…`), así que no
+  hace falta `apt-get` ni red en el build.
+- **Con el binario puesto en el build por el instalador del core**, no por una URL a mano:
+  `scripts/fetch-warp.mjs` llama a `findWarpAsset`/`installWarpBinary`, que ya bajan el asset del
+  release correcto y verifican el sha256 contra `checksums.txt`.
+
+**Tres bugs reales que solo aparecieron al correrlo**, y que ningún test unitario iba a encontrar:
+
+- El relay **moría al arrancar** en el contenedor: lee `PI_FREE_BRIDGE_RELAY_PORT` (no
+  `RELAY_PORT`) y, como servicio, necesita `RELAY_STDIN_LIFETIME=off` — si no, el cierre de stdin
+  lo mata, que es exactamente lo que quiere cuando corre dentro de Pi y exactamente lo que no
+  quiere en un contenedor.
+- El adaptador escribía su bloque en un `config.yaml` que **no existía**, y CPAMC se negaba a
+  arrancar. Ahora `ensureConfigFile` crea un esqueleto mínimo (versión, puerto, lista vacía) antes
+  de todo: un CPAMC degradado es mejor que un contenedor que sale con código 1.
+- Ese esqueleto escribía `openai-compatibility: []` (lista de flujo vacía) y el adaptador no la
+  reconocía como la misma sección, así que agregaba una segunda y CPAMC rechazaba el archivo por
+  «mapping key already defined». Ahora esa forma se convierte en lista de bloque, y hay un test
+  que cuenta las apariciones de la clave.
+
+**Verificación final de punta a punta** (contenedor en `-p 18317:8317`, relay sin publicar):
+CPAMC sirvió `GET /v1/models` con los modelos libres del relay (`hy4-flash-free`, `iceman-free`,
+…, `owned_by: free-bridge`), el relay adentro contestó `/health` con `ok:true` y WARP contestó
+`healthy 2 / 2`. Contenedor, volumen y scratch borrados después.
+
+**Dos cosas para decidir, no para arreglar acá:**
+
+- **El relay no se publica.** `-p 18788:8788` no funciona porque el relay escucha en `127.0.0.1`
+  adentro del contenedor; escuchar en `0.0.0.0` sería el cambio opuesto al que S3 pide. El ejemplo
+  del Dockerfile mapea sólo `8317`, y el comentario dice por qué.
+- **El build depende del rate limit anónimo de GitHub** (60 req/h por IP). Por eso
+  `WARP_MINIMAL_URL` existe como segundo camino: nombre la versión y verifique igual contra
+  `checksums.txt`, en vez de morir porque alguien más gastó la cuota. Un build reproducible del
+  todo pediría cachear el binario en una capa, y eso ya es decisión de publicación.

@@ -276,3 +276,29 @@ test("S8: writing a config the caller owns leaves no temporary file behind", () 
 	assert.deepEqual(leftovers, [], "no staging file survives a successful write");
 	assert.ok(existsSync(path));
 });
+
+test("S4a: a skeleton written as an empty flow list becomes a block list, not a duplicate key", () => {
+	const root = join(scratch, "skeleton");
+	const path = join(root, "config.yaml");
+	mkdirSync(root, { recursive: true });
+
+	// This is exactly what `ensureConfigFile` writes on a fresh install.
+	assert.equal(config.ensureConfigFile(path, { port: 8317 }).status, "created");
+	config.applyProviderBlock(path, models.providerBlock(CATALOG));
+	const text = readFileSync(path, "utf8");
+
+	assert.equal(
+		text.split("openai-compatibility").length - 1,
+		1,
+		"CPAMC refuses a file that defines the same mapping key twice",
+	);
+	assert.match(text, /port: 8317/, "the port the skeleton wrote survives");
+	assert.match(text, /name: "free-bridge"/);
+});
+
+test("S4a: ensureConfigFile never overwrites a config that is already there", () => {
+	const { path } = caseConfig();
+	const before = readFileSync(path, "utf8");
+	assert.equal(config.ensureConfigFile(path).status, "present");
+	assert.equal(readFileSync(path, "utf8"), before);
+});

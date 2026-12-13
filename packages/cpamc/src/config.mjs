@@ -129,12 +129,16 @@ function locate(lines) {
 	for (let index = apiKeys + 1; index < lines.length; index += 1) {
 		const indent = indentOf(lines[index]);
 		if (indent === 0 && lines[index].trim() !== "") break; // next top-level key
-		if (indent === 2 && lines[index].trim() === LIST) {
+		// `openai-compatibility: []` is the same section written as an empty flow
+		// list, which is how a fresh skeleton spells it. It has to become a block
+		// list before an item can live in it.
+		if (indent === 2 && (lines[index].trim() === LIST || lines[index].trim() === `${LIST} []`)) {
 			list = index;
 			break;
 		}
 	}
 	if (list === -1) return { present: false, insertAt: apiKeys + 1, createList: true };
+	if (/\[\s*\]\s*$/.test(lines[list])) return { present: false, insertAt: list, replaceListLine: true };
 
 	// The section ends at the next line that is shallower than the list's own
 	// items (indent 4 or more belongs to the section).
@@ -146,6 +150,43 @@ function locate(lines) {
 		end = index + 1;
 	}
 	return { present: false, insertAt: end };
+}
+
+/**
+ * Make sure CPAMC has a file to read at all.
+ *
+ * CPAMC refuses to start without one, so an install with no configuration gets a
+ * minimal but valid one: a version, a port, and an empty provider list for
+ * `applyProviderBlock` to fill. Existing files are never touched — "the file is
+ * there" is the only answer this needs to give.
+ *
+ * @param {string} path
+ * @param {{ port?: number }} [options]
+ * @returns {{ status: "created" | "present" | "failed", path: string, reason?: string }}
+ */
+export function ensureConfigFile(path, options = {}) {
+	if (existsSync(path)) return { status: "present", path };
+	const port = typeof options.port === "number" ? options.port : 8317;
+	const skeleton = [
+		"# CPAMC configuration — created by pi-free-bridge",
+		"config-version: 8",
+		"server:",
+		`  port: ${port}`,
+		"api-keys:",
+		"  openai-compatibility: []",
+		"",
+	].join("\n");
+	const staging = `${path}.${process.pid}.tmp`;
+	try {
+		mkdirSync(dirname(path), { recursive: true });
+		writeFileSync(staging, skeleton, "utf8");
+		renameSync(staging, path);
+		return { status: "created", path };
+	} catch (err) {
+		return { status: "failed", path, reason: err?.message ?? String(err) };
+	} finally {
+		rmSync(staging, { force: true });
+	}
 }
 
 /**
@@ -181,6 +222,8 @@ export function applyProviderBlock(path, provider) {
 	let next;
 	if (where.present) {
 		next = [...lines.slice(0, where.start), ...block, ...lines.slice(where.end + 1)];
+	} else if (where.replaceListLine) {
+		next = [...lines.slice(0, where.insertAt), `  ${LIST}`, ...block, ...lines.slice(where.insertAt + 1)];
 	} else if (where.createSection) {
 		next = [...lines.slice(0, where.insertAt), SECTION, `  ${LIST}`, ...block, ...lines.slice(where.insertAt)];
 	} else if (where.createList) {
