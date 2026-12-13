@@ -273,6 +273,7 @@ No tienen código de migración, así que no pueden dejar la máquina a medias.
 | T7 | Modelo de acciones compartido: estado, reciclar WARP, modo, diagnóstico; sin sockets, y con los avisos tal como los da el relay. | S4, L33, L34, L35 | inline | hecho — `core/menu.mjs` + 11 tests. Core 120/120. |
 | T8 | opencode: parte TUI del plugin, con menú real (`ui.dialog.select`), `/relay` y entrada en paleta, sobre `core/menu.mjs`. | S4, L34 | writer | d3ebe67 |
 | T9 | CPAMC: plugin Go `c-shared` con entrada de menú en el Management Center (estado, reciclar WARP, modo, diagnóstico) sobre `core/menu.mjs`. | S16, L35, L36 | writer | pendiente |
+| T10 | Panel web propio del puente y del WARP, estilo panel de CPAMC: ver el estado y configurar (modo de WARP, reciclar, reiniciar) desde el navegador. `design/bridge-web/` tiene las tres direcciones. | S17 | design → writer | pendiente |
 
 
 ### Cobertura: por qué T1 se parte y qué se puede probar
@@ -956,3 +957,17 @@ que el punto de entrada resuelve y carga.
 Dos intentos previos de delegar esta tarea se colgaron; el segundo, además, intentó arrancar un relay en
 8788 y rebotó contra el puerto ocupado. Se hizo inline con la superficie de la API leída del `.d.ts` real,
 que es lo que faltaba: contrato verificado en vez de adivinado.
+
+**S17 — Un panel web del puente, servido por el relay.**
+El dueño pidió una interfaz web «estilo CPAMC» pero sólo del bridge y del WARP, para ver qué pasa y
+configurar desde ahí. Tres direcciones en `design/bridge-web/`: sala de control (rail + tiras, lo más
+parecido a CPAMC), consola de operador (todo en una pantalla, sin navegación) y asistente guiado (veredicto
+en una frase + pasos, en claro).
+
+Lo que el panel puede hacer, y nada más: leer `/health`, reciclar WARP, cambiar el modo (`off`/`auto`/`on`)
+y reiniciar el relay o el WARP. No instala ni actualiza binarios —eso es del host— ni expone nada fuera de
+loopback sin una decisión explícita.
+
+Queda abierto, y es decisión del dueño: dónde se sirve para el **contenedor**. Servido por el relay del
+host, el navegador llega; servido por el relay del contenedor, no, porque su `127.0.0.1` es el de adentro.
+Las salidas son publicar el puerto del panel en el host, o servirlo desde el plugin de CPAMC (T9).
