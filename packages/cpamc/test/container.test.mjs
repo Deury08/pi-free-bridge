@@ -103,6 +103,66 @@ test("S14: the entrypoint spawns the three pieces and follows CPAMC's lifetime",
 test("S14: the in-container relay exits through the WARP the image ships", () => {
 	const entrypoint = readFileSync(join(root, "docker-entrypoint.mjs"), "utf8");
 	assert.match(entrypoint, /PI_FREE_BRIDGE_WARP_MODE/, "the relay's warp mode is set at spawn");
-	assert.match(entrypoint, /PI_FREE_BRIDGE_WARP_MODE:\s*process\.env\.PI_FREE_BRIDGE_WARP_MODE\s*\?\?\s*"auto"/,
+	assert.equal(container.containerPlan({}).warpMode, "auto",
 		"and defaults to auto, so an unconfigured container still uses its WARP");
+});
+
+// Measured on a real container: WARP ran healthy with two exits, while the relay
+// reported warpMode "off" and every free model was rate-limited on the
+// container's own address. Cause: the relay resolves the binary from
+// PI_FREE_BRIDGE_WARP_BIN, the config, or <stateDir>/warp/ — and the image puts
+// it at /opt/free-bridge/warp-minimal, with an empty state dir. Healthy WARP that
+// the relay cannot see is the same as no WARP.
+test("S14: the relay is told where the image's WARP binary is", () => {
+	const plan = container.containerPlan({});
+	assert.equal(plan.warpBin, "/opt/free-bridge/warp-minimal", "the plan names the packaged binary");
+
+	const entrypoint = readFileSync(join(root, "docker-entrypoint.mjs"), "utf8");
+	assert.match(entrypoint, /PI_FREE_BRIDGE_WARP_BIN:\s*plan\.warpBin/,
+		"and the relay is told, so a healthy WARP is not treated as absent");
+});
+
+// Measured on a fresh container: `warp-minimal listening` and `relay listening`
+// landed in the same second, and the masque tunnel only came up three seconds
+// later. The relay probed once, found no ready exit, and degraded to
+// `warpMode: "off"` for the rest of its life — while WARP sat there healthy with
+// two exits. Three seconds of patience is the whole fix.
+test("S14: the relay waits for a ready WARP exit instead of racing it", async () => {
+	let tries = 0;
+	const ready = await container.waitForWarpHealth({
+		probe: async () => ++tries >= 3,
+		timeoutMs: 1000,
+		sleep: async () => {},
+		now: (() => { let t = 0; return () => (t += 100); })(),
+	});
+	assert.equal(ready, true, "it keeps probing until an exit is ready");
+	assert.equal(tries, 3, "and stops as soon as one is");
+
+	let clock = 0;
+	const gaveUp = await container.waitForWarpHealth({
+		probe: async () => false,
+		timeoutMs: 300,
+		sleep: async () => {},
+		now: () => (clock += 100),
+	});
+	assert.equal(gaveUp, false, "a WARP that never comes up must not hang the container");
+});
+
+// The root cause, measured on a real container: the relay script reads its mode
+// from RELAY_WARP_MODE and hot-reloads the rest from RELAY_CONFIG_PATH. The
+// translation PI_FREE_BRIDGE_WARP_MODE -> RELAY_WARP_MODE belongs to
+// core/relay.mjs's manager, and this entrypoint spawns the server directly, so
+// the translation never happened: the server fell back to a config path it never
+// received, resolved "off", and every free model left through the container's own
+// address until the quota parked it.
+test("S14: the entrypoint speaks the relay's own variable names", () => {
+	const plan = container.containerPlan({});
+	assert.equal(plan.bridgeConfigPath, "/data/free-bridge/config.json",
+		"the config lives on the volume, and the relay is told where it is");
+
+	const entrypoint = readFileSync(join(root, "docker-entrypoint.mjs"), "utf8");
+	assert.match(entrypoint, /RELAY_WARP_MODE:\s*plan\.warpMode/,
+		"the mode crosses under the name the relay reads");
+	assert.match(entrypoint, /RELAY_CONFIG_PATH:\s*plan\.bridgeConfigPath/,
+		"and so does the config path, so a hot reload reads the volume");
 });

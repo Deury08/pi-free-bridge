@@ -15,7 +15,7 @@ import { spawn } from "node:child_process";
 import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 
-import { containerPlan, containerSteps, DATA_ROOT } from "./src/container.mjs";
+import { containerPlan, containerSteps, DATA_ROOT, waitForWarpHealth } from "./src/container.mjs";
 
 const plan = containerPlan(process.env);
 
@@ -49,6 +49,28 @@ if (warpBin) {
 		// system store, and the spike failed without one.
 		SSL_CERT_FILE: process.env.SSL_CERT_FILE ?? plan.requiredCertificateBundle,
 	});
+	// The relay probes WARP once at startup and never revisits the decision: a
+	// container that started both in the same second ended up with
+	// `warpMode: "off"` forever, serving every free model through its own
+	// address, because the masque tunnel needed three seconds more. Nobody can
+	// flip the mode from inside a container afterwards, so the order is enforced
+	// here. Giving up is safe — the relay then runs without WARP, as before.
+	const warpUp = await waitForWarpHealth({
+		probe: async () => {
+			try {
+				const res = await fetch(`http://127.0.0.1:${plan.warpPort}/health`, {
+					signal: AbortSignal.timeout(2000),
+				});
+				if (!res.ok) return false;
+				const body = await res.json().catch(() => ({}));
+				return Number(body.active) > 0;
+			} catch {
+				return false;
+			}
+		},
+		timeoutMs: plan.warpReadyTimeoutMs,
+	});
+	if (!warpUp) console.error("pi-free-bridge: WARP reported no ready exit in time; the relay will run without it");
 } else {
 	console.error(`pi-free-bridge: no warp-minimal at ${plan.warpDir} or /opt/free-bridge; the relay will run without WARP`);
 }
@@ -67,7 +89,21 @@ const relay = spawnForwarded(process.execPath, [plan.relayScript], {
 	// model worked through a relay exiting via WARP. The image ships a WARP on
 	// loopback for exactly this, and there is no menu inside the container to
 	// switch it on later, so the default has to be the useful one.
-	PI_FREE_BRIDGE_WARP_MODE: process.env.PI_FREE_BRIDGE_WARP_MODE ?? "auto",
+	// The relay script reads the mode from RELAY_WARP_MODE and hot-reloads the
+	// rest from RELAY_CONFIG_PATH. That translation normally belongs to
+	// core/relay.mjs's manager; this entrypoint spawns the server directly, so it
+	// has to speak the server's own names. Measured without them: the server fell
+	// back to a config path it never received, resolved "off", and served every
+	// free model through the container's own address until its quota parked it.
+	RELAY_WARP_MODE: plan.warpMode,
+	RELAY_CONFIG_PATH: plan.bridgeConfigPath,
+	PI_FREE_BRIDGE_WARP_MODE: plan.warpMode,
+	// The relay resolves its WARP binary from this variable, the configuration,
+	// then `<stateDir>/warp`, and it treats a missing one as "no WARP". The image
+	// ships the binary outside the state dir, so it has to be named here —
+	// otherwise a healthy WARP is invisible and every free model leaves through
+	// the container's own address.
+	PI_FREE_BRIDGE_WARP_BIN: plan.warpBin,
 	RELAY_QUOTA_PATH: join(plan.stateDir, "quota-ledger.json"),
 });
 
