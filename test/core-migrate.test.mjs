@@ -521,3 +521,164 @@ test("the destination never shows a half-written file under its final name", asy
 		"every copied file was observed whole",
 	);
 });
+
+// ---------------------------------------------------------------------------
+// T2b3 — turning the migration on (S15, L19, L22, L23)
+// ---------------------------------------------------------------------------
+
+/** Build a full self-contained T2b3 scratch home: legacy layout + legacy JSON
+ *  + sibling ledger + canonical pointer pointing at the legacy layout. */
+function migrationHome() {
+	const layout = caseLayout();
+	const pointerPath = join(layout.to, "config.json");
+	const lockPath = join(layout.to, "config.json.lock");
+	const legacyConfigPath = join(layout.home, ".pi", "agent", "pi-free-bridge.json");
+	const legacyLedgerPath = join(layout.home, ".pi", "agent", "pi-free-bridge-quota.json");
+	const legacyDir = join(layout.home, ".pi", "agent", "pi-free-bridge");
+	const canonicalDir = layout.to;
+	const legacyRelayBin = join(legacyDir, "bin", "relay");
+	const legacyWarpBin = join(legacyDir, "warp", "warp-proxy");
+	const canonicalRelayBin = join(canonicalDir, "bin", "relay");
+	const canonicalWarpBin = join(canonicalDir, "warp", "warp-proxy");
+
+	writeLayout(legacyDir, FULL_LAYOUT);
+	mkdirSync(dirname(legacyConfigPath), { recursive: true });
+	writeFileSync(
+		legacyConfigPath,
+		JSON.stringify({
+			sessionId: "ses_live",
+			warpEnabled: "on",
+			wireMode: "v2",
+			relayBin: legacyRelayBin,
+			warpBin: legacyWarpBin,
+		}),
+	);
+	writeFileSync(legacyLedgerPath, LEDGER);
+	mkdirSync(dirname(pointerPath), { recursive: true });
+	// Bootstrap took a stale snapshot earlier (L19 obligation 2).
+	writeFileSync(
+		pointerPath,
+		JSON.stringify({
+			version: 1,
+			stateDir: legacyDir,
+			sessionId: "ses_stale",
+			warpEnabled: "off",
+			wireMode: "v1",
+			relayBin: legacyRelayBin,
+			warpBin: legacyWarpBin,
+		}),
+	);
+	return {
+		layout,
+		pointerPath,
+		lockPath,
+		legacyConfigPath,
+		legacyLedgerPath,
+		legacyDir,
+		canonicalDir,
+		legacyRelayBin,
+		legacyWarpBin,
+		canonicalRelayBin,
+		canonicalWarpBin,
+		options: {
+			path: pointerPath,
+			lockPath,
+			legacyStateDir: legacyDir,
+			legacyConfigPath,
+			legacyLedgerPath,
+			canonicalStateDir: canonicalDir,
+		},
+	};
+}
+
+test("T2b3: pending migration copies, carries sibling ledger, re-reads fresh config, rewrites bin paths, and repoints", async () => {
+	const env = migrationHome();
+	const legacyBefore = treeMap(env.legacyDir);
+	const legacyJsonBefore = readFileSync(env.legacyConfigPath, "utf8");
+	const legacyLedgerBefore = readFileSync(env.legacyLedgerPath, "utf8");
+
+	const res = await migrate.migrateLegacyState(env.options);
+
+	assert.equal(res.status, "migrated", res.reason);
+	assert.equal(res.migrated, true);
+	assert.equal(res.stateDir, state.canonicalStateDir(env.canonicalDir));
+	// S15.1 / S15.8: legacy tree, JSON, and sibling ledger are untouched.
+	assert.deepEqual(treeMap(env.legacyDir), legacyBefore, "legacy directory stays intact");
+	assert.equal(readFileSync(env.legacyConfigPath, "utf8"), legacyJsonBefore, "legacy JSON stays intact");
+	assert.equal(readFileSync(env.legacyLedgerPath, "utf8"), legacyLedgerBefore, "legacy ledger stays intact");
+	// L22: sibling ledger carried into canonical dir.
+	assert.equal(res.ledger?.status, "copied");
+	assert.equal(readFileSync(join(env.canonicalDir, "quota-ledger.json"), "utf8"), LEDGER);
+	// L19 + obligation 3: fresh config re-read, relayBin & warpBin rewritten after verified copy.
+	const pointer = JSON.parse(readFileSync(env.pointerPath, "utf8"));
+	assert.equal(pointer.version, 1);
+	assert.equal(pointer.stateDir, state.canonicalStateDir(env.canonicalDir));
+	assert.equal(pointer.sessionId, "ses_live", "re-read fresh legacy config, not bootstrap snapshot");
+	assert.equal(pointer.warpEnabled, "on");
+	assert.equal(pointer.wireMode, "v2");
+	assert.equal(pointer.relayBin, state.canonicalStateDir(env.canonicalRelayBin));
+	assert.equal(pointer.warpBin, state.canonicalStateDir(env.canonicalWarpBin));
+	assert.equal(existsSync(pointer.relayBin), true);
+	assert.equal(existsSync(pointer.warpBin), true);
+});
+
+test("T2b3 (S15.6 / L22): a torn sibling ledger is discarded without failing the migration", async () => {
+	const env = migrationHome();
+	const torn = LEDGER.slice(0, LEDGER.length - 20);
+	writeFileSync(env.legacyLedgerPath, torn);
+
+	const res = await migrate.migrateLegacyState(env.options);
+
+	assert.equal(res.status, "migrated", res.reason);
+	assert.equal(res.ledger?.status, "restarted");
+	assert.equal(res.ledger?.discarded, true);
+	assert.equal(existsSync(join(env.canonicalDir, "quota-ledger.json")), false, "torn ledger was discarded");
+	assert.equal(readFileSync(env.legacyLedgerPath, "utf8"), torn, "source ledger untouched");
+});
+
+test("T2b3 (S15.3 / S15.7): a copy failure leaves the pointer on legacy and retries cleanly next run", async () => {
+	const env = migrationHome();
+	let calls = 0;
+	const failFirst = await migrate.migrateLegacyState({
+		...env.options,
+		copy: async () => {
+			calls += 1;
+			return { status: "failed", code: "copy-failed", reason: "disk full" };
+		},
+	});
+
+	assert.equal(failFirst.status, "failed");
+	assert.equal(failFirst.migrated, false);
+	assert.equal(calls, 1);
+	const pointerAfterFail = JSON.parse(readFileSync(env.pointerPath, "utf8"));
+	assert.equal(pointerAfterFail.stateDir, env.legacyDir, "pointer stayed on legacy");
+	assert.equal(pointerAfterFail.relayBin, env.legacyRelayBin, "bins not rewritten on failed copy");
+
+	const retry = await migrate.migrateLegacyState(env.options);
+	assert.equal(retry.status, "migrated", retry.reason);
+	const pointerAfterRetry = JSON.parse(readFileSync(env.pointerPath, "utf8"));
+	assert.equal(pointerAfterRetry.stateDir, state.canonicalStateDir(env.canonicalDir));
+	assert.equal(pointerAfterRetry.relayBin, state.canonicalStateDir(env.canonicalRelayBin));
+});
+
+test("T2b3 (no-op proof): once the pointer names canonical, startup migration is a no-op", async () => {
+	const env = migrationHome();
+	const first = await migrate.migrateLegacyState(env.options);
+	assert.equal(first.status, "migrated");
+
+	const pointerBefore = readFileSync(env.pointerPath, "utf8");
+	let copyCalled = false;
+	const second = await migrate.migrateLegacyState({
+		...env.options,
+		copy: async () => {
+			copyCalled = true;
+			return { status: "ok" };
+		},
+	});
+
+	assert.equal(second.status, "noop");
+	assert.equal(second.migrated, false);
+	assert.equal(copyCalled, false, "must not copy once migrated");
+	assert.equal(readFileSync(env.pointerPath, "utf8"), pointerBefore, "must not rewrite pointer");
+});
+

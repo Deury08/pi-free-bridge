@@ -24,7 +24,6 @@ import {
 	RELAY_URL,
 	UPSTREAM_URL,
 	WARP_DEFAULT_PORT,
-	WARP_INSTALL_DIR,
 	WARP_MODES,
 	adoptOrReleaseStaleRelay,
 	canonicalBinaryPath,
@@ -51,7 +50,9 @@ import {
 	relayKey,
 	resolveBunPath,
 	resolveRelayCommand,
+	resolveRelayInstallDir,
 	resolveWarpBin,
+	resolveWarpInstallDir,
 	resolveWarpMode,
 	resolveWarpPortHolder,
 	resolveWarpTarget,
@@ -177,6 +178,13 @@ import {
 	resolveRelayBin,
 	swapRelayBinary,
 } from "./core/relay-install.mjs";
+
+// The pointer that says where the state lives (T2a, S10/S11) and the S15
+// copy-and-repoint migration (T2b3). Every host reads the same file and obeys
+// it; only a missing pointer is ever deduced, once, under the lock, and only Pi
+// triggers the migration (S12).
+import { describeState, ensureStateDir, resolveStateDir } from "./core/state.mjs";
+import { migrateLegacyState } from "./core/migrate.mjs";
 
 // The surface this file has always exported, kept whole across the move.
 export {
@@ -912,13 +920,14 @@ async function runRelayInstallFlow(ctx: WarpPromptContext): Promise<boolean> {
 		return false;
 	}
 
-	const previousBin = resolveRelayBin(RELAY_INSTALL_DIR, release.asset.name);
+	const relayDir = resolveRelayInstallDir();
+	const previousBin = resolveRelayBin(relayDir, release.asset.name);
 	const sizeMb = release.asset.size > 0 ? ` (${(release.asset.size / 1048576).toFixed(1)} MB)` : "";
 	const lines = [
 		`${release.asset.name} — ${release.tag}${sizeMb}`,
 		"desde github.com/Deury08/pi-free-bridge",
 		"",
-		`Se verifica el SHA256SUMS publicado y se instala en ${RELAY_INSTALL_DIR}.`,
+		`Se verifica el SHA256SUMS publicado y se instala en ${relayDir}.`,
 		"",
 		previousBin
 			? `Esto DETIENE el relay que está corriendo —lo haya arrancado esta extensión o vos— y reemplaza el binario anterior (${previousBin}).`
@@ -939,7 +948,7 @@ async function runRelayInstallFlow(ctx: WarpPromptContext): Promise<boolean> {
 	// Only now: consent was given, so the config may be rewritten. A `relayBin`
 	// naming a versioned path from before the layout change is migrated here, and
 	// the swap is told to work from the canonical name.
-	const previous = migrateRelayBinConfig(RELAY_INSTALL_DIR, release.asset.name);
+	const previous = migrateRelayBinConfig(relayDir, release.asset.name);
 
 	const downloaded = await installRelayBinary(release, (message) => ctx.ui.notify(message, "info"));
 	if (!downloaded) {
@@ -951,10 +960,10 @@ async function runRelayInstallFlow(ctx: WarpPromptContext): Promise<boolean> {
 	}
 
 	ctx.ui.notify("Deteniendo el relay, intercambiando el binario y arrancando el nuevo…", "info");
-	const target = relayBinaryPath(RELAY_INSTALL_DIR, release.asset.name);
+	const target = relayBinaryPath(relayDir, release.asset.name);
 	const timeoutSeconds = Math.round(RELAY_SWAP_TIMEOUT_MS / 1000);
 	const result = await swapRelayBinary({
-		dir: RELAY_INSTALL_DIR,
+		dir: relayDir,
 		name: release.asset.name,
 		downloaded,
 		version: String(release.tag ?? "").replace(/^v/, "") || "desconocida",
@@ -1011,7 +1020,7 @@ async function runRelayInstallFlow(ctx: WarpPromptContext): Promise<boolean> {
 				? `El binario nuevo no respondió /health: ${result.reason}. Se volvió al anterior.`
 				: `El binario nuevo no respondió /health: ${result.reason}.`,
 			`  nuevo:    ${target} (eliminado, no se conserva una versión que falla)`,
-			`  registro: ${join(RELAY_INSTALL_DIR, "failed.log")}`,
+			`  registro: ${join(relayDir, "failed.log")}`,
 		].join("\n"),
 		"error",
 	);
@@ -1055,6 +1064,7 @@ async function ensureWarpWithPrompt(ctx: WarpPromptContext): Promise<boolean> {
 	}
 	if (!ctx.hasUI) return false;
 
+	const warpDir = resolveWarpInstallDir();
 	const asset = await findWarpAsset();
 	const sizeMb = asset && asset.size > 0 ? ` (${(asset.size / 1048576).toFixed(1)} MB)` : "";
 	const consent = await ctx.ui.confirm(
@@ -1063,16 +1073,16 @@ async function ensureWarpWithPrompt(ctx: WarpPromptContext): Promise<boolean> {
 			? `WARP is not running and no warp-minimal binary is installed.\n\n` +
 				`Download warp-minimal ${asset.tag}${sizeMb} from\n` +
 				`github.com/Deury08/warp-minimal, verify its checksum,\n` +
-				`and install it to ${WARP_INSTALL_DIR}?`
+				`and install it to ${warpDir}?`
 			: `WARP is not running and no warp-minimal binary is installed.\n\n` +
 				`No release asset is reachable right now.\n\n` +
-				`Configure the path manually with warpBin in ${BRIDGE_CONFIG_PATH}\n` +
+				`Configure the path manually with warpBin in ${BRIDGE_CONFIG_PATH()}\n` +
 				`or set PI_FREE_BRIDGE_WARP_BIN.`,
 	);
 	if (!consent) return false;
 	if (!asset) {
 		ctx.ui.notify(
-			`No release asset is reachable right now. Configure warpBin in\n${BRIDGE_CONFIG_PATH}, or set PI_FREE_BRIDGE_WARP_BIN.`,
+			`No release asset is reachable right now. Configure warpBin in\n${BRIDGE_CONFIG_PATH()}, or set PI_FREE_BRIDGE_WARP_BIN.`,
 			"warning",
 		);
 		return false;
@@ -1083,7 +1093,7 @@ async function ensureWarpWithPrompt(ctx: WarpPromptContext): Promise<boolean> {
 	if (!installed) {
 		ctx.ui.notify(
 			`warp-minimal install failed — see the Pi error log.\n` +
-				`You can still configure the path manually: warpBin in\n${BRIDGE_CONFIG_PATH}, or PI_FREE_BRIDGE_WARP_BIN.`,
+				`You can still configure the path manually: warpBin in\n${BRIDGE_CONFIG_PATH()}, or PI_FREE_BRIDGE_WARP_BIN.`,
 			"warning",
 		);
 		return false;
@@ -1325,6 +1335,35 @@ export default async function (pi: ExtensionAPI) {
 
 	const session = resolveSessionId();
 
+	// S10/S11/S12/S15: resolve the state pointer once, migrate legacy layouts by
+	// copying and repointing without touching any running relay, and recreate an
+	// absent directory empty rather than falling back. Reporting failures and
+	// carrying on is deliberate — startup bookkeeping must never stop Pi from booting.
+	if (process.env.PI_FREE_BRIDGE_DRY_RUN !== "1") {
+		try {
+			const resolved = await resolveStateDir();
+			if (resolved.status === "failed" || resolved.status === "busy") {
+				console.error(`pi-free-bridge: could not resolve ${resolved.path} — ${resolved.reason}`);
+			} else if (resolved.stateDir) {
+				let activeStateDir = resolved.stateDir;
+				if (resolved.migrationPending) {
+					const migrated = await migrateLegacyState();
+					if (migrated.status === "migrated" && migrated.stateDir) {
+						activeStateDir = migrated.stateDir;
+					} else if (migrated.status === "failed" || migrated.status === "busy") {
+						console.error(`pi-free-bridge: state migration did not complete — ${migrated.reason}`);
+					}
+				}
+				const ensured = ensureStateDir(activeStateDir);
+				if (ensured.status === "failed") {
+					console.error(`pi-free-bridge: could not create ${ensured.path} — ${ensured.reason}`);
+				}
+			}
+		} catch (err) {
+			console.error(`pi-free-bridge: could not resolve the state pointer — ${(err as Error).message}`);
+		}
+	}
+
 	// S9: the packaged `relay.mjs` travels to the shared home at startup — one
 	// script for every host on this machine — with no `postinstall`. A copy that
 	// cannot be placed is reported, never thrown: it must not take Pi down, and
@@ -1435,7 +1474,8 @@ export default async function (pi: ExtensionAPI) {
 	function binaryPresent(): boolean {
 		const configured = readBridgeConfig().relayBin?.trim();
 		if (configured && !isVersionedRelayBinName(configured) && existsSync(configured)) return true;
-		return Object.values(RELAY_ASSETS).some((name) => existsSync(join(RELAY_INSTALL_DIR, name)));
+		const relayDir = resolveRelayInstallDir();
+		return Object.values(RELAY_ASSETS).some((name) => existsSync(join(relayDir, name)));
 	}
 
 	/** Is a WARP binary available? Recycling an exit without one is a menu
@@ -1592,13 +1632,14 @@ export default async function (pi: ExtensionAPI) {
 		}
 
 		const target = resolveWarpTarget();
+		const warpDir = resolveWarpInstallDir();
 		const exeName = process.platform === "win32" ? "warp-minimal.exe" : "warp-minimal";
 		const binPath = warpInstallPath();
 		const runningBin = resolveWarpBin();
 		const sameDir = (left: string, right: string): boolean =>
 			left.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase() ===
 			right.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
-		if (runningBin && !sameDir(dirname(runningBin), WARP_INSTALL_DIR)) {
+		if (runningBin && !sameDir(dirname(runningBin), warpDir)) {
 			ctx.ui.notify(
 				[
 					"free-bridge-warp-update",
@@ -1607,7 +1648,7 @@ export default async function (pi: ExtensionAPI) {
 					"",
 					"The running proxy is not the binary this command owns, so swapping the file",
 					"here would leave the old process serving the old build. Point warpBin (in",
-					`${BRIDGE_CONFIG_PATH}) or PI_FREE_BRIDGE_WARP_BIN at ${binPath}, then run it again.`,
+					`${BRIDGE_CONFIG_PATH()}) or PI_FREE_BRIDGE_WARP_BIN at ${binPath}, then run it again.`,
 				].join("\n"),
 				"warning",
 			);
@@ -1709,7 +1750,7 @@ export default async function (pi: ExtensionAPI) {
 				swap: async (downloaded, tag) => {
 					swapAttempted = true;
 					const swapped = await swapRelayBinary({
-						dir: WARP_INSTALL_DIR,
+						dir: warpDir,
 						name: exeName,
 						downloaded,
 						version: String(tag).replace(/^v/, "") || "unknown",
@@ -2071,7 +2112,7 @@ export default async function (pi: ExtensionAPI) {
 		// file on every request, so the new mode applies on the next request with
 		// the same process (pid survives the switch).
 		ctx.ui.notify(
-			`WARP mode set to ${chosen} and saved to ${BRIDGE_CONFIG_PATH}. Takes effect on the next request.${stopNote}`,
+			`WARP mode set to ${chosen} and saved to ${BRIDGE_CONFIG_PATH()}. Takes effect on the next request.${stopNote}`,
 			"info",
 		);
 	}
@@ -2096,7 +2137,7 @@ export default async function (pi: ExtensionAPI) {
 		const chosen = normalizeWireMode(String(selected).slice(0, 2));
 		if (!chosen) return;
 		writeBridgeConfig({ wireMode: chosen });
-		ctx.ui.notify(`pi-free-bridge: wire mode set to ${chosen} in ${BRIDGE_CONFIG_PATH}`, "info");
+		ctx.ui.notify(`pi-free-bridge: wire mode set to ${chosen} in ${BRIDGE_CONFIG_PATH()}`, "info");
 	}
 
 	/** Menu item 1: install or update the relay binary, after an explicit yes.
@@ -2250,6 +2291,9 @@ export default async function (pi: ExtensionAPI) {
 			// S34: the effective id lives on the wire, so read it from the relay.
 			const health = await fetchRelayHealth(RELAY_PORT);
 			const warpTarget = resolveWarpTarget();
+			// S11.11: without these three lines the diagnosis is a guess. Read-only on
+			// purpose — `doctor` reports the pointer, it never writes or deduces one.
+			const state = describeState();
 			const lines = [
 				"pi-free-bridge doctor",
 				`  provider:   ${PROVIDER}`,
@@ -2270,6 +2314,25 @@ export default async function (pi: ExtensionAPI) {
 				`  warp target: ${describeWarpTarget(warpTarget)}`,
 				`  warp health: ${warpTarget.healthUrl}`,
 				`  upstream:   ${UPSTREAM_URL}`,
+				`  state file: ${state.pointerPath}${
+					state.pointerStatus === "ok" ? "" : ` (${state.pointerStatus}${state.reason ? `: ${state.reason}` : ""})`
+				}`,
+				`  state dir:  ${
+					state.stateDir
+						? `${state.stateDir} (${state.mode === "legacy" ? "old layout" : "canonical layout"})`
+						: "unresolved — no pointer yet"
+				}`,
+				// Rule 12: this line answers from `config.json` alone. `~/.free-bridge/`
+				// existing proves nothing — S9 creates it before any migration happens.
+				`  migration:  ${
+					state.pointerStatus !== "ok"
+						? state.migrationPending
+							? "pending — the legacy layout is still in place; the next start writes the pointer"
+							: "not needed — a new installation, nothing to migrate"
+						: state.migrationPending
+							? "pending — the pointer names the legacy layout, which still has to be moved"
+							: "done — the pointer names the canonical layout"
+				}`,
 				// The catalog is the only source of ids now: the snapshot and the
 				// config field that used to answer this are gone, so the count the
 				// relay publishes is what the report can state.

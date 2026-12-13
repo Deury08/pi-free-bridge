@@ -14,8 +14,6 @@ import { execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { connect as netConnect } from "node:net";
 import { homedir } from "node:os";
-
-import { resolveHome } from "./state.mjs";
 import { basename, delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -291,7 +289,7 @@ export function resolveBunPath() {
 		if (existsSync(candidate)) return candidate;
 	}
 
-	const fallback = join(resolveHome(), ".bun", "bin", binary);
+	const fallback = join(homedir(), ".bun", "bin", binary);
 	return existsSync(fallback) ? fallback : undefined;
 }
 
@@ -1005,7 +1003,7 @@ async function fetchDirectCatalog(signal) {
 // install paths are in `core/warp.mjs` (T1b), and the host menu bodies that drive
 // them stay with the host adapter.
 
-export const WARP_INSTALL_DIR = join(resolveHome(), ".pi", "agent", "pi-free-bridge", "warp");
+export const WARP_INSTALL_DIR = join(homedir(), ".pi", "agent", "pi-free-bridge", "warp");
 
 /** Resolved WARP install directory from the active pointer (`<stateDir>/warp`). */
 export function resolveWarpInstallDir(options = {}) {
@@ -1544,7 +1542,7 @@ export async function ensureWarp() {
 // Relay command resolution
 // ---------------------------------------------------------------------------
 
-export const RELAY_INSTALL_DIR = join(resolveHome(), ".pi", "agent", "pi-free-bridge", "bin");
+export const RELAY_INSTALL_DIR = join(homedir(), ".pi", "agent", "pi-free-bridge", "bin");
 
 /** Resolved relay binary install directory from the active pointer (`<stateDir>/bin`). */
 export function resolveRelayInstallDir(options = {}) {

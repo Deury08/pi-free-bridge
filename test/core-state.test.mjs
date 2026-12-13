@@ -594,6 +594,86 @@ test("S11.11: the report names the pointer, the state directory and the pending 
 });
 
 // ---------------------------------------------------------------------------
+// S7 / S15 rule 5 — the live config is a function of the pointer (T2b2)
+// ---------------------------------------------------------------------------
+
+/** What the pointer says here is only a location: the resolver reads nothing else. */
+const pointerBytes = (stateDir) => `${JSON.stringify({ version: state.POINTER_VERSION, stateDir }, null, 2)}\n`;
+
+test("S7: a pointer that names the legacy layout keeps the legacy JSON as the config", () => {
+	const layout = caseLayout();
+	writeFile(layout.pointer, pointerBytes(layout.legacyDir));
+	// S9 materializes `relay.mjs` in the canonical directory before any migration, so
+	// files may already be there. The pointer still decides; the directory is not
+	// evidence of anything (rule 12).
+	writeFile(join(layout.canonicalDir, "relay.mjs"), "// the copy S9 places\n");
+
+	const resolved = state.resolveStateLayout(layout.options);
+	assert.equal(resolved.source, "legacy");
+	assert.equal(resolved.pointerStatus, "ok");
+	assert.equal(resolved.stateDir, state.canonicalStateDir(layout.legacyDir));
+	assert.equal(resolved.configPath, layout.legacyConfig, "the old JSON is the live config while the pointer names the old layout");
+	assert.equal(state.resolveBridgeConfigPath(layout.options), layout.legacyConfig);
+});
+
+test("S7: a pointer that names any other layout puts the config inside that state directory", () => {
+	const layout = caseLayout();
+	writeFile(layout.pointer, pointerBytes(layout.canonicalDir));
+	const canonical = state.resolveStateLayout(layout.options);
+	assert.equal(canonical.source, "canonical");
+	assert.equal(canonical.configPath, join(layout.canonicalDir, "config.json"));
+	assert.equal(state.resolveBridgeConfigPath(layout.options), join(layout.canonicalDir, "config.json"));
+
+	// A directory a future install chose behaves the same way: the config lives
+	// inside the state the pointer names, and the legacy JSON is for the legacy
+	// layout only (S15 rule 5 — no dual write, no second truth). The reader is
+	// injected so the case cannot depend on a file this suite did not write.
+	const elsewhere = state.canonicalStateDir(join(layout.root, "elsewhere-state"));
+	const injected = {
+		...layout.options,
+		read: () => ({ status: "ok", path: layout.pointer, pointer: { stateDir: elsewhere }, stateDir: elsewhere }),
+	};
+	assert.equal(state.resolveBridgeConfigPath(injected), join(elsewhere, "config.json"));
+});
+
+test("S7: an absent pointer falls back to the legacy JSON and never creates one", () => {
+	const layout = caseLayout();
+	const before = tree(layout.home);
+
+	const resolved = state.resolveStateLayout(layout.options);
+	assert.equal(resolved.source, "fallback");
+	assert.equal(resolved.pointerStatus, "absent");
+	assert.equal(resolved.configPath, layout.legacyConfig);
+	assert.equal(state.resolveBridgeConfigPath(layout.options), layout.legacyConfig);
+
+	assert.equal(existsSync(layout.pointer), false, "resolving is a read: no pointer is deduced here");
+	assert.deepEqual(tree(layout.home), before, "no pointer, no lock and no directory are left behind");
+});
+
+test("S7: a pointer that cannot be used falls back to the legacy JSON instead of throwing", () => {
+	const layout = caseLayout();
+
+	writeFile(layout.pointer, "not json at all");
+	assert.equal(state.resolveBridgeConfigPath(layout.options), layout.legacyConfig, "malformed JSON");
+	assert.equal(state.resolveStateLayout(layout.options).pointerStatus, "unparseable");
+
+	writeFile(layout.pointer, JSON.stringify({ version: state.POINTER_VERSION }));
+	assert.equal(state.resolveBridgeConfigPath(layout.options), layout.legacyConfig, "a pointer with no stateDir has nothing to obey");
+
+	// A pointer path occupied by a directory: unreadable, and still not fatal.
+	const blocked = caseLayout();
+	mkdirSync(blocked.pointer, { recursive: true });
+	assert.equal(state.resolveBridgeConfigPath(blocked.options), blocked.legacyConfig, "unreadable pointer");
+	assert.equal(state.resolveStateLayout(blocked.options).pointerStatus, "unparseable");
+	assert.equal(state.describeState(blocked.options).pointerStatus, "unparseable", "the report agrees with the resolver");
+
+	// A reader that fails outright is the same case, never an exception: a broken
+	// pointer must not be able to keep Pi from booting.
+	const throws = { ...layout.options, read: () => { throw new Error("EACCES: permission denied"); } };
+	assert.equal(state.resolveBridgeConfigPath(throws), layout.legacyConfig);
+});
+
+// ---------------------------------------------------------------------------
 // Startup wiring (T2a)
 // ---------------------------------------------------------------------------
 

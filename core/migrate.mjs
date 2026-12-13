@@ -56,9 +56,17 @@ import {
 	symlinkSync,
 	writeFileSync,
 } from "node:fs";
-import { basename, dirname, isAbsolute, join, relative } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 
-import { canonicalStateDir } from "./state.mjs";
+import {
+	CANONICAL_STATE_DIR,
+	LEGACY_CONFIG_PATH,
+	LEGACY_STATE_DIR,
+	canonicalStateDir,
+	readLegacyConfig,
+	repointStateDir,
+	samePath,
+} from "./state.mjs";
 
 // ---------------------------------------------------------------------------
 // The shape of the layout
@@ -509,4 +517,124 @@ export async function copyStateLayout(options = {}) {
 		return failed("marker-unremovable", `could not mark ${to} as complete: ${err?.message ?? String(err)}`);
 	}
 	return { ...report, status: "ok" };
+}
+
+// ---------------------------------------------------------------------------
+// Turning the migration on (T2b3, S15, L19, L22, L23)
+// ---------------------------------------------------------------------------
+
+/**
+ * Rewrite `relayBin` and `warpBin` from the legacy directory into the new
+ * directory, ONLY after `copyStateLayout` has been verified (T2b3 obligation 3).
+ * External paths (a custom binary outside `fromDir`) are left alone.
+ */
+function rewriteMigratedBins(config, fromDir, toDir) {
+	const next = { ...config };
+	const bases = [canonicalStateDir(fromDir), resolve(fromDir)];
+	for (const key of ["relayBin", "warpBin"]) {
+		const raw = next[key];
+		if (typeof raw !== "string" || raw.trim() === "") continue;
+		const candidates = [canonicalStateDir(raw), resolve(raw)];
+		let rewritten;
+		for (const base of bases) {
+			for (const candidate of candidates) {
+				const rel = relative(base, candidate);
+				if (rel && !rel.startsWith("..") && !isAbsolute(rel)) {
+					rewritten = join(toDir, rel);
+					break;
+				}
+			}
+			if (rewritten) break;
+		}
+		if (rewritten) next[key] = rewritten;
+	}
+	return next;
+}
+
+/**
+ * S15.6 + L22: the live per-IP ledger is a sibling of the legacy state
+ * directory (`~/.pi/agent/pi-free-bridge-quota.json`), so walking `fromDir` never
+ * sees it. Carry it into `<toDir>/quota-ledger.json` and discard a torn copy
+ * instead of failing the migration.
+ */
+async function copySiblingLedger(legacyLedgerPath, toDir, io) {
+	if (!legacyLedgerPath || !existsSync(legacyLedgerPath)) {
+		return { status: "absent", discarded: false };
+	}
+	const target = join(toDir, "quota-ledger.json");
+	const written = await copyFileAtomic(legacyLedgerPath, target, io);
+	if (!written.ok) {
+		rmSync(target, { force: true });
+		return { status: "restarted", discarded: true, path: target, reason: written.reason };
+	}
+	const parsed = readLedgerCopy(target);
+	if (!parsed.ok) {
+		rmSync(target, { force: true });
+		return { status: "restarted", discarded: true, path: target, reason: parsed.reason };
+	}
+	return { status: "copied", discarded: false, path: target };
+}
+
+/**
+ * Migrate a legacy state layout into the canonical directory (T2b3, S15).
+ *
+ * 1. Fast no-op when the pointer already names the canonical directory.
+ * 2. Under the pointer lock: copy `from` → `to` via `copyStateLayout`.
+ * 3. Carry the sibling per-IP quota ledger into `<to>/quota-ledger.json`,
+ *    discarding a torn copy without failing.
+ * 4. Re-read the legacy JSON at migration time (`L19` obligation 2), rewrite
+ *    `relayBin` / `warpBin` to the new paths only after verified copy, and
+ *    write the pointer last (`repointStateDir`).
+ *
+ * Never deletes anything in the legacy layout and never signals the relay.
+ */
+export async function migrateLegacyState(options = {}) {
+	const targetStateDir = canonicalStateDir(options.canonicalStateDir ?? CANONICAL_STATE_DIR);
+	const legacyConfigPath = options.legacyConfigPath ?? LEGACY_CONFIG_PATH;
+	const legacyStateDirDefault = canonicalStateDir(options.legacyStateDir ?? LEGACY_STATE_DIR);
+	const legacyLedgerPath = options.legacyLedgerPath ?? join(dirname(legacyStateDirDefault), "pi-free-bridge-quota.json");
+	const io = {
+		rename: options.rename ?? renameSync,
+		sleep: options.sleep ?? defaultSleep,
+	};
+	const copyFn = options.copy ?? copyStateLayout;
+
+	return repointStateDir(
+		targetStateDir,
+		async ({ stateDir: fromDir }) => {
+			const from = canonicalStateDir(fromDir);
+			const to = canonicalStateDir(targetStateDir);
+			if (samePath(from, to)) {
+				return { ok: true, config: readLegacyConfig(legacyConfigPath).config };
+			}
+			if (!existsSync(from)) {
+				return { ok: false, phase: "source-missing", code: "source-missing", reason: `${from} does not exist` };
+			}
+
+			const copyResult = await copyFn({ from, to, rename: io.rename, sleep: io.sleep });
+			if (copyResult?.status !== "ok") {
+				return {
+					ok: false,
+					phase: "copy",
+					code: copyResult?.code ?? "copy-failed",
+					reason: copyResult?.reason ?? "state copy failed",
+					copy: copyResult,
+				};
+			}
+
+			const siblingLedger = await copySiblingLedger(legacyLedgerPath, to, io);
+			// L19 obligation 2: re-read the legacy JSON at migration time instead of
+			// trusting the snapshot the bootstrap took.
+			const freshConfig = readLegacyConfig(legacyConfigPath).config;
+			const nextConfig = rewriteMigratedBins(freshConfig, from, to);
+
+			return {
+				ok: true,
+				config: nextConfig,
+				copy: copyResult,
+				ledger: siblingLedger,
+			};
+		},
+		options,
+	);
 }
