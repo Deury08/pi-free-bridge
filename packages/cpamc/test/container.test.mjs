@@ -94,3 +94,15 @@ test("S14: the entrypoint spawns the three pieces and follows CPAMC's lifetime",
 	assert.match(entrypoint, /cpamc\.on\("exit"/, "the container lives and dies with CPAMC");
 	assert.match(entrypoint, /RELAY_QUOTA_PATH/, "the quota ledger stays on the volume");
 });
+
+// Measured: a container whose relay ran with WARP off was rate-limited by the
+// upstream on every free model, while the same model worked through a relay
+// that exited through WARP. The in-container relay has its own WARP on loopback,
+// so the mode has to be pinned at spawn or the whole point of shipping WARP is
+// lost — there is no Pi menu inside the container to turn it on later.
+test("S14: the in-container relay exits through the WARP the image ships", () => {
+	const entrypoint = readFileSync(join(root, "docker-entrypoint.mjs"), "utf8");
+	assert.match(entrypoint, /PI_FREE_BRIDGE_WARP_MODE/, "the relay's warp mode is set at spawn");
+	assert.match(entrypoint, /PI_FREE_BRIDGE_WARP_MODE:\s*process\.env\.PI_FREE_BRIDGE_WARP_MODE\s*\?\?\s*"auto"/,
+		"and defaults to auto, so an unconfigured container still uses its WARP");
+});

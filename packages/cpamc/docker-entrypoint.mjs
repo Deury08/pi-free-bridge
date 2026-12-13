@@ -62,6 +62,12 @@ const relay = spawnForwarded(process.execPath, [plan.relayScript], {
 	// stdin is closed from the start, so without this the relay exits on boot.
 	PI_FREE_BRIDGE_RELAY_PORT: String(plan.relayPort),
 	RELAY_STDIN_LIFETIME: "off",
+	// Which egress the relay uses. Measured: with WARP off, every free model was
+	// rate-limited by the upstream on the container's own address, while the same
+	// model worked through a relay exiting via WARP. The image ships a WARP on
+	// loopback for exactly this, and there is no menu inside the container to
+	// switch it on later, so the default has to be the useful one.
+	PI_FREE_BRIDGE_WARP_MODE: process.env.PI_FREE_BRIDGE_WARP_MODE ?? "auto",
 	RELAY_QUOTA_PATH: join(plan.stateDir, "quota-ledger.json"),
 });
 
