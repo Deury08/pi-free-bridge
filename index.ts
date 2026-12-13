@@ -239,9 +239,13 @@ const ACTIVATION_KEY = Symbol.for("pi-free-bridge:activation");
  *
  *  The repair below is append-only and idempotent: it never removes, reorders
  *  or rewrites an existing entry, and never touches any other settings key. */
+/** `absent` is not a failure. A host without `pi` installed has no
+ *  settings.json, and that is the normal state for the extension there (#40).
+ *  Callers stay silent on it and must never create the file or its parent. */
 export type EnabledPatternResult =
 	| { status: "unchanged" }
 	| { status: "added"; text: string; previousCount: number }
+	| { status: "absent" }
 	| { status: "malformed"; reason: string };
 
 function stripBom(text: string): string {
@@ -415,6 +419,11 @@ export function repairEnabledModels(settingsPath: string = SETTINGS_PATH): Enabl
 	try {
 		raw = readFileSync(settingsPath, "utf-8");
 	} catch (err) {
+		// A missing file is not a broken one. Pi is not installed on every host
+		// that loads this extension, so ENOENT — including a missing `~/.pi/agent`
+		// parent, which raises the same code — is reported as absence and never
+		// repaired by creating anything (#40).
+		if ((err as { code?: string }).code === "ENOENT") return { status: "absent" };
 		return { status: "malformed", reason: `could not read ${settingsPath}: ${(err as Error).message}` };
 	}
 
@@ -1524,6 +1533,9 @@ export default async function (pi: ExtensionAPI) {
 	// See ensureEnabledPattern for why this cannot fix the running session.
 	// The kill switch lives inside repairEnabledModels, not here, so every caller
 	// is covered.
+	// `absent` is deliberately silent (#40). A host without Pi installed has no
+	// settings file, so there is no scope to repair and nothing is broken. An
+	// error line for the normal state only trains people to ignore errors.
 	const scope = repairEnabledModels();
 	if (scope.status === "added") {
 		console.error(
@@ -2447,21 +2459,33 @@ export default async function (pi: ExtensionAPI) {
 					`  scope:      repaired — appended "${SCOPE_PATTERN}" to enabledModels ` +
 						`(${result.previousCount} -> ${result.previousCount + 1} entries)`,
 				);
+			} else if (result.status === "absent") {
+				// Nothing is broken on a host that has no Pi installation: there is no
+				// settings file and no picker to scope. Report the absence as a fact,
+				// with no repair advice — the "repair" would be to create a file this
+				// host has no use for.
+				lines.push(`  scope:      not applicable — ${SETTINGS_PATH} does not exist`);
+				lines.push("              no Pi installation on this host, so there is no picker to scope");
 			} else {
 				lines.push(`  scope:      FAILED — ${result.reason}`);
 				lines.push(`              edit ${SETTINGS_PATH} by hand and add "${SCOPE_PATTERN}"`);
 			}
 
-			lines.push(
-				"",
-				"  Pi resolves the picker scope once at startup and never re-reads",
-				"  settings.json, so any change here applies on the next Pi launch.",
-				"",
-				`  If the models still do not appear, run:`,
-				`    pi -p --model ${PROVIDER}/deepseek-v4.1-flash-free "Reply with exactly: OK"`,
-				"  A non-zero exit or a non-OK reply is a gate or session-id problem,",
-				"  not a scope problem — see the \"Relay status\" menu item.",
-			);
+			// The picker advice below only makes sense when a picker exists. On a
+			// host without Pi there is no launch to restart and no `pi` to run the
+			// probe with, so both instructions would be unfollowable (#40).
+			if (result.status !== "absent") {
+				lines.push(
+					"",
+					"  Pi resolves the picker scope once at startup and never re-reads",
+					"  settings.json, so any change here applies on the next Pi launch.",
+					"",
+					`  If the models still do not appear, run:`,
+					`    pi -p --model ${PROVIDER}/deepseek-v4.1-flash-free "Reply with exactly: OK"`,
+					"  A non-zero exit or a non-OK reply is a gate or session-id problem,",
+					"  not a scope problem — see the \"Relay status\" menu item.",
+				);
+			}
 
 			ctx.ui.notify(lines.join("\n"), result.status === "malformed" ? "error" : "info");
 		},
