@@ -78,6 +78,13 @@ instalar y actualizar binarios localmente, como Pi.
 **S15 — La migración copia, cambia el puntero y no toca el relay que está corriendo.**
 
 > «copiar y escribir la neva ruta en el archivo asi en la nueva corrida todos toman la nueva ruta»
+**S16 — El menú de CPAMC es un plugin nativo, con sólo las acciones del puente.**
+El dueño eligió (L36) un plugin Go `c-shared` que aporta una entrada en el Management Center de CPAMC.
+Alcance cerrado: estado del relay, reciclar WARP, modo de WARP y diagnóstico. **No** instala ni actualiza
+binarios —en el contenedor el binario es la imagen— ni expone rutas desde el host. El plugin habla con el
+relay del contenedor por HTTP en `127.0.0.1:8788` y con nada más. Como corre dentro del proceso, un pánico
+suyo se lleva CPAMC: eso se documenta, no se esconde.
+
 
 1. **Copiar, no mover.** `~/.pi/agent/pi-free-bridge/` se copia al `stateDir` nuevo. El layout
 viejo queda intacto: es la red de seguridad.
@@ -265,7 +272,7 @@ No tienen código de migración, así que no pueden dejar la máquina a medias.
 | T6 | Alias `GET /v1/models` en el relay, para que los clientes OpenAI-compatible encuentren el catálogo. | S13 | inline | hecho — 450/450. `GET /v1/models` cae en la misma rama que `/models`; el test fija que las dos rutas responden el mismo catálogo. |
 | T7 | Modelo de acciones compartido: estado, reciclar WARP, modo, diagnóstico; sin sockets, y con los avisos tal como los da el relay. | S4, L33, L34, L35 | inline | hecho — `core/menu.mjs` + 11 tests. Core 120/120. |
 | T8 | opencode: parte TUI del plugin, con menú real (`ui.dialog.select`), `/relay` y entrada en paleta, sobre `core/menu.mjs`. | S4, L34 | writer | pendiente |
-| T9 | CPAMC: la superficie que elija el dueño (plugin Go con entrada de menú, página sidecar del relay, o fork del panel). Bloqueado por esa decisión. | S4, L35 | writer | bloqueado |
+| T9 | CPAMC: plugin Go `c-shared` con entrada de menú en el Management Center (estado, reciclar WARP, modo, diagnóstico) sobre `core/menu.mjs`. | S16, L35, L36 | writer | pendiente |
 
 
 ### Cobertura: por qué T1 se parte y qué se puede probar
@@ -913,3 +920,12 @@ entrada de menú, y el sidecar como las manos**. Pero el costo real es un compon
 Mientras tanto, lo que ya está hecho y no depende de esta decisión: `core/menu.mjs`, el modelo de
 acciones compartido —estado, reciclar WARP, modo, diagnóstico— con 11 tests y sin abrir un socket en
 ninguno. Es lo que opencode va a dibujar con diálogos, y lo que un plugin de CPAMC expondría.
+
+**L36** — Decisión del dueño sobre el menú de CPAMC: **plugin Go dentro del panel**. Se le explicó el
+costo (componente nuevo, compilar `c-shared` para `linux/amd64`, `plugins.enabled: true`, código nativo en
+proceso que puede tumbar el gateway, y seguir el SDK v8 en cada actualización) y el límite de las otras
+tres: la página del relay no alcanza el loopback del contenedor; forkear el panel no llega al relay sin un
+proxy del lado servidor, o sea sin un plugin igual; y CPAMC nativo deja de ser contenedor.
+
+Queda escrito como **S16** con el alcance cerrado: estado, reciclar WARP, modo y diagnóstico. Instalar
+binarios no entra.
