@@ -1097,6 +1097,27 @@ que ya se distribuía, mudado de lugar, no lógica nueva), y la máquina de esta
 contrato con reglas propias (S10 trae 12 reglas, S15 copia y repunta). Cortarlas por commit dejaría
 PRs que no se pueden probar solos. El resto sí entra en el presupuesto.
 
-Regla de orden: los arreglos de `isues` (`#38`, `#41`, `#40`, `#39`, probe de 429) van **primero**; esta
-cadena se rebasa una sola vez sobre un master que ya los tiene, porque tocan `relay.mjs` en arranque y
-stdin, región distinta a la mía pero mismo archivo.
+Regla de orden — **corregida por medición, no por preferencia**: esta cadena va **primero**. La otra
+sesión no puede aterrizar `isues` antes porque su rama está apilada sobre mi commit `361f6fb`: contra
+`origin/master` sus unidades no forman un parche. Verificado acá, no aceptado de palabra:
+
+| Medición | `origin/master` | Esta rama |
+|---|---|---|
+| líneas de `index.ts` | 5.280 | 2.374 |
+| `core/relay.mjs` | no existe | existe |
+| `republishRegistration`, `activationState` | 0 | presentes |
+
+Cuatro de sus seis unidades tocan `index.ts` y se escribieron contra esta estructura. "Sus arreglos
+primero" habría significado reescribirlos contra un `index.ts` de 5.280 líneas y perder la procedencia
+de sus pruebas y de dos revisiones nativas. Eso es una reescritura, no un rebase.
+
+Entonces: mi cadena aterriza primero, y `isues` viene después como su propia cadena sobre el master
+nuevo (seis unidades de arreglo, ~1.100 líneas, ya revisada). `d56039b` (#39) *podría* ir sola contra
+master, pero se descarta: lo único que destraba es sacar `RELAY_STDIN_LIFETIME=off` del contenedor, y no
+vale una revisión nueva ni un corte extra. La variable se saca cuando aterrice `isues`.
+
+Reparto de regiones confirmado con medición (`git diff -U0`, cero solapamiento): `relay.mjs` es de la
+otra sesión en el import de `node:crypto`, `stdinIsLiveLease`, `armStdinLifetime` y la decisión de stdin
+en `startServer` (~4875-4929), y mía en `loadPanel`, `panelDeps`, `startPanelDoor`, la ruta `/panel` y el
+enganche de `RELAY_PANEL_PORT` (~5084). El camino del panel no lee stdin en ningún punto: 0 ocurrencias,
+porque el lease del #39 se decide desde el descriptor y un segundo lector haría mentir esa medición.
