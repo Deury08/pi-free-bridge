@@ -26,6 +26,12 @@ T1 — `relay.mjs`: per-model MIME allowlist derived from the catalog, plus its 
 
 T2 — `relay.mjs`: bound that catalog read with a short deadline, failing open on expiry (S4). No commit.
 
+T3 — `relay.mjs`: let `relayCatalog` take an optional `signal` (defaulting to `undefined`, so the
+`/models` and `/v1/models` routes keep their exact behaviour), and abort the catalog read when the
+deadline expires, so a stalled catalog stops holding a socket. No commit. Caching is deliberately
+out of scope: a stale allowlist would refuse valid traffic, which is the one failure this guard must
+never produce.
+
 ## Log
 
 L1 — the owner's request, verbatim: "Y LO DE LAS IMAGENES VER QUE PODEMOS TRAER , SI ES POR MODELO ETC"
@@ -35,6 +41,13 @@ by `deepseek-v4.1-flash-free` (declares gif) with 200 and rejected by `nemotron-
 (declares only png and jpeg) with `415 Unsupported Media Type`. A real 64x64 PNG is accepted by
 `nemotron-3.5-super-vl-free`. `flint-v1.1-free`, which declares text only, accepts a PNG without
 refusing it: the reverse direction is not enforced upstream.
+
+L5 — the review approved with five advisory findings and burned its authority. One refuted from code
+(relay.mjs:4642 flattens `input: modalities.input`), one resolved by the other agent reading
+`relayCatalog`'s body: it cannot reject, every failure is a `return`, so no call-site catch is needed and
+S3 holds on the rejection axis by construction. Three were one real defect: no `AbortSignal`, no cache,
+no socket timeout, so the deadline bounds the client's wait and not the server's work. T3 covers the
+abort; caching stays out for the reason above.
 
 L4 — the other agent reviewed T1 and asked for two things before it ships, both accepted. A bounded catalog
 deadline (S4), because it is the only new failure mode the unit introduces. And a paid native review, because

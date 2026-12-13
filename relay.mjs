@@ -4662,11 +4662,26 @@ export function freeCatalog(payload) {
 /** Ask the vendor for its catalog and answer with the free tier — or with a
  *  READABLE failure. An unreachable vendor, a 429 or a dead tunnel must never
  *  look like "this service has no free models": those are different facts and
- *  the extension renders them differently. */
-export async function relayCatalog(config) {
+ *  the extension renders them differently.
+ *
+ *  `signal` is optional and belongs to the caller: the MIME guard passes its own
+ *  so a read that outlived its deadline can be cancelled (S4), while the
+ *  `/models` routes pass none and keep exactly the request they always sent.
+ *
+ *  Every failure here is a `return`, not a throw — an aborted fetch lands in the
+ *  same `catch` below and becomes `{ ok: false }` like any other unreachable
+ *  catalog. That is why cancelling this read can never introduce a new branch
+ *  in the fail-open path (S3). */
+export async function relayCatalog(config, signal = undefined) {
 	const url = toUpstreamUrl(config.upstream, "/models");
 	try {
-		const response = await fetch(url, { method: "GET", headers: egressHeaders(config) });
+		const response = await fetch(url, {
+			method: "GET",
+			headers: egressHeaders(config),
+			// Only a caller that asked for cancellation sends a signal; the routes
+			// that did not keep today's init object exactly.
+			...(signal === undefined ? {} : { signal }),
+		});
 		if (!response.ok) {
 			return {
 				ok: false,
@@ -4893,11 +4908,22 @@ const CATALOG_DEADLINE_MS = 1500;
  *  The read is never abandoned: `Promise.race` attaches its handlers as soon as
  *  it is called, so a catalog that resolves or rejects after the deadline is
  *  consumed instead of surfacing as an unhandled rejection, and the timer is
- *  cleared on both outcomes so no floating timer can outlive the request. */
-async function withinDeadline(work, ms) {
+ *  cleared on both outcomes so no floating timer can outlive the request.
+ *
+ *  `onExpiry`, when given, is called as the deadline wins — the moment the
+ *  caller's work stops being waited for — so that work can actually be
+ *  cancelled instead of merely ignored (T3). It is never called when `work`
+ *  settles first.
+ */
+async function withinDeadline(work, ms, onExpiry) {
 	let timer;
 	const deadline = new Promise((resolve) => {
-		timer = setTimeout(resolve, ms, undefined);
+		timer = setTimeout(() => {
+			resolve(undefined);
+			// After the resolve: the race is already decided, so the hook cannot
+			// change its outcome, only end the work nobody is waiting for.
+			if (typeof onExpiry === "function") onExpiry();
+		}, ms);
 	});
 	try {
 		return await Promise.race([work, deadline]);
@@ -4999,15 +5025,29 @@ export function undeclaredImageRefusal(mimes, accepted, model) {
  *  text traffic keeps exactly one outbound call (S2). A catalog that cannot be
  *  read, an unknown model, and a model that declares no image MIME all let the
  *  request through untouched (S3), and so does a read that outlives
- *  `CATALOG_DEADLINE_MS` (S4). */
+ *  `CATALOG_DEADLINE_MS` (S4).
+ *
+ *  The read carries a controller of its own, created here: one per request,
+ *  never shared, because a module-scoped one would let this request's expiry
+ *  cancel another request's read — a fail-open that only shows under load. */
 async function refuseUndeclaredImage(body, config) {
 	const attached = attachedImageMimes(body);
 	if (attached.length === 0) return undefined;
 	const model = body && typeof body.model === "string" ? body.model : undefined;
-	const accepted = catalogImageMimes(
-		await withinDeadline(relayCatalog(config), CATALOG_DEADLINE_MS),
-		model,
-	);
+	const controller = new AbortController();
+	let catalog;
+	try {
+		catalog = await withinDeadline(relayCatalog(config, controller.signal), CATALOG_DEADLINE_MS, () =>
+			controller.abort(),
+		);
+	} finally {
+		// Released either way: the deadline aborts a read that outlived it, and a
+		// settled read is finished with its socket already. Aborting a fetch that
+		// answered is a no-op, and an aborted one is a `return` inside
+		// relayCatalog, so nothing here can throw.
+		controller.abort();
+	}
+	const accepted = catalogImageMimes(catalog, model);
 	const refusal = undeclaredImageRefusal(attached, accepted, model);
 	if (!refusal) return undefined;
 	// The MIME is not a body, a header, a key or a model name, so it is the only
