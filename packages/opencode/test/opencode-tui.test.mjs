@@ -63,8 +63,9 @@ test("opencode gets one command, in the palette and on the slash menu", async ()
 	assert.equal(commands.length, 1, "and it carries exactly one command");
 	const [command] = commands;
 	assert.equal(command.palette, true, "the command shows up in the palette");
-	assert.equal(command.slash.name, COMMAND.slash, "and answers the slash name");
-	assert.equal(command.slash.name, "relay", "which is /relay");
+	assert.equal(command.slash.name, COMMAND.slash.name, "and answers the slash name");
+	assert.equal(command.slash.name, "free-bridge", "which is /free-bridge, the same word as Pi");
+	assert.ok(command.slash.aliases.includes("relay"), "and keeps /relay as an alias");
 	assert.equal(typeof command.run, "function", "and it can be dispatched");
 });
 

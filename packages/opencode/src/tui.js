@@ -16,13 +16,16 @@
 
 import { menuActions, menuAction, runMenuAction } from "../../../core/menu.mjs";
 
-/** The slash command and palette entry, in one place so the test can pin it. */
+/** The slash command and palette entry, in one place so the test can pin it.
+ *  The name matches Pi's `free-bridge` command: the same word opens the same
+ *  menu in both hosts, which is the whole point of the shared action model.
+ *  `relay` stays as an alias so anyone who learned the old spelling keeps it. */
 export const COMMAND = {
 	id: "pi-free-bridge.relay",
 	title: "Puente",
 	description: "Estado del relay, reciclar WARP, modo de WARP y diagnóstico",
 	group: "Pi Free Bridge",
-	slash: "relay",
+	slash: { name: "free-bridge", aliases: ["relay"] },
 };
 
 /** Turn the action model into dialog options. Pure, so it can be tested without
@@ -110,7 +113,7 @@ export const plugin = {
 					description: COMMAND.description,
 					group: COMMAND.group,
 					palette: true,
-					slash: { name: COMMAND.slash },
+					slash: { ...COMMAND.slash },
 					run: () => {
 						void openMenu(context.ui);
 					},
