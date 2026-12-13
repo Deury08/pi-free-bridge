@@ -11,16 +11,16 @@
 // when a host calls `ensureRelay`/`startRelay`, and it is the same `relay.mjs`
 // the Pi extension has always used (S1, S2, S3).
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { connect as netConnect } from "node:net";
 import { homedir } from "node:os";
-import { delimiter, dirname, join } from "node:path";
+import { basename, delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 // The pointer that says where the state (and therefore the live config) is
 // (T2a, S10). Importing it is one-way: `core/state.mjs` imports no sibling, so
 // this cannot pull the relay lifecycle into the module every adapter loads first.
-import { resolveBridgeConfigPath, resolveStateLayout } from "./state.mjs";
+import { LEGACY_CONFIG_PATH, POINTER_PATH, readPointer, resolveBridgeConfigPath, resolveStateLayout, samePath } from "./state.mjs";
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -46,14 +46,25 @@ const FALLBACK_USER_AGENT = "opencode/1.19.3 ai-sdk/provider-utils/4.0.23 runtim
 
 /** The live config file (T2b2, S7, S15 rule 5): `~/.pi/agent/pi-free-bridge.json`
  *  while the pointer names the legacy layout — the compatibility read S7 keeps —
- *  and `<stateDir>/config.json` otherwise. A missing or broken pointer falls back
+ *  or while an adopted running relay is still reading the legacy layout, and
+ *  `<stateDir>/config.json` otherwise. A missing or broken pointer falls back
  *  to the legacy path inside the resolver, so this never throws and never names a
  *  directory nobody prepared.
  *
  *  It is a function, not a constant, because the pointer decides and no path may
  *  be deduced here (S10). The name is the one every caller and every message
  *  already uses. */
-export const BRIDGE_CONFIG_PATH = resolveBridgeConfigPath;
+export const BRIDGE_CONFIG_PATH = (options = undefined) => {
+	if (options !== undefined) return resolveBridgeConfigPath(options);
+	const layout = resolveStateLayout();
+	// S15.5: if this process adopted a running relay whose ledger is still in
+	// the legacy location while the pointer already points to canonical, write
+	// where the running relay reads until it restarts.
+	if (relayState?.mode === "reused" && relayState.adoptedLegacyConfig && layout.source === "canonical") {
+		return LEGACY_CONFIG_PATH;
+	}
+	return layout.configPath;
+};
 
 /** Models the surface advertises but cannot serve over chat/completions:
  *  400 ModelProtocolUnsupported on /inference/v1, 403 on /messages (HANDOFF D5). */
@@ -92,17 +103,40 @@ export function readBridgeConfig() {
 
 /** Merge a patch into the persisted config. One writer for every key, so the
  *  relay, the wire mode and `warpBin` can never clobber each other's fields.
+ *  When the target file IS the canonical pointer (S11.9, L23), `version` and
+ *  `stateDir` are preserved and the write is an atomic rename so readers
+ *  without a lock never observe a torn pointer.
  *  @param {BridgeConfig} patch
  *  @returns {boolean} whether the file was written. */
 export function writeBridgeConfig(patch) {
 	const path = BRIDGE_CONFIG_PATH();
-	const merged = { ...readBridgeConfig(), ...patch };
+	const current = readBridgeConfig();
+	const layout = resolveStateLayout();
+	const isPointerFile =
+		samePath(path, POINTER_PATH) ||
+		(layout.source === "canonical" && samePath(path, layout.configPath));
+
+	let merged;
+	if (isPointerFile) {
+		const ptr = readPointer({ path });
+		const { version: _v, stateDir: _s, ...fields } = patch ?? {};
+		const version = ptr.pointer?.version ?? current.version ?? 1;
+		const stateDir = ptr.stateDir ?? current.stateDir ?? layout.stateDir;
+		merged = { ...current, ...fields, version, stateDir };
+	} else {
+		merged = { ...current, ...patch };
+	}
+
+	const stagingFile = `${path}.${process.pid}.tmp`;
 	try {
-		writeFileSync(path, `${JSON.stringify(merged, null, 2)}\n`, "utf-8");
+		writeFileSync(stagingFile, `${JSON.stringify(merged, null, 2)}\n`, "utf-8");
+		renameSync(stagingFile, path);
 		return true;
 	} catch (err) {
 		console.error(`pi-free-bridge: could not write ${path}: ${err.message}`);
 		return false;
+	} finally {
+		rmSync(stagingFile, { force: true });
 	}
 }
 
@@ -365,6 +399,7 @@ function detachRelayHandles(child) {
  *  @param {RelayOptions} options
  *  @returns {Record<string, string | undefined>} */
 export function relayEnv(options) {
+	const layout = resolveStateLayout();
 	/** @type {Record<string, string | undefined>} */
 	const env = {
 		...process.env,
@@ -376,6 +411,10 @@ export function relayEnv(options) {
 		// is a real env override (absolute precedence preserved, by design).
 		RELAY_CONFIG_PATH: BRIDGE_CONFIG_PATH(),
 	};
+
+	if (layout.source === "canonical" && !process.env.RELAY_QUOTA_PATH) {
+		env.RELAY_QUOTA_PATH = join(layout.stateDir, "quota-ledger.json");
+	}
 
 	// The relay must never inherit a stale proxy URL from process.env: clear it
 	// first, then set only the target this process actually resolved.
@@ -426,7 +465,11 @@ async function startRelay(options, key) {
 	const probe = await probeRelay(options.port);
 
 	if (probe === "healthy") {
-		return { key, url, mode: "reused" };
+		const health = await fetchRelayHealth(options.port);
+		const adoptedLegacyConfig =
+			typeof health?.quotaLedger?.path === "string" &&
+			basename(health.quotaLedger.path) === "pi-free-bridge-quota.json";
+		return { key, url, mode: "reused", adoptedLegacyConfig };
 	}
 	if (probe === "foreign") {
 		// S26: a foreign service on the port is a hard error with actionable text.
@@ -614,6 +657,9 @@ export async function ensureRelay(options) {
 		const health = await fetchRelayHealth(options.port);
 		if (health) {
 			if (health.warpMode === warpMode) {
+				relayState.adoptedLegacyConfig =
+					typeof health?.quotaLedger?.path === "string" &&
+					basename(health.quotaLedger.path) === "pi-free-bridge-quota.json";
 				return { url: relayState.url, mode: relayState.mode };
 			}
 			relayState = undefined;
@@ -749,6 +795,7 @@ export function describeRelay() {
  * @property {number} [warpRecycles]
  * @property {number} [warpResends]
  * @property {number} [localParkedForMs]
+ * @property {{ path?: string }} [quotaLedger]
  */
 
 /** The relay's `/health` payload, or undefined when it is not answering.
@@ -780,6 +827,12 @@ export async function fetchRelayHealth(port) {
 			warpResends: typeof payload.warpResends === "number" ? payload.warpResends : undefined,
 			localParkedForMs:
 				typeof payload.localParkedForMs === "number" ? payload.localParkedForMs : undefined,
+			quotaLedger:
+				payload.quotaLedger && typeof payload.quotaLedger === "object" && !Array.isArray(payload.quotaLedger)
+					? {
+							path: typeof payload.quotaLedger.path === "string" ? payload.quotaLedger.path : undefined,
+						}
+					: undefined,
 		};
 	} catch {
 		return undefined;
@@ -952,6 +1005,11 @@ async function fetchDirectCatalog(signal) {
 
 export const WARP_INSTALL_DIR = join(homedir(), ".pi", "agent", "pi-free-bridge", "warp");
 
+/** Resolved WARP install directory from the active pointer (`<stateDir>/warp`). */
+export function resolveWarpInstallDir(options = {}) {
+	return join(resolveStateLayout(options).stateDir, "warp");
+}
+
 export const WARP_DEFAULT_PORT = 8789;
 const WARP_DEFAULT_HEALTH_PATH = "/health";
 const WARP_START_TIMEOUT_MS = 5000;
@@ -1030,7 +1088,7 @@ function buildWarpTarget(host, port, healthPath, source) {
 
 /** warp-minimal's own config file, in its canonical install directory. */
 export function warpConfigPath() {
-	return join(WARP_INSTALL_DIR, "config.json");
+	return join(resolveWarpInstallDir(), "config.json");
 }
 
 /** Resolve the target from warp-minimal's shared config file. The file is
@@ -1088,7 +1146,7 @@ let warpConfigWarned = false;
 
 /** OS-adapted canonical install path used by the WARP menu. */
 export function warpInstallPath() {
-	return join(WARP_INSTALL_DIR, process.platform === "win32" ? "warp-minimal.exe" : "warp-minimal");
+	return join(resolveWarpInstallDir(), process.platform === "win32" ? "warp-minimal.exe" : "warp-minimal");
 }
 
 /** Resolve the warp-minimal binary. Precedence: explicit env override, then the
@@ -1121,13 +1179,13 @@ export function resolveWarpBin() {
  *  thing that knows which pid belongs to us after the session that spawned it is
  *  gone: the proxy is detached on purpose, and its `/health` has no pid. */
 function warpProcessPath() {
-	return join(WARP_INSTALL_DIR, "warp-process.json");
+	return join(resolveWarpInstallDir(), "warp-process.json");
 }
 
 export function recordWarpProcess(pid, bin, now = Date.now()) {
 	if (typeof pid !== "number" || !Number.isFinite(pid)) return;
 	try {
-		mkdirSync(WARP_INSTALL_DIR, { recursive: true });
+		mkdirSync(resolveWarpInstallDir(), { recursive: true });
 		writeFileSync(warpProcessPath(), `${JSON.stringify({ pid, bin, spawned_at: now })}\n`, "utf-8");
 	} catch {
 		// A record that cannot be written must not break starting the proxy.
@@ -1486,6 +1544,11 @@ export async function ensureWarp() {
 
 export const RELAY_INSTALL_DIR = join(homedir(), ".pi", "agent", "pi-free-bridge", "bin");
 
+/** Resolved relay binary install directory from the active pointer (`<stateDir>/bin`). */
+export function resolveRelayInstallDir(options = {}) {
+	return join(resolveStateLayout(options).stateDir, "bin");
+}
+
 /** Published asset name per `<platform>/<arch>`. These are the exact strings
  *  release v0.4.0 published; a wrong name is a 404 the reader cannot tell
  *  apart from an unsupported machine, so this map never guesses. */
@@ -1540,7 +1603,7 @@ export function isVersionedRelayBinName(path) {
  *  @param {RelayCommandDeps} [deps]
  *  @returns {RelayCommand | undefined} */
 export function resolveRelayCommand(deps = {}) {
-	const dir = deps.dir ?? RELAY_INSTALL_DIR;
+	const dir = deps.dir ?? resolveRelayInstallDir();
 	const read = deps.read ?? readBridgeConfig;
 	const exists = deps.exists ?? existsSync;
 	const bunPath = deps.bunPath ?? resolveBunPath;

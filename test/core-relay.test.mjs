@@ -14,6 +14,7 @@
 // module's own module-level paths are therefore asserted against that directory.
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -30,12 +31,14 @@ for (const name of [
 	"PI_FREE_BRIDGE_RELAY_PORT",
 	"PI_FREE_BRIDGE_WARP_BIN",
 	"PI_FREE_BRIDGE_WARP_MODE",
+	"RELAY_QUOTA_PATH",
 	"RELAY_WIRE_MODE",
 ]) {
 	delete process.env[name];
 }
 
 const core = await import("../core/relay.mjs");
+const state = await import("../core/state.mjs");
 
 test.after(() => {
 	rmSync(scratch, { recursive: true, force: true });
@@ -477,4 +480,94 @@ test("resolveRelayCommand: bun wins, a versioned leftover is never a candidate",
 		undefined,
 		"nothing installed and no bun is a miss, never a silent 429",
 	);
+});
+
+// ---------------------------------------------------------------------------
+// T2b3: L23 config protection + canonical quota ledger env + install dirs
+// ---------------------------------------------------------------------------
+
+test("T2b3 (L23): writeBridgeConfig preserves version and stateDir when writing the canonical pointer", () => {
+	const pointerPath = join(scratch, ".free-bridge", "config.json");
+	const canonicalDir = join(scratch, ".free-bridge");
+	mkdirSync(canonicalDir, { recursive: true });
+	writeFileSync(
+		pointerPath,
+		JSON.stringify({
+			version: 1,
+			stateDir: canonicalDir,
+			warpEnabled: "auto",
+			wireMode: "v1",
+		}),
+	);
+
+	// Caller passes a patch — even one that tries to drop or overwrite pointer fields.
+	const ok = core.writeBridgeConfig({
+		wireMode: "v2",
+		version: 999,
+		stateDir: "/tmp/should-be-ignored",
+	});
+	assert.equal(ok, true);
+
+	const saved = JSON.parse(readFileSync(pointerPath, "utf8"));
+	assert.equal(saved.wireMode, "v2");
+	assert.equal(saved.warpEnabled, "auto");
+	assert.equal(saved.version, 1, "L23: version survives config writes");
+	assert.equal(saved.stateDir, state.canonicalStateDir(canonicalDir), "L23: stateDir survives config writes");
+
+	// And install dirs + relayEnv follow the canonical pointer.
+	assert.equal(core.resolveRelayInstallDir(), join(state.canonicalStateDir(canonicalDir), "bin"));
+	assert.equal(core.resolveWarpInstallDir(), join(state.canonicalStateDir(canonicalDir), "warp"));
+
+	const savedEnvQuota = process.env.RELAY_QUOTA_PATH;
+	delete process.env.RELAY_QUOTA_PATH;
+	try {
+		const env = core.relayEnv({ port: 8788, upstream: "https://example.test", cwd: "." });
+		assert.equal(env.RELAY_CONFIG_PATH, pointerPath);
+		assert.equal(env.RELAY_QUOTA_PATH, join(state.canonicalStateDir(canonicalDir), "quota-ledger.json"));
+	} finally {
+		if (savedEnvQuota !== undefined) process.env.RELAY_QUOTA_PATH = savedEnvQuota;
+	}
+});
+
+test("T2b3 (S15.5): adopting a running legacy relay keeps BRIDGE_CONFIG_PATH on the legacy JSON", async () => {
+	const canonicalDir = join(scratch, ".free-bridge");
+	const pointerPath = join(canonicalDir, "config.json");
+	const legacyJsonPath = join(scratch, ".pi", "agent", "pi-free-bridge.json");
+	const legacyLedgerPath = join(scratch, ".pi", "agent", "pi-free-bridge-quota.json");
+	mkdirSync(canonicalDir, { recursive: true });
+	mkdirSync(dirname(legacyJsonPath), { recursive: true });
+	writeFileSync(pointerPath, JSON.stringify({ version: 1, stateDir: canonicalDir, warpEnabled: "off", wireMode: "v1" }));
+	writeFileSync(legacyJsonPath, JSON.stringify({ warpEnabled: "off", wireMode: "v1" }));
+
+	const server = createServer((req, res) => {
+		if (req.url === "/health") {
+			res.setHeader("content-type", "application/json");
+			res.end(
+				JSON.stringify({
+					service: "pi-free-bridge-relay",
+					ok: true,
+					warpMode: "off",
+					pid: process.pid,
+					quotaLedger: { path: legacyLedgerPath, parked: 0 },
+				}),
+			);
+			return;
+		}
+		res.statusCode = 404;
+		res.end();
+	});
+	await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+	const { port } = server.address();
+
+	try {
+		const res = await core.ensureRelay({ port, upstream: "https://example.test", cwd: ".", warpMode: "off" });
+		assert.equal(res.mode, "reused");
+		assert.equal(core.BRIDGE_CONFIG_PATH(), legacyJsonPath, "S15.5: write target follows adopted legacy relay");
+
+		assert.equal(core.writeBridgeConfig({ wireMode: "v2" }), true);
+		assert.equal(JSON.parse(readFileSync(legacyJsonPath, "utf8")).wireMode, "v2");
+		assert.equal(JSON.parse(readFileSync(pointerPath, "utf8")).wireMode, "v1", "canonical pointer untouched while legacy relay runs");
+	} finally {
+		server.close();
+	}
 });

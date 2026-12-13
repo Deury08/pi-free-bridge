@@ -252,7 +252,7 @@ No tienen código de migración, así que no pueden dejar la máquina a medias.
 | T2a | **El puntero** en `core/state.mjs`: leer `~/.free-bridge/config.json` sin lock (rename atómico), escribir siempre bajo lock `O_EXCL` con PID y detección de lock viejo, doble verificación después del lock, canonicalizar `stateDir`, deducción de bootstrap **una sola vez**, puntero ilegible = ausente, puntero existente gana siempre. Informe de `doctor`. **No mueve archivos.** | S6, S7, S10, S11 | writer | hecho — `core/state.mjs` (605 líneas) + 21 tests. `index.ts` 2.311 → 2.367. Verificado: 449 + 19 + 24 + 16 + 21, 181 nombres de 0.7.5 ninguno perdido. En la máquina del owner creó `~/.free-bridge/config.json` con `stateDir` = layout viejo y `version: 1`: no movió nada. |
 | T2b1 | **La copia del estado**, como módulo `core/migrate.mjs` y con tests, **sin cablear al arranque**. Copia `stateDir` → `stateDir` nuevo verificando el resultado, tolera un registro de IPs cortado, no borra nada, y se puede reintentar. Cero riesgo vivo: nadie la llama todavía. | S15 | writer | hecho — 512 líneas + 10 tests. 450 + 19 + 24 + 16 + 21 + 10, `index.ts` sin tocar, 181 nombres de 0.7.5 ninguno perdido. |
 | T2b2 | **Todo sigue al puntero, sin cambiar nada observable**: la ruta de la config se deriva del puntero (`stateDir` legacy → el JSON viejo, por compatibilidad S7; `stateDir` canónico → `<stateDir>/config.json`) y `RELAY_SCRIPT` resuelve a `<stateDir>/relay.mjs` si existe, si no al del paquete. Hoy el puntero dice legacy, así que el comportamiento no cambia: es lo que hace que T2b3 sea un solo interruptor. | S7, S15, L19 | writer | hecho — 450 + 22 + 24 + 16 + 25 + 10. Prueba de cero cambio contra el HOME real: config `~/.pi/agent/pi-free-bridge.json` y script del paquete, los dos idénticos a antes. |
-| T2b3 | **Encender la migración**: al arrancar, si hay migración pendiente, copiar con `copyStateLayout` —**incluyendo el ledger hermano `~/.pi/agent/pi-free-bridge-quota.json`, que la copia del directorio no ve**— y recién entonces escribir el puntero con la ruta nueva. La config tiene que escribirse con `patchPointerConfig` para no borrar `version` ni `stateDir` del mismo archivo (ver L23). Sin borrar nada y sin tocar el relay. | S15, L22, L23 | writer | pendiente |
+| T2b3 | **Encender la migración**, al arrancar y sólo si hay migración pendiente. Cuatro obligaciones: (a) copiar con `copyStateLayout`; (b) copiar aparte el ledger hermano `~/.pi/agent/pi-free-bridge-quota.json`, que la copia del directorio no ve (L22); (c) reescribir `relayBin` y `warpBin` a las rutas nuevas **sólo después** de una copia verificada, o el layout viejo queda cargando para siempre; (d) escribir con `patchPointerConfig`, no con el escritor genérico, o se borran `version` y `stateDir` (L23). Sin borrar nada, sin tocar el relay. | S15, L22, L23 | writer | hecho — `core/state.mjs` (`repointStateDir`), `core/migrate.mjs` (`migrateLegacyState`), `index.ts` (arranque) y los tres resolvedores de directorio. 451 + 103 tests + gate + settings. Dos blockers de la verificación independiente cerrados: `fetchRelayHealth` ya no descarta `quotaLedger` (S15.5), e `index.ts` ya no hardcodea los directorios legacy (S7). |
 | T3 | Paquete `packages/opencode/`: adaptador que registra modelos con `ctx.provider.transform` y maneja el relay. **No incluye código de migración.** | S3, S4, S5, S8, S12 | writer | pendiente |
 | T4 | Paquete `packages/cpamc/`: adaptador de CPAMC. Registra los modelos en CPAMC por config, dispara recycle y muestra estado por HTTP. Funciona nativo y en contenedor sin cambiar de código. Sin plugin nativo. | S4, S5, S13, S14 | writer | pendiente |
 | T5 | Empaquetado opcional: imagen Docker de CPAMC con el relay y WARP adentro: `NET_ADMIN`, `/dev/net/tun`, volumen propio para el estado, y arranque del relay al levantar. Primero un spike que pruebe que WARP arranca en un contenedor. | S13 | writer | pendiente |
@@ -515,3 +515,28 @@ config borraría los dos campos. La corrida siguiente encontraría un puntero si
 trataría como ilegible, caería al layout viejo y la máquina volvería atrás en silencio dejando la
 carpeta nueva huérfana. T2b3 tiene que escribir la config con `patchPointerConfig`, no con el
 escritor genérico.
+
+**L24** — T2b3 hecho, y la verificación independiente encontró dos blockers reales que el verde de
+los tests no veía. Los dos eran de integración, no de la copia:
+
+1. **S15.5 era código muerto.** `fetchRelayHealth` construía un objeto nuevo con once campos y
+descartaba `quotaLedger`, así que `adoptedLegacyConfig` nunca se activaba y la extensión escribía
+en el puntero canónico mientras el relay adoptado seguía leyendo el JSON viejo. La sonda del
+verificador lo reprodujo con un relay falso en un puerto efímero. Cerrado: `quotaLedger.path`
+sobrevive al parseo, con su test.
+2. **Los directorios de instalación quedaron partidos.** T2b3 movió `installRelayBinary`,
+`installWarpBinary`, `warpConfigPath`, `warpInstallPath`, `warpProcessPath`,
+`warpInstallRecordPath` y `resolveRelayCommand` a `<stateDir>/{bin,warp}`, pero `index.ts` seguía
+pasando `RELAY_INSTALL_DIR` y `WARP_INSTALL_DIR` (los legacy) a `swapRelayBinary`, a
+`binaryPresent()` y a `runWarpUpdate`: la descarga aterrizaba en el directorio nuevo y el swap
+operaba sobre el viejo, así que la actualización de WARP se negaba a correr contra su propio
+binario. Cerrado: los cuatro caminos resuelven por puntero, con un test que prohíbe que los
+nombres legacy vuelvan al cuerpo de `index.ts`.
+
+Los dos tests los escribió el verificador como sondas reproducibles y quedaron como regresión.
+
+**Hallazgo no bloqueante para después:** al mover T1a–T1c, `index.ts` perdió 14 alias `export
+type` (`WarpTarget`, `SwapDeps`, `RelayCommand`, …). Los valores en runtime están intactos
+(87 de 0.7.5, ninguno perdido) y el paquete no publica `main` ni `types` —`pi.extensions` es la
+única entrada—, así que nadie puede importarlos hoy. Queda anotado, no arreglado acá: reabrir
+T2b3 por higiene de tipos habría inflado el slice.

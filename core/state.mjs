@@ -141,7 +141,7 @@ export function canonicalStateDir(value) {
 
 /** S10.2: `stateDir` and `relayBin` are different fields and never overwrite each
  *  other, so "is this the canonical layout?" is a question about the directory. */
-function samePath(left, right) {
+export function samePath(left, right) {
 	const a = canonicalStateDir(left);
 	const b = canonicalStateDir(right);
 	return process.platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b;
@@ -196,10 +196,10 @@ export function readPointer(options = {}) {
 	return { status: "ok", path, pointer: parsed, stateDir };
 }
 
-/** The old config file, read once, only by the bootstrap deduction (S11.9).
- *  A file that is present but unreadable is not an error: S10.8 step 2 says a
- *  config that declares no path changes nothing. */
-function readLegacyConfig(path) {
+/** The old config file, read once by the bootstrap deduction and re-read at
+ *  migration time (L19 obligation 2). A file that is present but unreadable is
+ *  not an error: S10.8 step 2 says a config that declares no path changes nothing. */
+export function readLegacyConfig(path) {
 	let raw;
 	try {
 		raw = readFileSync(path, "utf-8");
@@ -614,6 +614,81 @@ export async function patchPointerConfig(patch, options = {}) {
 	);
 
 	if (locked.status !== "ok") return { status: locked.status, path: pointerPath, created: false, reason: locked.reason };
+	return locked.value;
+}
+
+/**
+ * Repoint the pointer to `targetStateDir` under the explicit lock, ONLY after
+ * `prepare` returns `{ ok: true, config }`.
+ *
+ * Double-checked (S11.2): a caller whose pointer already points to
+ * `targetStateDir` returns `noop` without taking the lock or running `prepare`.
+ * If `prepare` fails, the pointer is left untouched and the next run retries
+ * (S15.3, S15.7).
+ *
+ * @param {string} targetStateDir
+ * @param {(ctx: { stateDir: string, pointer: Record<string, unknown>, targetStateDir: string }) => Promise<{ ok: boolean, config?: Record<string, unknown>, phase?: string, code?: string, reason?: string, copy?: unknown, ledger?: unknown }>} prepare
+ * @param {Parameters<typeof bootstrapPointer>[0]} [options]
+ */
+export async function repointStateDir(targetStateDir, prepare, options = {}) {
+	const pointerPath = options.path ?? POINTER_PATH;
+	const canonicalTarget = canonicalStateDir(targetStateDir ?? CANONICAL_STATE_DIR);
+	if (!canonicalTarget) {
+		return { status: "failed", migrated: false, path: pointerPath, phase: "target", reason: "target stateDir is empty" };
+	}
+	const io = { rename: options.rename ?? renameSync, sleep: options.sleep ?? defaultSleep };
+
+	// S10.3: already migrated needs no lock and must never re-run the copy.
+	const before = readPointer({ path: pointerPath });
+	if (before.status === "ok" && samePath(before.stateDir, canonicalTarget)) {
+		return { status: "noop", migrated: false, path: pointerPath, stateDir: before.stateDir, pointer: before.pointer };
+	}
+
+	const locked = await withStateLock(
+		async () => {
+			// S11.2: re-read after the lock; another process may have migrated first.
+			const after = readPointer({ path: pointerPath });
+			if (after.status !== "ok") {
+				return { status: "skipped", migrated: false, path: pointerPath, reason: after.reason ?? "pointer-not-ready" };
+			}
+			if (samePath(after.stateDir, canonicalTarget)) {
+				return { status: "noop", migrated: false, path: pointerPath, stateDir: after.stateDir, pointer: after.pointer };
+			}
+			const prepared = await prepare({ stateDir: after.stateDir, pointer: after.pointer, targetStateDir: canonicalTarget });
+			if (!prepared?.ok) {
+				return {
+					status: "failed",
+					migrated: false,
+					path: pointerPath,
+					stateDir: after.stateDir,
+					phase: prepared?.phase ?? "prepare",
+					reason: prepared?.reason ?? "migration preparation failed",
+					...(prepared?.code ? { code: prepared.code } : {}),
+					...(prepared?.copy ? { copy: prepared.copy } : {}),
+				};
+			}
+			const nextPointer = makePointer(canonicalTarget, prepared.config ?? {});
+			const written = await writeAtomic(pointerPath, pointerBytes(nextPointer), io);
+			if (!written.ok) {
+				return { status: "failed", migrated: false, path: pointerPath, stateDir: after.stateDir, phase: "pointer", reason: written.reason };
+			}
+			return {
+				status: "migrated",
+				migrated: true,
+				path: pointerPath,
+				stateDir: canonicalTarget,
+				previousStateDir: after.stateDir,
+				pointer: nextPointer,
+				...(prepared.copy ? { copy: prepared.copy } : {}),
+				...(prepared.ledger ? { ledger: prepared.ledger } : {}),
+			};
+		},
+		{ path: options.lockPath ?? lockPathFor(pointerPath), timeoutMs: options.timeoutMs, retryDelayMs: options.retryDelayMs, isPidAlive: options.isPidAlive, now: options.now, sleep: options.sleep },
+	);
+
+	if (locked.status !== "ok") {
+		return { status: locked.status, migrated: false, path: pointerPath, reason: locked.reason };
+	}
 	return locked.value;
 }
 

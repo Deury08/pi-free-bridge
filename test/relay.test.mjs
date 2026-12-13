@@ -5209,7 +5209,7 @@ test("the extension never names an installed relay after a version (S1)", () => 
 	// hand-built here and nowhere else.
 	const staged = all.match(/const staged = [^\n]+/g) ?? [];
 	assert.equal(staged.length, 1, "exactly one place stages a downloaded binary");
-	assert.match(staged[0], /relayBinaryPath\(RELAY_INSTALL_DIR/, staged[0]);
+	assert.match(staged[0], /relayBinaryPath\((?:RELAY_INSTALL_DIR|installDir)/, staged[0]);
 
 	// And the namer itself is version-free for every asset name.
 	for (const asset of ["relay-linux-x64", "relay-darwin-arm64", "relay-windows-x64.exe"]) {
@@ -9872,4 +9872,13 @@ test("the relay answers GET /v1/models exactly like GET /models (S13, T6)", asyn
 		await new Promise((done) => relay.close(done));
 		await new Promise((done) => upstream.close(done));
 	}
+});
+
+test("T2b3 (S7/S15): index.ts resolves relay and WARP install dirs dynamically instead of hardcoding legacy constants", () => {
+	const source = readFileSync(new URL("../index.ts", import.meta.url), "utf8");
+	const runtimeBody = source
+		.slice(source.indexOf("function runRelayInstallFlow"))
+		.replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, "");
+	assert.doesNotMatch(runtimeBody, /\bRELAY_INSTALL_DIR\b/, "index.ts runtime paths must call resolveRelayInstallDir()");
+	assert.doesNotMatch(runtimeBody, /\bWARP_INSTALL_DIR\b/, "index.ts runtime paths must call resolveWarpInstallDir()");
 });

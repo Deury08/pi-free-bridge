@@ -30,7 +30,7 @@ import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { contentLengthFrom, readDownloadBody } from "./download.mjs";
-import { RELAY_ASSETS, RELAY_INSTALL_DIR, readBridgeConfig, writeBridgeConfig } from "./relay.mjs";
+import { RELAY_ASSETS, RELAY_INSTALL_DIR, readBridgeConfig, resolveRelayInstallDir, writeBridgeConfig } from "./relay.mjs";
 
 /** Where a relay binary lives under a directory. The name carries no version:
  *  `current` is what runs and `current.prev` is what ran before. */
@@ -480,12 +480,13 @@ export async function installRelayBinary(release, status) {
 			return undefined;
 		}
 
-		status?.(`Descargando en ${RELAY_INSTALL_DIR}…`);
-		mkdirSync(RELAY_INSTALL_DIR, { recursive: true });
+		const installDir = resolveRelayInstallDir();
+		status?.(`Descargando en ${installDir}…`);
+		mkdirSync(installDir, { recursive: true });
 		// S3.1: the verified bytes land in a transient `.tmp` beside the two names
 		// that matter, while the old relay keeps serving. Nothing is renamed until
 		// the swap runs, so a bad download never leaves the relay down.
-		const staged = `${relayBinaryPath(RELAY_INSTALL_DIR, release.asset.name)}.tmp`;
+		const staged = `${relayBinaryPath(installDir, release.asset.name)}.tmp`;
 		if (existsSync(staged)) rmSync(staged, { force: true });
 		writeFileSync(staged, bytes);
 		if (process.platform !== "win32") chmodSync(staged, 0o755);

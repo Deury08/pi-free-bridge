@@ -36,6 +36,7 @@ import {
 	isInstalledWarpBinary,
 	observePortHeld,
 	readWarpProcess,
+	resolveWarpInstallDir,
 	resolveWarpPortHolder,
 	warpConfigPath,
 	warpInstallPath,
@@ -368,7 +369,7 @@ export async function warpBuildDrift(deps) {
  *  release newer than what I installed?" is a fact only this file can answer.
  *  Nothing reads it yet: the update path that will is a separate change. */
 export function warpInstallRecordPath() {
-	return join(WARP_INSTALL_DIR, "warp-install.json");
+	return join(resolveWarpInstallDir(), "warp-install.json");
 }
 
 /** A tag that is not a non-empty string means no record, so the `tag` check is
@@ -1117,12 +1118,13 @@ export async function installWarpBinary(asset, status, options = {}) {
 			return undefined;
 		}
 
+		const warpDir = resolveWarpInstallDir();
 		status?.(
 			options.stage
-				? `Staging the verified binary in ${WARP_INSTALL_DIR}…`
-				: `Installing to ${WARP_INSTALL_DIR}…`,
+				? `Staging the verified binary in ${warpDir}…`
+				: `Installing to ${warpDir}…`,
 		);
-		mkdirSync(WARP_INSTALL_DIR, { recursive: true });
+		mkdirSync(warpDir, { recursive: true });
 		const { execFileSync } = await import("node:child_process");
 		// bsdtar handles the zip archives; GNU tar in a Git-Bash PATH does not.
 		// Windows 10+ ships bsdtar at System32; macOS/Linux default to it.
@@ -1150,7 +1152,7 @@ export async function installWarpBinary(asset, status, options = {}) {
 			console.error(`pi-free-bridge: did not find ${exeName} inside ${asset.name}`);
 			return undefined;
 		}
-		const target = options.stage ? `${join(WARP_INSTALL_DIR, exeName)}.tmp` : join(WARP_INSTALL_DIR, exeName);
+		const target = options.stage ? `${join(warpDir, exeName)}.tmp` : join(warpDir, exeName);
 		if (options.stage) rmSync(target, { force: true });
 		copyFileSync(extracted, target);
 		if (process.platform !== "win32") chmodSync(target, 0o755);
