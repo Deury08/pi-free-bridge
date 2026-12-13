@@ -814,3 +814,27 @@ a reiniciarlo, que S8 prohíbe.
 
 **Queda**: o correr la imagen autocontenida de T5 (con los `auths` y el `config.yaml` del dueño
 montados, en su propio puerto), o dejar CPAMC fuera del puente. Decisión del dueño.
+
+**L32** — Caso nativo de CPAMC, probado de verdad. **Funciona.** Y con esto queda cerrado el
+`connect: connection refused` de L31.
+
+Método, sin tocar nada del dueño: saqué el binario de la imagen (`docker create` + `docker cp`,
+`v8.0.76`, ELF x86-64 dinámico) y lo corrí **como proceso del host**, con `HOME` y `-config` apuntando
+a un scratch en `/tmp`, puerto 18317, claves y auths propios, sin un solo archivo del dueño. Nada de
+su entorno se movió: `~/.cli-proxy-api` nunca se creó, el contenedor siguió `Up` y el relay intacto.
+
+Resultado:
+
+- Arrancó: `API server started successfully on: :18317`.
+- Cargó el bloque: `model registration for auth openai-compatibility:free-bridge` y 10 modelos en
+  `/v1/models`, todos con `owned_by: free-bridge`.
+- **Respondió a través del relay**: `subq-savant-1.4-free` e `iceman-free` devolvieron
+  `cpamc-nativo-ok`.
+
+Un detalle que casi me hace dudar: `flint-v1.1-free` no devolvía nada en `content`. Los chunks crudos
+mostraron que ese modelo vuelca todo en `reasoning_content` y con 300 tokens no llegó a responder. Es
+comportamiento del modelo, no del puente: los otros dos contestaron en `content`.
+
+**Conclusión para S3/S14**: la distinción no es «nativo vs Docker» sino **dónde vive el proceso
+respecto del relay**. CPAMC como proceso del host alcanza `127.0.0.1:8788` y funciona; CPAMC en
+contenedor necesita su relay adentro. Las dos cosas están medidas ahora, no supuestas.

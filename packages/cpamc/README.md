@@ -53,6 +53,20 @@ son el mismo, para que nadie vea un modelo renombrado sin saberlo.
 
 ## Uso nativo
 
+Medido: el binario de CPAMC (`v8.0.76`, extraído de la imagen) corrido como
+proceso del host carga el bloque y responde a través del relay. Para probarlo
+sin tocar una instalación en uso, apuntá `HOME` y `-config` a un directorio
+propio:
+
+```bash
+mkdir -p /tmp/cpamc-prueba/home
+HOME=/tmp/cpamc-prueba/home ./CLIProxyAPI -config /tmp/cpamc-prueba/config.yaml -no-browser
+```
+
+Con la configuración aislada que arma `ensureConfigFile` + `applyProviderBlock`
+alcanza: sin auths del host, sin claves del host, y sin escribir nada en su
+`HOME`.
+
 ```js
 import { providerBlock } from "pi-free-bridge/packages/cpamc/src/models.mjs";
 import { applyProviderBlock, ensureConfigFile } from "pi-free-bridge/packages/cpamc/src/config.mjs";
