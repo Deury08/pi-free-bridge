@@ -7,9 +7,33 @@
 // the relay did not return.
 
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 
-import { PANEL_MODES, PANEL_PATH, escapeHtml, handlePanel, humanWindow, renderPanel } from "../core/panel.mjs";
+// The panel imports `core/menu.mjs` for the exit-mode values, and that module
+// pulls `core/relay.mjs`, which builds its paths from the home it resolves when
+// it loads. The scratch directory is resolved *before* HOME moves, because
+// `os.tmpdir()` honours it; nothing here reads or writes the real `~/.free-bridge`.
+const scratch = mkdtempSync(join(tmpdir(), "pfb-core-panel-"));
+const previousHome = process.env.HOME;
+process.env.HOME = scratch;
+
+// A mode inherited from the shell that runs the suite would decide these tests.
+for (const name of ["PI_FREE_BRIDGE_WARP_MODE", "RELAY_WARP_MODE", "FREE_BRIDGE_STATE_DIR"]) {
+	delete process.env[name];
+}
+
+const { PANEL_MODES, PANEL_PATH, escapeHtml, handlePanel, humanWindow, renderPanel } = await import(
+	"../core/panel.mjs"
+);
+
+test.after(() => {
+	rmSync(scratch, { recursive: true, force: true });
+	if (previousHome === undefined) delete process.env.HOME;
+	else process.env.HOME = previousHome;
+});
 
 function state(overrides = {}) {
 	return {
@@ -174,6 +198,141 @@ test("S17: the panel only owns its own paths", async () => {
 		undefined,
 		"and an unsupported verb is not answered by the panel",
 	);
+});
+
+test("S8: the console shows the exit mode the relay publishes, and marks it", () => {
+	const html = renderPanel(state({ warp: { warpExitMode: "fifo" } }));
+	assert.match(html, /Reparto de salidas WARP/, "the exit selection has its own heading");
+	assert.match(html, /data-exit-mode="fifo"[^>]*aria-pressed="true"/, "the published value is the one marked");
+	assert.doesNotMatch(html, /data-exit-mode="default"[^>]*aria-pressed="true"/, "the other values are not marked");
+	assert.doesNotMatch(html, /data-exit-mode="parallel"[^>]*aria-pressed="true"/);
+	assert.match(html, /Reparto actual: <b>fifo<\/b>/, "and it is stated in words a reader sees");
+});
+
+test("S8: without the field the console says so and never shows a default as configured", () => {
+	const html = renderPanel(state());
+	assert.match(html, /El relay no está publicando el reparto de salidas/, "an absent value is reported as absent");
+	for (const value of ["default", "fifo", "parallel"]) {
+		assert.doesNotMatch(
+			html,
+			new RegExp(`data-exit-mode="${value}"[^>]*aria-pressed="true"`),
+			`${value} must not be presented as the configured value`,
+		);
+	}
+	assert.doesNotMatch(html, /Reparto actual:/, "no value at all is claimed as the current one");
+});
+
+test("S8: a value the panel does not recognise is shown as unrecognised, not as a mode", () => {
+	const html = renderPanel(state({ warp: { warpExitMode: "roundrobin" } }));
+	assert.match(html, /El relay publica «roundrobin», que este panel no reconoce/);
+	assert.match(html, /default, fifo, parallel/, "and it names the values it can show");
+	for (const value of ["default", "fifo", "parallel"]) {
+		assert.doesNotMatch(html, new RegExp(`data-exit-mode="${value}"[^>]*aria-pressed="true"`));
+	}
+});
+
+test("S8: the per-exit distribution is stated as not shown, never drawn", () => {
+	for (const warp of [{ warpExitMode: "parallel" }, {}]) {
+		const html = renderPanel(state({ warp }));
+		assert.match(
+			html,
+			/La distribución por salida no se muestra/,
+			"the panel says plainly that the distribution is not shown",
+		);
+	}
+});
+
+test("S8: choosing an exit mode goes through the injected writer, normalized", async () => {
+	let written = null;
+	const deps = {
+		loadState: async () => state({ warp: { warpExitMode: "default" } }),
+		setMode: async () => ({ ok: true }),
+		recycle: async () => ({ ok: true }),
+		setExitMode: async (value) => {
+			written = value;
+			return { ok: true, title: `Reparto de salidas WARP: ${value}`, lines: ["Guardado."] };
+		},
+	};
+
+	const response = await handlePanel(
+		{ method: "POST", pathname: `${PANEL_PATH}/exit-mode`, body: { mode: " FIFO " } },
+		deps,
+	);
+	assert.equal(response.status, 200);
+	assert.equal(written, "fifo", "normalized before it is written");
+	assert.deepEqual(JSON.parse(response.body), { ok: true, title: "Reparto de salidas WARP: fifo", lines: ["Guardado."] });
+
+	for (const mode of ["default", "fifo", "parallel"]) {
+		const each = await handlePanel({ method: "POST", pathname: `${PANEL_PATH}/exit-mode`, body: { mode } }, deps);
+		assert.equal(each.status, 200);
+		assert.equal(written, mode);
+	}
+});
+
+test("S8: an exit mode outside the three is refused, and nothing is written", async () => {
+	let calls = 0;
+	const current = state({ warp: { warpExitMode: "default" } });
+	const deps = {
+		loadState: async () => current,
+		setMode: async () => ({ ok: true }),
+		recycle: async () => ({ ok: true }),
+		setExitMode: async () => {
+			calls += 1;
+			return { ok: true };
+		},
+	};
+
+	for (const bad of ["", "fifoo", "DEFAULT!", null, undefined, "parallel;rm -rf", 0, "roundrobin"]) {
+		const response = await handlePanel({ method: "POST", pathname: `${PANEL_PATH}/exit-mode`, body: { mode: bad } }, deps);
+		assert.equal(response.status, 400, `«${String(bad)}» must be refused`);
+		const payload = JSON.parse(response.body);
+		assert.equal(payload.ok, false);
+		assert.match(
+			payload.lines.join(" "),
+			/default, fifo, parallel/,
+			"the refusal names the values that are valid",
+		);
+	}
+	assert.equal(calls, 0, "and nothing reached the writer");
+
+	const after = await handlePanel({ method: "GET", pathname: `${PANEL_PATH}/state` }, deps);
+	assert.equal(JSON.parse(after.body).warp.warpExitMode, "default", "the state is unchanged afterwards");
+});
+
+test("S8: a relay that cannot change the exit mode says so instead of failing", async () => {
+	const deps = {
+		loadState: async () => state(),
+		setMode: async () => ({ ok: true }),
+		recycle: async () => ({ ok: true }),
+	};
+	const response = await handlePanel(
+		{ method: "POST", pathname: `${PANEL_PATH}/exit-mode`, body: { mode: "fifo" } },
+		deps,
+	);
+	assert.equal(response.status, 503, "an unwired relay is not a success and not a crash");
+	const payload = JSON.parse(response.body);
+	assert.equal(payload.ok, false);
+	assert.match(payload.lines.join(" "), /Nada cambió/);
+});
+
+test("S8: a refusal from the relay keeps its words and its status", async () => {
+	const refusal = {
+		ok: false,
+		title: "No se pudo guardar",
+		lines: ["La configuración no se pudo escribir."],
+	};
+	const deps = {
+		loadState: async () => state({ warp: { warpExitMode: "fifo" } }),
+		setMode: async () => ({ ok: true }),
+		recycle: async () => ({ ok: true }),
+		setExitMode: async () => refusal,
+	};
+	const response = await handlePanel(
+		{ method: "POST", pathname: `${PANEL_PATH}/exit-mode`, body: { mode: "parallel" } },
+		deps,
+	);
+	assert.equal(response.status, 409, "a refusal is not a success");
+	assert.deepEqual(JSON.parse(response.body), refusal, "the text is the relay's, untouched");
 });
 
 test("escapeHtml leaves text text", () => {

@@ -17,6 +17,12 @@
  * loopback.
  */
 
+// The exit-selection values live in the shared menu model, so the panel and the
+// other hosts read the same three strings instead of each keeping a copy. The
+// `warpExitMode` value is *which* WARP exit is named in each attempt; `mode`
+// above is *whether* WARP is used at all. Two keys, never confused.
+import { WARP_EXIT_MODES, normalizeWarpExitMode } from "./menu.mjs";
+
 /** Where the panel answers, relative to the relay's own origin. */
 export const PANEL_PATH = "/panel";
 
@@ -117,6 +123,11 @@ export function renderPanel(state = {}) {
 	const mode = PANEL_MODES.includes(warp.mode) ? warp.mode : "off";
 	const exits = Number(warp.exitsUsable ?? 0);
 	const gate = relay.gate429 ?? null;
+	// Which exit serves each request. Read from the state the relay measures and
+	// nothing else: when the relay does not publish it there is no current value,
+	// and a default is never shown as if the configuration had chosen it.
+	const exitModePublished = typeof warp.warpExitMode === "string" && warp.warpExitMode.trim() !== "";
+	const exitMode = normalizeWarpExitMode(warp.warpExitMode);
 
 	const instrument = (label, value, tone) =>
 		`<div><span class="k">${escapeHtml(label)}</span><span class="v${tone ? ` ${tone}` : ""}">${escapeHtml(value)}</span></div>`;
@@ -131,6 +142,19 @@ export function renderPanel(state = {}) {
 	const modeButton = (value, detail) =>
 		`<button type="button" data-mode="${escapeHtml(value)}" aria-pressed="${value === mode}">
 			<span class="m">${escapeHtml(value)}</span><span class="d">${escapeHtml(detail)}</span></button>`;
+
+	const exitModeButton = (value, detail) =>
+		`<button type="button" data-exit-mode="${escapeHtml(value)}" aria-pressed="${value === exitMode}">
+			<span class="m">${escapeHtml(value)}</span><span class="d">${escapeHtml(detail)}</span></button>`;
+
+	// What the reader is told about the current value. Three honest states: the
+	// relay named a value this panel knows, it named one it does not, or it did not
+	// name anything at all (an older relay, or one that does not publish it yet).
+	const exitModeLine = exitMode
+		? `<p class="hint" id="exit-current">Reparto actual: <b>${escapeHtml(exitMode)}</b></p>`
+		: exitModePublished
+			? `<p class="hint" id="exit-current">El relay publica «${escapeHtml(warp.warpExitMode)}», que este panel no reconoce; los válidos son ${escapeHtml(WARP_EXIT_MODES.join(", "))}.</p>`
+			: `<p class="hint" id="exit-current">El relay no está publicando el reparto de salidas: este panel no muestra un valor inventado.</p>`;
 
 	const modelRows =
 		models.length === 0
@@ -207,6 +231,17 @@ export function renderPanel(state = {}) {
 					<button type="button" id="apply">Aplicar modo</button>
 				</div>
 				<p class="hint" id="mode-hint">Elegir un modo no lo aplica: revisá y confirmá con Aplicar.</p>
+				<div class="modes" role="group" aria-label="Reparto de salidas WARP">
+					${exitModeButton("default", "como hoy: siempre la primera salida sana")}
+					${exitModeButton("fifo", "agota la primera salida antes de pasar a la siguiente")}
+					${exitModeButton("parallel", "alterna: dos peticiones seguidas no salen por la misma")}
+				</div>
+				${exitModeLine}
+				<div class="row">
+					<button type="button" id="apply-exit">Aplicar reparto</button>
+				</div>
+				<p class="hint" id="exit-hint">Elegir un reparto no lo aplica: revisá y confirmá con Aplicar reparto.</p>
+				<p class="hint" id="exit-distribution">La distribución por salida no se muestra: el relay todavía no publica el contador por salida.</p>
 			</div>
 		</section>
 
@@ -275,6 +310,26 @@ export function renderPanel(state = {}) {
 		if (result.ok) setTimeout(() => location.reload(), 900);
 	});
 
+	let chosenExit = null;
+
+	document.querySelectorAll("[data-exit-mode]").forEach((button) => {
+		button.addEventListener("click", () => {
+			chosenExit = button.dataset.exitMode;
+			document.querySelectorAll("[data-exit-mode]").forEach((other) => {
+				other.setAttribute("aria-pressed", String(other === button));
+			});
+			document.getElementById("exit-hint").textContent =
+				"Pulsá Aplicar reparto para escribir " + chosenExit + " en la configuración.";
+		});
+	});
+
+	document.getElementById("apply-exit").addEventListener("click", async () => {
+		if (!chosenExit) return announce("Elegí un reparto de salidas primero.");
+		const result = await post("${PANEL_PATH}/exit-mode", { mode: chosenExit });
+		announce((result.title ?? "") + " " + (result.lines ?? []).join(" "));
+		if (result.ok) setTimeout(() => location.reload(), 900);
+	});
+
 	document.getElementById("recycle").addEventListener("click", async (event) => {
 		const button = event.currentTarget;
 		if (button.dataset.armed !== "yes") {
@@ -311,8 +366,9 @@ export function renderPanel(state = {}) {
  * Answer one panel request, or return undefined to let the relay handle it.
  *
  * The panel owns only its own paths. `deps` is injected so the whole surface can
- * be tested without a socket: `loadState`, `setMode` and `recycle` are the three
- * things the page can do.
+ * be tested without a socket: `loadState`, `setMode`, `setExitMode` and `recycle`
+ * are the four things the page can do. The panel never writes the configuration
+ * itself — not even for the exit mode, whose writer belongs to the relay.
  */
 export async function handlePanel(request, deps) {
 	const method = String(request.method ?? "GET").toUpperCase();
@@ -341,6 +397,37 @@ export async function handlePanel(request, deps) {
 			};
 		}
 		const result = await deps.setMode(mode);
+		return { status: result?.ok === false ? 409 : 200, headers: { "content-type": "application/json" }, body: JSON.stringify(result) };
+	}
+
+	if (pathname === `${PANEL_PATH}/exit-mode` && method === "POST") {
+		// Same discipline as `/panel/mode`: the value is normalized and checked here,
+		// and an unknown value is refused before anything can be written.
+		const value = String(request.body?.mode ?? "").trim().toLowerCase();
+		const exitMode = normalizeWarpExitMode(value);
+		if (!exitMode) {
+			return {
+				status: 400,
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify({
+					ok: false,
+					title: "Reparto de salidas inválido",
+					lines: [`«${value}» no es un reparto de salidas. Elegí ${WARP_EXIT_MODES.join(", ")}. Nada cambió.`],
+				}),
+			};
+		}
+		if (typeof deps.setExitMode !== "function") {
+			return {
+				status: 503,
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify({
+					ok: false,
+					title: "Sin cablear",
+					lines: ["Este relay no puede cambiar el reparto de salidas todavía. Nada cambió."],
+				}),
+			};
+		}
+		const result = await deps.setExitMode(exitMode);
 		return { status: result?.ok === false ? 409 : 200, headers: { "content-type": "application/json" }, body: JSON.stringify(result) };
 	}
 

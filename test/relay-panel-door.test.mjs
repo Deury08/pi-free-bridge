@@ -65,11 +65,11 @@ async function startRelay(env) {
 	return child;
 }
 
-async function ask(port, path, method = "GET") {
+async function ask(port, path, method = "GET", body = undefined) {
 	const answer = await fetch(`http://127.0.0.1:${port}${path}`, {
 		method,
 		headers: { "content-type": "application/json" },
-		body: method === "POST" ? "{}" : undefined,
+		body: method === "POST" ? JSON.stringify(body ?? {}) : undefined,
 		signal: AbortSignal.timeout(5_000),
 	});
 	return { status: answer.status, body: await answer.text() };
@@ -98,6 +98,34 @@ test("the panel door serves the console and refuses everything else", async () =
 		assert.equal(chat.status, 404, "and it never forwards a chat request");
 		const models = await ask(panelPort, "/v1/models");
 		assert.equal(models.status, 404, "nor the catalog");
+	} finally {
+		child.kill();
+	}
+});
+
+test("the exit selection rides the same door, and an invalid value never reaches the writer", async () => {
+	const relayPort = await freePort();
+	const panelPort = await freePort();
+	const child = await startRelay({
+		PI_FREE_BRIDGE_RELAY_PORT: String(relayPort),
+		RELAY_PANEL_PORT: String(panelPort),
+	});
+	try {
+		const page = await ask(panelPort, "/panel");
+		assert.match(page.body, /Reparto de salidas WARP/, "the exit selection is on the console the door serves");
+		assert.match(
+			page.body,
+			/La distribución por salida no se muestra/,
+			"and the page says the distribution is not shown",
+		);
+
+		// The validation belongs to the panel, so it holds whatever the relay wires:
+		// a value outside the three is refused here, before any configuration write.
+		const refused = await ask(panelPort, "/panel/exit-mode", "POST", { mode: "roundrobin" });
+		assert.equal(refused.status, 400, "an unknown exit mode is a bad request, on the door too");
+		const payload = JSON.parse(refused.body);
+		assert.equal(payload.ok, false);
+		assert.match(payload.lines.join(" "), /default, fifo, parallel/, "the refusal names the valid values");
 	} finally {
 		child.kill();
 	}
