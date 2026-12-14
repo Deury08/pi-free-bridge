@@ -12,7 +12,7 @@
 // 91 of 120 models declare an `image/*` input, and `deepseek-v4.1-flash-free`
 // declares ["text", "image/jpeg", "image/png", "image/gif", "image/webp"].
 //
-// Run: bun test test/model-modalities.test.mjs
+// Run: node --test test/model-modalities.test.mjs
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
