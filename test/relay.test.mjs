@@ -8071,6 +8071,9 @@ test("warpReadyFact: the proxy's own exit shape is ready, and an empty pool is n
 test("probeWarpTraffic: a cold pool is waited for within the budget, and the budget ends the wait (S41)", async () => {
 	const cold = ["503", "503", "200"];
 	let calls = 0;
+	// The budgets below are headroom, not the subject. Each case asserts an outcome - the pool is
+	// waited for, or the wait ends - and a wall clock tight enough to be the criterion makes a loaded
+	// machine fail a test about sequencing. The starved case keeps its own assertion that it stopped.
 	const warmed = await releaseMod.probeWarpTraffic({
 		request: async () => {
 			const status = Number(cold[Math.min(calls, cold.length - 1)]);
@@ -8078,7 +8081,7 @@ test("probeWarpTraffic: a cold pool is waited for within the budget, and the bud
 			return { status, body: status === 200 ? "ip=2a09:bac5::1\nwarp=on\n" : "not ready" };
 		},
 		intervalMs: 1,
-		budgetMs: 200,
+		budgetMs: 5_000,
 	});
 	assert.equal(warmed, "traffics", "the request that finally returns crosses the tunnel");
 	assert.equal(calls, 3, "it stops asking as soon as the pool answers");
@@ -8090,7 +8093,7 @@ test("probeWarpTraffic: a cold pool is waited for within the budget, and the bud
 			return { status: 503, body: "not ready" };
 		},
 		intervalMs: 1,
-		budgetMs: 20,
+		budgetMs: 500,
 	});
 	assert.equal(starved, "no-traffic", "a proxy that never answers is no-traffic, not a longer wait");
 	assert.ok(coldCalls > 1, "it did ask more than once inside the budget");
