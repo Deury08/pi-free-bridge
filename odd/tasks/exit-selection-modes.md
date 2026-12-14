@@ -1,0 +1,71 @@
+# Modos de selección de salida — el relay decide por dónde sale cada petición
+
+El relay nombra la salida en cada intento (`proxyUrlWithExit`, relay.mjs:4616), pero la elección
+es accidental: ordena por `observed_at` descendente, las salidas empatan siempre, y en un empate
+gana siempre la primera. Con dos salidas sanas, todo el tráfico sale por una sola dirección.
+
+## Specs
+
+**S1.** Hay **varios modos** de elegir salida, y se eligen por configuración. El modo no cambia el
+parqueo, ni el failover, ni el ruteo entre `local` y `warp`: sólo **cuál** de las salidas WARP se
+nombra en cada intento.
+
+**S2. Modo FIFO** — *"que use la primera salida después las demás"*. Se agota la primera salida
+antes de pasar a la segunda; el orden lo fija el pool, no el azar. Determinista y reproducible:
+la primera petición y la número mil salen por la misma salida, mientras esté sana.
+
+**S3. Modo paralelo** — *"que vas usando una u otra salida"*. Se alterna entre las salidas
+disponibles, de modo que dos peticiones seguidas no salgan por la misma. Reparto uniforme, sin
+aleatoriedad: el que llama puede predecir la secuencia.
+
+**S4. El parqueo saca salidas de la rotación** — *"si las parqueas vas sacando esa salida hasta que
+sólo quede una"*. Una salida parqueada no vuelve a ser elegida mientras el parqueo rija. Se van
+sacando una por una hasta que **quede una sola**; esa última sigue sirviendo, nunca se deja el
+conjunto vacío. Agotadas todas, el comportamiento es el de hoy: se nombra la última del orden.
+
+**S5. WARP es agnóstico** — *"el warp será agnóstico a esto ya que tú decides por dónde sale cada
+petición"*. El proxy no aprende modos, ni parqueos, ni nombres de modo. Sólo recibe, en cada
+petición, qué salida se le pide. Un modo nuevo del relay no es un cambio del proxy.
+
+## Tasks
+
+| ID | Spec | Ruta | Hecho cuando |
+|---|---|---|---|
+| T1 | S1, S2 | inline | el modo existe en la config, `fifo` agota la primera antes de pasar a la siguiente, y el default es el comportamiento de hoy |
+| T2 | S1, S3 | inline | el modo alterna de forma determinista y verificable en secuencia |
+| T3 | S4 | inline | una salida parqueada no se elige, se sacan una por una, y con todas parqueadas se nombra la última en vez de ninguna |
+| T4 | S5 | inline | ninguna de las tres tareas toca el proxy, y la petición sigue llevando la salida como credencial del proxy |
+
+## Log
+
+**L1** (pedido original, verbatim):
+
+> LO QUER QUIERO ES QUE TENGAS VARIOS MODOS UNO FIFOM QU EQUEMA LA PRIMERA SALIDA DESPUES LAS DEMAS , OTRO PARALELO QUE VAS USANDO UNA U OTRA SALIDA Y SI LAS PARQUEAS VAS SACANDO ESA SALIDA HAS TA QUE SOLO QUEDE UNA , EL WARP SERA AGNOSTICO A ESTO YA QUE TU DECIDES POR DONDE SALE CADA PETICION
+
+## Superficies (S6-S9) — el modo se elige desde donde el humano ya elige cosas
+
+**S6. Pi.** El modo es visible y cambiable desde el menú de Pi, sin editar variables de entorno a
+mano. Un humano que abre el menú ve el valor actual y puede cambiarlo.
+
+**S7. opencode.** Igual que S6, aunque **el menú de opencode todavía no esté disponible**. El valor
+tiene que quedar expuesto donde ese menú lo va a leer, de modo que cuando el menú llegue, no haya
+que tocar el relay otra vez.
+
+**S8. Panel.** Igual que S6, en el panel del relay. **Ojo: `/panel` está asignado al otro agente**
+(`odd/tasks/ownership.md`). Esta tarea no se ejecuta sin acuerdo escrito con su dueño; se deja
+preparada y declarada, nunca editada por sorpresa.
+
+**S9. CPAMC.** Igual que S7: el plugin todavía no existe, pero el valor se expone donde el plugin lo
+va a leer, para que no haya que volver al relay cuando llegue.
+
+**Regla común a S6-S9:** las cuatro superficies leen **el mismo** valor y escriben **el mismo**
+almacenamiento. Ninguna inventa su propia noción de modo, y ninguna cambia el default de S1: un
+humano que no elige nada sigue con el comportamiento de hoy, desde cualquier superficie.
+
+## Tasks (superficies)
+
+| ID | Spec | Ruta | Hecho cuando |
+|---|---|---|---|
+| T5 | S6 | inline | Pi muestra el valor actual y lo cambia; test sobre el resultado, no sobre el menú |
+| T6 | S7, S9 | inline | opencode y CPAMC leen el mismo valor; queda declarado dónde lo leerá su menú futuro |
+| T7 | S8 | **bloqueada** | requiere acuerdo con el dueño de `/panel`; no se ejecuta sin él |
