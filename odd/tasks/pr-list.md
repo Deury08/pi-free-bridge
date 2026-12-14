@@ -35,3 +35,17 @@ Movimiento 2: la reparación del cierre pasó de la punta a la posición 12, tra
 
 Corrección que queda como regla: revisar con `node --check` **todos los archivos que comparten el camino**,
 no el que a uno se le ocurre. B revisó `core/relay.mjs` y el roto estaba en `relay.mjs`.
+
+## Publicado
+
+| PR | Rama | Boundary | URL |
+|---|---|---|---|
+| 1 | pr/1-open-issues-38-41-40-39 | dfcdd50 | https://github.com/Deury08/pi-free-bridge/pull/66 |
+| 2 | pr/2-catalog-retry-and-test-env | a215de4 | https://github.com/Deury08/pi-free-bridge/pull/67 |
+| 3 | pr/3-mime-allowlist | e2ecb2c | https://github.com/Deury08/pi-free-bridge/pull/68 |
+| 4 | pr/4-warp-test-determinism | 4c920d5 | https://github.com/Deury08/pi-free-bridge/pull/69 |
+| 5 | pr/5-expired-check-observability | 04c7e25 | https://github.com/Deury08/pi-free-bridge/pull/70 |
+| 6 | pr/6-parking-ip-spec | 3dadc72 | https://github.com/Deury08/pi-free-bridge/pull/71 |
+| 7 | pr/7-closure-and-pr-list | 5bf0eda | https://github.com/Deury08/pi-free-bridge/pull/72 |
+
+Cada PR tiene base en el anterior; el 1 en master. Nada mergeado todavía.
