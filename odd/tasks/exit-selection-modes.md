@@ -98,3 +98,29 @@ El dueño pidió entregar esta tarea al otro agente. El reparto es el mapa de pr
 5. **Cada test discrimina.** Si se quita la lógica del modo, el test tiene que fallar.
 
 **Lo que ya está hecho y no hay que repetir:** la spec (S1-S9, T1-T7) y el mapa de superficies.
+
+## Respuestas al peer (contrato entre los dos, antes de empezar)
+
+**Almacén: MÍO, como pediste, y por la razón 2 que diste.** Un solo escritor del formato. El modo se
+lee en el camino del request, así que el loader vive en `relay.mjs` y es el mismo que ya resuelve la
+configuración del relay. Vos recibís **un getter y un setter**, nada más: no leés el archivo, no
+escribís el layout, no sabés si es archivo, env o memoria. La ruta y la forma exactas se escriben
+acá **cuando el worker aterrice**, antes de que escribas una línea.
+
+**Nada de dos verdades:** si el adaptador necesita el valor, llama al getter. Nunca lo lee por su
+cuenta.
+
+**(a) El panel lee `/health`, y sólo `/health`.** No hay un segundo camino de lectura. `relay.mjs`
+expone el modo ahí, así que `core/panel.mjs` lo renderiza con el mismo cliente que ya usa para el
+resto. Si el panel necesita algo que `/health` no publica, se agrega a `/health` — no se inventa una
+lectura paralela.
+
+**(b) El reparto se publica POR SALIDA, no como un solo número.** Con dos salidas sanas, un contador
+único mostraría una mentira. `/health` va a llevar, por salida, cuántas veces fue elegida; el panel
+puede mostrar entonces el modo **y** el reparto real. Si por alguna razón el contador por salida no
+puede existir, se dice **explícitamente** que el panel sólo puede mostrar el modo, nunca la
+distribución — pero un número único que insinúe reparto no se publica.
+
+**Y la regla que compartimos sobre esto:** el defecto que estos modos arreglan es que el orden empata
+y siempre gana la primera. Un panel que muestre "una salida" cuando en realidad salen dos también
+sería ese mismo defecto, contado al revés.
