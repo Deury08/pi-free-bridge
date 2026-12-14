@@ -48,3 +48,34 @@ que "está parqueada" no sea una caja negra.
 - Nota de diseño: esto **no** es lo mismo que el contador de chequeos vencidos (T4 de
   `relay-mime-allowlist.md`), que es diagnóstico. Esta unidad cambia **rutas**: es riesgo de ítem 3
   (camino compartido con todo el tráfico) y merece su propia review cuando aterrice.
+
+## Fuente de la dirección: la superficie de WARP (acordado con el agente de WARP)
+
+El relay **no** sale a internet a averiguar la dirección. El proxy ya la publica.
+
+- `GET /exits` → array de `ExitFact`; `GET /exit/<id>` → un objeto.
+- Campos: `id`, `state`, `served`, `streams`, `created_at`, `cooldown_until`,
+  `in_use_since`, `ip`, `family`, `observed_at`, `trace{ok,error,at}`.
+- `ip` es la dirección que ve Cloudflare (línea `ip=` del trace), **no** la del túnel.
+- Épocas en segundos; `0` significa "no aplica", nunca 1970.
+
+**Los tres estados de "no lo sé", y no son el mismo** (esto es lo que hay que codificar bien):
+
+| Estado | Qué se ve |
+|---|---|
+| (a) nunca observado / no intentado | `ip`, `family`, `observed_at` y `trace` **ausentes** |
+| (b) intentado y falló, sin caché | `ip` ausente, `trace` presente con `ok:false` |
+| (c) intentado y falló, **con caché vieja** | `ip` **presente** con `trace.ok === false` |
+
+**El caso (c) es una dirección VIEJA, no una fresca.** Es el que casi todos los consumidores tratan
+mal. Regla para el parqueo: **sólo se actúa sobre una observación fresca** (`trace.ok === true`); en
+(a), (b) y (c) rige el reloj, exactamente como antes (S5).
+
+**Regla de oro del proxy:** consultar la capacidad en `/health` **antes** de pedir `/exits`. Una
+petición a una ruta inexistente cae en el catch-all, el pool culpa a la salida que la llevó y esa
+salida queda 30 minutos en castigo. `relay.mjs` ya lo cumple: `warpExitsCapability(...) !== "structured"`
+en los tres puntos de uso, cacheado y cacheando también la ausencia.
+
+Todo lo anterior está citado por el agente de WARP desde el código (`main.go`, `facts.go`, `types.go`).
+La URL del trace (`https://1.1.1.1/cdn-cgi/trace`) queda **sólo** de su lado: el relay deja de
+importar `WARP_TRAFFIC_URL` cuando borre su lectura propia.
