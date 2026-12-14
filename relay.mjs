@@ -4856,6 +4856,9 @@ function panelDeps(config) {
 			}
 		},
 		recycle: async () => manualWarpRecycle(config),
+	};
+}
+
 // ---------------------------------------------------------------------------
 // Per-model image MIME allowlist (relay-mime-allowlist S1-S3)
 // ---------------------------------------------------------------------------
