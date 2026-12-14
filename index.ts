@@ -222,6 +222,10 @@ const SCOPE_PATTERN = `${PROVIDER}/*`;
 
 const REG_KEY = Symbol.for("pi-free-bridge:registered");
 
+/** The registrations a later activation has to re-publish, kept beside the guard
+ *  that makes the setup once-per-process. See `activationState`. */
+const ACTIVATION_KEY = Symbol.for("pi-free-bridge:activation");
+
 // ---------------------------------------------------------------------------
 // Picker scope (enabledModels)
 // ---------------------------------------------------------------------------
@@ -235,9 +239,13 @@ const REG_KEY = Symbol.for("pi-free-bridge:registered");
  *
  *  The repair below is append-only and idempotent: it never removes, reorders
  *  or rewrites an existing entry, and never touches any other settings key. */
+/** `absent` is not a failure. A host without `pi` installed has no
+ *  settings.json, and that is the normal state for the extension there (#40).
+ *  Callers stay silent on it and must never create the file or its parent. */
 export type EnabledPatternResult =
 	| { status: "unchanged" }
 	| { status: "added"; text: string; previousCount: number }
+	| { status: "absent" }
 	| { status: "malformed"; reason: string };
 
 function stripBom(text: string): string {
@@ -411,6 +419,11 @@ export function repairEnabledModels(settingsPath: string = SETTINGS_PATH): Enabl
 	try {
 		raw = readFileSync(settingsPath, "utf-8");
 	} catch (err) {
+		// A missing file is not a broken one. Pi is not installed on every host
+		// that loads this extension, so ENOENT — including a missing `~/.pi/agent`
+		// parent, which raises the same code — is reported as absence and never
+		// repaired by creating anything (#40).
+		if ((err as { code?: string }).code === "ENOENT") return { status: "absent" };
 		return { status: "malformed", reason: `could not read ${settingsPath}: ${(err as Error).message}` };
 	}
 
@@ -603,11 +616,21 @@ function buildPiModels(raw: RegistryModel[]) {
 		const modalities = (m.meta.modalities ?? {}) as Record<string, string[]>;
 		const family = (m.meta.family as string) || "";
 
-		// Pi accepts only "text" | "image" inputs; the registry also lists
-		// video/pdf/audio.
-		const declaredInput = (modalities.input ?? ["text"]).filter(
-			(x) => x === "text" || x === "image",
-		);
+		// Pi accepts only "text" | "image" inputs, while the registry sends MIME
+		// types (`image/jpeg`, `image/png`, ...) next to video/pdf/audio. Comparing
+		// the two by equality kept every vision model out of the picker: no MIME
+		// type is the string "image", so `deepseek-v4.1-flash-free` and 90 other
+		// free models arrived saying they read text only (#41). Normalize to Pi's
+		// vocabulary, drop what Pi cannot express, and dedupe: four image MIME
+		// types are one `image` token, and claiming it four times would be a lie
+		// that survives all the way to the UI.
+		const declaredInput = [
+			...new Set(
+				(modalities.input ?? ["text"])
+					.map((x) => (x === "text" ? "text" : x === "image" || x.startsWith("image/") ? "image" : undefined))
+					.filter((x): x is "text" | "image" => x !== undefined),
+			),
+		];
 
 		const model: Record<string, unknown> = {
 			id: m.id,
@@ -1299,6 +1322,78 @@ export function noteInstalledTag(url: string, tag: string): void {
 	latestTagReads.set(url, Promise.resolve(tag));
 }
 
+// ---------------------------------------------------------------------------
+// Activation state
+//
+// The guard in the factory is about cost, not about registration. Pi builds a
+// new resource registry for each activation and re-imports this module on
+// `/reload`, so what a registry must contain has to be re-published from
+// somewhere that outlives the module instance: `globalThis`, next to the guard.
+// ---------------------------------------------------------------------------
+
+/** The exact objects Pi's two registration methods take. Derived from the API so
+ *  a change on Pi's side cannot leave a stale copy of the shape here. */
+type ProviderRegistration = Parameters<ExtensionAPI["registerProvider"]>[1];
+type CommandRegistration = Parameters<ExtensionAPI["registerCommand"]>[1];
+
+/** What a second activation needs and the first one already paid for. */
+type ActivationState = {
+	/** The registry of the newest activation. A command built by an older module
+	 *  instance publishes through this one, never through the dead `pi` it closed
+	 *  over — otherwise a menu refresh after `/reload` would register into a
+	 *  registry Pi no longer reads. */
+	pi?: ExtensionAPI;
+	/** The catalog last published, when there was one. Absent or empty means
+	 *  "publish no provider": an empty list would blank the picker. */
+	models?: RegistryModel[];
+	/** The three commands, by name, in registration order. */
+	commands: Map<string, CommandRegistration>;
+};
+
+/** The process-wide activation state, created on the first activation and found
+ *  again by every later one — including one started by a re-imported module. */
+function activationState(g: Record<symbol, unknown>): ActivationState {
+	const existing = g[ACTIVATION_KEY] as ActivationState | undefined;
+	if (existing) return existing;
+	const created: ActivationState = { commands: new Map() };
+	g[ACTIVATION_KEY] = created;
+	return created;
+}
+
+/** The one provider payload this bridge ever publishes. Startup, the menu
+ *  refresh, the post-install republish and a `/reload` re-registration all use
+ *  it: separate copies would eventually disagree about `refreshModels` or the
+ *  streaming handler.
+ *
+ *  Registration after initial loading takes effect immediately
+ *  (docs/custom-provider.md:122), so publishing a fresh list never asks the user
+ *  to restart Pi. */
+function providerConfig(models: RegistryModel[]): ProviderRegistration {
+	return {
+		apiKey: API_KEY,
+		api: API,
+		baseUrl: RELAY_URL,
+		authHeader: true,
+		models: buildPiModels(models),
+		// Pi calls this on every model refresh, so the picker follows the
+		// service instead of a snapshot taken at startup. No embedded list
+		// and no fallback: an unreachable catalog reports empty.
+		refreshModels: async ({ signal }: { signal?: AbortSignal }) =>
+			buildPiModels((await fetchRelayCatalog(signal)).models) as never,
+		streamSimple: gateStreamSimple,
+	};
+}
+
+/** Everything a resource registry must contain, published again on every
+ *  activation. Cheap on purpose: no relay, no state migration, no catalog read —
+ *  the guarded setup below has already paid for all of it. */
+function republishRegistration(target: ExtensionAPI, activation: ActivationState): void {
+	if (activation.models && activation.models.length > 0) {
+		target.registerProvider(PROVIDER, providerConfig(activation.models));
+	}
+	for (const [name, options] of activation.commands) target.registerCommand(name, options);
+}
+
 export default async function (pi: ExtensionAPI) {
 	// One read per release, at startup, in the background: the menu must not wait
 	// for the network, but it must have the fact when it opens.
@@ -1307,30 +1402,32 @@ export default async function (pi: ExtensionAPI) {
 	} catch {
 		// A release read that cannot even start is "no answer", not a crash.
 	}
+	// S2-S3 and #38: the guard is about the cost of the setup below — the relay
+	// spawn, the state-pointer resolution and migration, the `enabledModels`
+	// repair and the catalog read are one-per-process. The registrations are not:
+	// Pi hands each activation a fresh, empty registry, so returning here before
+	// re-publishing them would leave the bridge installed but silent — no menu and
+	// no doctor, the only two ways to diagnose exactly that.
 	const g = globalThis as Record<symbol, unknown>;
-	if (g[REG_KEY]) return;
+	const activation = activationState(g);
+	activation.pi = pi;
+	if (g[REG_KEY]) {
+		republishRegistration(pi, activation);
+		return;
+	}
 
-	/** Register or re-register the provider from a catalog. Registration after
-	 *  initial loading takes effect immediately (docs/custom-provider.md:122),
-	 *  so publishing a fresh list never asks the user to restart Pi.
+	/** Register or re-register the provider from a catalog, and remember it so a
+	 *  later activation can re-publish it without a second relay or a second read.
 	 *
-	 *  One body for the three callers — startup, the menu refresh and the
-	 *  post-install republish — because three copies would eventually disagree
-	 *  about `refreshModels` or the streaming handler. */
+	 *  One body for every caller — startup, the menu refresh, the post-install
+	 *  republish and the `/reload` re-registration — because separate copies would
+	 *  eventually disagree about `refreshModels` or the streaming handler. */
 	function publishCatalog(models: RegistryModel[]): void {
-		pi.registerProvider(PROVIDER, {
-			apiKey: API_KEY,
-			api: API,
-			baseUrl: RELAY_URL,
-			authHeader: true,
-			models: buildPiModels(models),
-			// Pi calls this on every model refresh, so the picker follows the
-			// service instead of a snapshot taken at startup. No embedded list
-			// and no fallback: an unreachable catalog reports empty.
-			refreshModels: async ({ signal }: { signal?: AbortSignal }) =>
-				buildPiModels((await fetchRelayCatalog(signal)).models) as never,
-			streamSimple: gateStreamSimple,
-		});
+		activation.models = models;
+		// `activation.pi`, never the `pi` captured here: this body outlives the
+		// activation that built it (a menu refresh after `/reload`), and the
+		// registry that died with the old activation would swallow the write.
+		(activation.pi ?? pi).registerProvider(PROVIDER, providerConfig(models));
 	}
 
 	const session = resolveSessionId();
@@ -1436,6 +1533,9 @@ export default async function (pi: ExtensionAPI) {
 	// See ensureEnabledPattern for why this cannot fix the running session.
 	// The kill switch lives inside repairEnabledModels, not here, so every caller
 	// is covered.
+	// `absent` is deliberately silent (#40). A host without Pi installed has no
+	// settings file, so there is no scope to repair and nothing is broken. An
+	// error line for the normal state only trains people to ignore errors.
 	const scope = repairEnabledModels();
 	if (scope.status === "added") {
 		console.error(
@@ -2268,7 +2368,15 @@ export default async function (pi: ExtensionAPI) {
 		}
 	}
 
-	pi.registerCommand("free-bridge", {
+	/** Register one command now and remember it, so a later activation can
+	 *  publish the same surface into the registry Pi just built. Same names, same
+	 *  handlers: only the registry they land in changes. */
+	function publishCommand(name: string, options: CommandRegistration): void {
+		pi.registerCommand(name, options);
+		activation.commands.set(name, options);
+	}
+
+	publishCommand("free-bridge", {
 		description: "Open the pi-free-bridge menu: relay, WARP, wire mode, models, session",
 		// No arguments on purpose: the owner rejected argument forms, so there is
 		// nothing here for autocomplete to hint at.
@@ -2277,7 +2385,7 @@ export default async function (pi: ExtensionAPI) {
 		},
 	});
 
-	pi.registerCommand("free-bridge-warp-recycle", {
+	publishCommand("free-bridge-warp-recycle", {
 		description:
 			"Rotate the WARP exit right now — manual recovery when a 429 keeps killing turns",
 		handler: async (_args: string, ctx) => {
@@ -2285,7 +2393,7 @@ export default async function (pi: ExtensionAPI) {
 		},
 	});
 
-	pi.registerCommand("free-bridge-doctor", {
+	publishCommand("free-bridge-doctor", {
 		description: "Diagnose and repair why the free OpenCode models are missing from the picker",
 		handler: async (_args: string, ctx) => {
 			// S34: the effective id lives on the wire, so read it from the relay.
@@ -2351,21 +2459,33 @@ export default async function (pi: ExtensionAPI) {
 					`  scope:      repaired — appended "${SCOPE_PATTERN}" to enabledModels ` +
 						`(${result.previousCount} -> ${result.previousCount + 1} entries)`,
 				);
+			} else if (result.status === "absent") {
+				// Nothing is broken on a host that has no Pi installation: there is no
+				// settings file and no picker to scope. Report the absence as a fact,
+				// with no repair advice — the "repair" would be to create a file this
+				// host has no use for.
+				lines.push(`  scope:      not applicable — ${SETTINGS_PATH} does not exist`);
+				lines.push("              no Pi installation on this host, so there is no picker to scope");
 			} else {
 				lines.push(`  scope:      FAILED — ${result.reason}`);
 				lines.push(`              edit ${SETTINGS_PATH} by hand and add "${SCOPE_PATTERN}"`);
 			}
 
-			lines.push(
-				"",
-				"  Pi resolves the picker scope once at startup and never re-reads",
-				"  settings.json, so any change here applies on the next Pi launch.",
-				"",
-				`  If the models still do not appear, run:`,
-				`    pi -p --model ${PROVIDER}/deepseek-v4.1-flash-free "Reply with exactly: OK"`,
-				"  A non-zero exit or a non-OK reply is a gate or session-id problem,",
-				"  not a scope problem — see the \"Relay status\" menu item.",
-			);
+			// The picker advice below only makes sense when a picker exists. On a
+			// host without Pi there is no launch to restart and no `pi` to run the
+			// probe with, so both instructions would be unfollowable (#40).
+			if (result.status !== "absent") {
+				lines.push(
+					"",
+					"  Pi resolves the picker scope once at startup and never re-reads",
+					"  settings.json, so any change here applies on the next Pi launch.",
+					"",
+					`  If the models still do not appear, run:`,
+					`    pi -p --model ${PROVIDER}/deepseek-v4.1-flash-free "Reply with exactly: OK"`,
+					"  A non-zero exit or a non-OK reply is a gate or session-id problem,",
+					"  not a scope problem — see the \"Relay status\" menu item.",
+				);
+			}
 
 			ctx.ui.notify(lines.join("\n"), result.status === "malformed" ? "error" : "info");
 		},

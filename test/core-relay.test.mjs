@@ -715,11 +715,17 @@ test("T11 (S2): a proxy that dies naming its reason reports that line verbatim o
 	const fresh = await import("../core/relay.mjs?case=warp-stderr-tail");
 	const child = { pid: 41918, stderr: new PassThrough() };
 	const messages = await captureWarnings(async () => {
+		// The child speaks when it starts, which is after spawn - and ensureWarpWithDeps
+		// probes once BEFORE spawning to ask whether a warp is already up. So the words
+		// belong on every probe after the first, never on a hardcoded attempt count.
+		let calls = 0;
 		const started = await fresh.ensureWarpWithDeps(
 			warpStartDeps({
-				probe: async (_url, attempts) => {
-					// Exactly what warp-minimal says before it exits 1 on a bad resolver.
-					if (attempts === 6) child.stderr.write('starting on 127.0.0.1:8789\nconfig: dns: dns server "nope": not an ip:port\n');
+				probe: async () => {
+					if (++calls > 1) {
+						// Exactly what warp-minimal says before it exits 1 on a bad resolver.
+						child.stderr.write('starting on 127.0.0.1:8789\nconfig: dns: dns server "nope": not an ip:port\n');
+					}
 					return false;
 				},
 				spawn: () => child,
@@ -778,10 +784,13 @@ test("T11 (S2): the once-per-process guard still logs a single line across two f
 	const first = await import("../core/relay.mjs?case=warp-stderr-child-1");
 	const child = { pid: 41920, stderr: new PassThrough() };
 	const messages = await captureWarnings(async () => {
+		// Same shape as the case above: the pre-spawn probe answers "is a warp already
+		// up", so only the probes after it can carry the child's own words.
+		let calls = 0;
 		await first.ensureWarpWithDeps(
 			warpStartDeps({
-				probe: async (_url, attempts) => {
-					if (attempts === 6) child.stderr.write("config: dns: unspecified address 0.0.0.0\n");
+				probe: async () => {
+					if (++calls > 1) child.stderr.write("config: dns: unspecified address 0.0.0.0\n");
 					return false;
 				},
 				spawn: () => child,

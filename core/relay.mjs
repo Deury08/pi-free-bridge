@@ -1132,13 +1132,37 @@ export function resolveWarpTarget(configPath = warpConfigPath()) {
 	return buildWarpTarget(host, port, healthPath, usedFile ? "config" : "default");
 }
 
+/** Does this health body admit that traffic can pass?
+ *
+ *  A proxy answers `/health` as soon as its process is up, while its tunnel is
+ *  still warming up. Spawning the relay against it then sends every request
+ *  through a route that is not ready, and the free tier answers
+ *  `429 FreeUsageLimitError: Free usage limit reached` — not quota, because the
+ *  same request works once the tunnel settles. The proxy's own admission field
+ *  is `active`, which the container entrypoint already reads for this exact
+ *  reason (`packages/cpamc/docker-entrypoint.mjs:66`).
+ *
+ *  A body that does not declare it is evidence of nothing: a response is then
+ *  all there is to go on, and demanding the field would turn a compatible proxy
+ *  into "WARP is down" and move every user to local egress. */
+async function warpAdmitsTraffic(res) {
+	try {
+		const body = await res.json();
+		if (body && typeof body === "object" && "active" in body) return Number(body.active) > 0;
+	} catch {
+		// Not JSON, or no body to read: no readiness field, no verdict.
+	}
+	return true;
+}
+
 /** Probe a WARP health endpoint. Never throws.
+ *  Ready means the endpoint answers AND its tunnel admits traffic.
  *  @returns {Promise<boolean>} */
 export async function probeWarp(healthUrl, attempts) {
 	for (let i = 0; i < attempts; i++) {
 		try {
 			const res = await fetch(healthUrl, { signal: AbortSignal.timeout(750) });
-			if (res.ok) return true;
+			if (res.ok && (await warpAdmitsTraffic(res))) return true;
 		} catch {
 			// not up yet
 		}
@@ -1517,6 +1541,15 @@ function warnWarpStart(detail) {
  *  is provably ours, and nothing new is started.
  *  @param {EnsureWarpDeps} deps
  *  @returns {Promise<boolean>} */
+/** How long the startup path waits for WARP to admit traffic.
+ *
+ *  A tunnel needs a few seconds after its process is up; the measured warm-up
+ *  here is about 3 s and 15 x 300 ms covers it. It is a boot cost paid only
+ *  when WARP is slow, and it is strictly better than spawning the relay onto a
+ *  route that answers 429 until it settles. The container entrypoint allows
+ *  itself 90 s because it is not on Pi's activation path. */
+const WARP_READY_ATTEMPTS = 15;
+
 export async function ensureWarpWithDeps(deps) {
 	const target = deps.target;
 
@@ -1553,7 +1586,7 @@ export async function ensureWarpWithDeps(deps) {
 		if (holder?.ours) deps.record(holder.pid, holder.exe ?? bin);
 		// The holder may still be coming up: give it the same probe instead of a
 		// spawn that could never have bound.
-		return await deps.probe(target.healthUrl, 6);
+		return await deps.probe(target.healthUrl, WARP_READY_ATTEMPTS);
 	}
 
 	// (e) Spawn the binary, handing it the shared config file when it exists so
@@ -1577,10 +1610,9 @@ export async function ensureWarpWithDeps(deps) {
 		// binary while a new one sits on disk.
 		deps.record(child?.pid, bin);
 
-		// (f) Probe again up to 6 attempts.
-		const up = await deps.probe(target.healthUrl, 6);
-		// S2: a child of ours that never answered failed to start. When it said why
-		// on stderr, that line is the reason; a silent one keeps today's silence.
+		// (f) Probe again until the tunnel admits traffic, and when a child of ours
+		//     never answered, its own last stderr line is the reason.
+		const up = await deps.probe(target.healthUrl, WARP_READY_ATTEMPTS);
 		const said = lastStderrLine(stderrTail());
 		if (!up && said) warnWarpStart(said);
 		return up;

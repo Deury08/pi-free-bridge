@@ -271,16 +271,35 @@ const fingerprintBefore = realFingerprint();
 
 /* ------------------------------------------------------------------ */
 /* 15. D5 — error branches of the write path.                           */
+/*                                                                     */
+/* #40: a settings.json that does not exist is not an error. Pi is not  */
+/* installed on every host that loads this extension, so a missing file */
+/* is the normal state there, not a broken one. It must report          */
+/* `absent`, and — the part that actually protects the user — it must   */
+/* never create the file or walk its parent directory into existence.   */
 /* ------------------------------------------------------------------ */
 {
 	delete process.env.PI_FREE_BRIDGE_SELF_REPAIR;
 	try {
-		const missing = repairEnabledModels(join(tmp, "does-not-exist.json"));
-		assert.equal(missing.status, "malformed");
-		assert.match(missing.reason, /could not read/);
+		const missingPath = join(tmp, "does-not-exist.json");
+		const missing = repairEnabledModels(missingPath);
+		assert.equal(missing.status, "absent", "an absent file is a normal state, not a malformed one");
+		assert.throws(() => readFileSync(missingPath), /ENOENT/, "the repair must never create the settings file");
+
+		// A missing parent directory is the same absence and not a different
+		// error: the extension must not mkdir its way into ~/.pi/agent on a host
+		// that has no pi.
+		const noParent = join(tmp, "no-such-dir", "settings.json");
+		assert.equal(
+			repairEnabledModels(noParent).status,
+			"absent",
+			"a missing ~/.pi/agent is an absence too, not a read error",
+		);
+		assert.throws(() => readFileSync(noParent), /ENOENT/, "the repair must never create the directory");
 
 		// A directory is readable on some platforms but is never writable as a
-		// file, so either branch is a legitimate outcome; both must fail closed.
+		// file, so either branch is a legitimate outcome; both must fail closed,
+		// and neither may be reported as a mere absence.
 		const asDir = repairEnabledModels(tmp);
 		assert.equal(asDir.status, "malformed");
 		assert.match(asDir.reason, /could not read|could not write/);
