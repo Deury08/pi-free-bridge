@@ -79,3 +79,26 @@ en los tres puntos de uso, cacheado y cacheando también la ausencia.
 Todo lo anterior está citado por el agente de WARP desde el código (`main.go`, `facts.go`, `types.go`).
 La URL del trace (`https://1.1.1.1/cdn-cgi/trace`) queda **sólo** de su lado: el relay deja de
 importar `WARP_TRAFFIC_URL` cuando borre su lectura propia.
+
+## Resolución (cierre, no entrega)
+
+**PR #73 cerrado sin mergear.** La fuente de la dirección no existe.
+
+La salida `local` es el camino **directo** del host, sin túnel. Su dirección es la del proveedor de
+internet; el proxy de WARP sólo publica sus túneles (`/exits` devuelve `warp-…` y nada más). Pedirle
+ese dato es pedirle algo que no tiene: el código nuevo no encontraba ningún fact `local`, se
+comportaba como antes y pasaba los tests contra un proxy falso que sí lo publicaba.
+
+**Verificado en el código, y es lo que hace innecesario todo el trabajo:** el parqueo nunca bloquea
+un request, sólo cambia el orden.
+
+- `egressOrder` (relay.mjs:537): con `local` parqueado en modo auto → `["warp","local"]`.
+- El loop de dispatch (4578+) recorre la cadena con failover: si `warp` no responde, cae a `local`.
+
+**El defecto real, ya acotado:** durante la ventana del parqueo, la salida directa queda detrás
+aunque su cuota se haya recuperado. Cuesta velocidad y gasta cuota de WARP sin necesidad. No es una
+caída. Si se quiere atacar: acortar el parqueo local, o liberarlo cuando la observación de WARP
+muestre una dirección nueva — nunca leyendo del proxy una dirección que el proxy no tiene.
+
+**Regla que queda:** un test verde contra un doble de prueba que publica un dato inexistente no
+prueba el arreglo; prueba el doble. Antes de codificar contra un contrato, medir el contrato real.
