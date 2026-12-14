@@ -29,6 +29,7 @@ import { createServer } from "node:http";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { WARP_TRAFFIC_URL } from "./core/warp.mjs";
 
 // ---------------------------------------------------------------------------
 // Gate helpers (pure, exported for tests)
@@ -2166,6 +2167,12 @@ function normalizeQuotaEntry(entry) {
 		parked_until: entry.parked_until,
 		observed_at: time(entry.observed_at),
 		reason: text(entry.reason),
+		// S1 (exit-parking-ip): the public address the park was earned on. Only the
+		// local egress carries one — every other entry is already keyed by the
+		// address the gate refused, so a `bound_ip` there would be the same value
+		// twice — and its absence is a real state: nothing could be observed, so the
+		// clock is the only rule left (S5).
+		bound_ip: text(entry.bound_ip),
 		hits: Number.isInteger(entry.hits) && entry.hits > 0 ? entry.hits : 1,
 	};
 }
@@ -2215,7 +2222,7 @@ function ledgerKeyFor(ip) {
  *  address reads as a history instead of a single last value. An egress whose
  *  key cannot be derived parks nothing: without a key there is nothing a later
  *  request could match. */
-export function parkQuotaEgress(ledger, { ip, exitId, parkedUntil, reason, now = Date.now() } = {}) {
+export function parkQuotaEgress(ledger, { ip, exitId, parkedUntil, reason, boundIp, now = Date.now() } = {}) {
 	const key = ledgerKeyFor(ip);
 	if (!key) return ledger;
 	if (typeof parkedUntil !== "number" || !Number.isFinite(parkedUntil)) return ledger;
@@ -2240,6 +2247,32 @@ export function parkQuotaEgress(ledger, { ip, exitId, parkedUntil, reason, now =
 		reason: keep ? previous.reason : typeof reason === "string" && reason ? reason : undefined,
 		hits: (Number.isInteger(previous?.hits) && previous.hits > 0 ? previous.hits : 0) + 1,
 	};
+	// S1 (exit-parking-ip): the local egress is the one park that has no address of
+	// its own, so the address the 429 was earned on is written down next to it. A
+	// kept (longer) park keeps ITS address: the deadline that stands and the
+	// address that deadline is about have to be the same observation. Every other
+	// key is already an address, so nothing is added there and no existing entry
+	// changes shape.
+	if (key === LOCAL_EGRESS_KEY) {
+		egresses[key].bound_ip = keep
+			? (typeof previous.bound_ip === "string" && previous.bound_ip ? previous.bound_ip : quotaEgressKey(boundIp))
+			: quotaEgressKey(boundIp);
+	}
+	return { version: QUOTA_LEDGER_VERSION, egresses };
+}
+
+/** Pure: the ledger without one egress's entry. Used by the one event that is
+ *  not a clock: the local park is lifted because the address it was earned on is
+ *  gone (S2), and leaving the entry behind would let the next restart adopt a
+ *  park the running process already knows is stale. History is not lost for any
+ *  other key: an address that comes back is still guarded by its own entry. */
+export function dropQuotaEgress(ledger, ip) {
+	const key = ledgerKeyFor(ip);
+	if (!key) return ledger;
+	const source = ledger && typeof ledger.egresses === "object" && ledger.egresses ? ledger.egresses : {};
+	if (!(key in source)) return ledger;
+	const egresses = { ...source };
+	delete egresses[key];
 	return { version: QUOTA_LEDGER_VERSION, egresses };
 }
 
@@ -2428,13 +2461,236 @@ export function loadQuotaLedgerAtStartup(path = activeQuotaLedgerPath(), now = D
 
 /** Record one park in the ledger and persist it. The in-memory ledger is the
  *  answer requests read, and the file is what the next process reads back. */
-function rememberQuotaPark({ ip, exitId, parkedUntil, reason, now = Date.now() }) {
+function rememberQuotaPark({ ip, exitId, parkedUntil, reason, boundIp, now = Date.now() }) {
 	quotaLedger = writeQuotaLedger(
-		parkQuotaEgress(quotaLedger, { ip, exitId, parkedUntil, reason, now }),
+		parkQuotaEgress(quotaLedger, { ip, exitId, parkedUntil, reason, boundIp, now }),
 		activeQuotaLedgerPath(),
 		now,
 	);
 	return quotaLedger;
+}
+
+// ---------------------------------------------------------------------------
+// The local park is bound to the public address it was earned on (S1-S5)
+// ---------------------------------------------------------------------------
+//
+// A 429 on the local egress is evidence about ONE public address: "the gate
+// refused the traffic that left from here". The park used to keep only a clock
+// (`localParkedUntil`, 3,610 s for the everyday `retry-after: 3600`) and an entry
+// under the `local` key, so when the address changed underneath it — a
+// reconnected uplink, a new ISP lease, a hotspotted phone — the relay went on
+// obeying a window against an address that no longer existed, while the new one
+// had a quota nobody had spent. Auto mode was not auto: it obeyed a clock
+// instead of the observed fact (L1, L2).
+//
+// So the park now carries the address it was earned on and is judged against the
+// address the relay observes now:
+//
+//   same address  the park stands. Retrying a condemned address on every request
+//                 is a guard that guards nothing (S3).
+//   new address   the park is lifted at once, without waiting for the clock, and
+//                 the egress returns to the place it had before it was parked
+//                 (S2). The clock is untouched: `/health` still reports it free.
+//   no address    nothing can contradict the park, so the clock rules exactly as
+//                 it did before this rule existed. A read that failed may never
+//                 strand an egress (S5), and the window always expires it.
+//
+// The two ways out are independent (S4): the clock expires a park with no read at
+// all, and a changed address lifts it while the window is still wide open.
+//
+// Where the address comes from: the relay had no observation of its own, so this
+// adds the one this project already uses to learn an egress address — the
+// Cloudflare trace, read over the local route and parsed for `ip=`. It is read at
+// the moment a local 429 parks the egress (that address is what the park is
+// about) and while a park is live (that is the only time the answer can change a
+// decision). With nothing parked nothing is read, so the steady request path pays
+// no hop and is byte-identical to before. `RELAY_EGRESS_TRACE_URL` points the
+// read elsewhere, and an empty value switches observation off: no address, the
+// clock, exactly today's behaviour.
+
+/** Where the local egress asks what address the world sees. Plain HTTP on
+ *  purpose: the body is public, one `ip=` line is the whole contract, and the
+ *  proxy's own traffic proof already asks this question this way. */
+export const LOCAL_EGRESS_TRACE_URL = WARP_TRAFFIC_URL;
+
+/** The read rides on a decision someone is waiting for, so it may never outlive a
+ *  second and a half of patience. */
+export const LOCAL_EGRESS_TRACE_TIMEOUT_MS = 1_500;
+
+/** One observation per minute by default. This is not a liveness probe: it
+ *  answers "is the park still about this address", and an address does not change
+ *  per request. `RELAY_EGRESS_IP_TTL_MS` moves the window (0 observes on every
+ *  decision), because the window is a cost, never a rule. */
+export const LOCAL_EGRESS_IP_TTL_MS = 60_000;
+
+// The last OBSERVED address — never guessed — when it was read, and the last read
+// that produced nothing. An absent address is "not observed", which is not the
+// same as "unchanged" (S5).
+let localEgressPublicIp;
+let localEgressPublicIpAt = 0;
+let localEgressPublicIpMissAt = 0;
+let localEgressPublicIpRead;
+// Why the last decision lifted the park, so `/health` can name the reason instead
+// of leaving "not parked" as a black box (S6).
+let localParkLiftedFor;
+
+/** Pure: where to ask. An unset variable means the default address, and an empty
+ *  one means "do not ask" — an operator who wants no trace traffic at all gets
+ *  the clock, which is exactly the behaviour before this rule existed (S5). */
+export function localEgressTraceUrl(env = process.env) {
+	// OFF unless asked for: observing the address costs one outbound read on the
+	// request path, and the clock alone is the behaviour this relay had before. An
+	// operator turns it on by naming the URL; naming it empty keeps it off.
+	if (env?.RELAY_EGRESS_TRACE_URL === undefined) return "";
+	return String(env.RELAY_EGRESS_TRACE_URL).trim();
+}
+
+/** Pure: how long one observation stands, in milliseconds. The window is read at
+ *  call time so an operator (and a test) can move it without restarting the
+ *  process — the same reason the trace URL is read at call time. A value that is
+ *  not a non-negative integer keeps the default, and `0` means "observe on every
+ *  decision": the window is a cost, never a rule. */
+export function localEgressIpWindowMs(env = process.env) {
+	const raw = env?.RELAY_EGRESS_IP_TTL_MS;
+	if (raw === undefined) return LOCAL_EGRESS_IP_TTL_MS;
+	const parsed = Number.parseInt(String(raw).trim(), 10);
+	return Number.isInteger(parsed) && parsed >= 0 ? parsed : LOCAL_EGRESS_IP_TTL_MS;
+}
+
+/** Pure: the address the trace reported, or `undefined`. One `ip=` line is the
+ *  whole contract; anything else — another key, a hostname, a body that is not
+ *  text — is not an observation, because a guessed address would lift a live park
+ *  for nothing (S5). */
+export function parseTracePublicIp(body) {
+	const text = typeof body === "string" ? body : "";
+	for (const line of text.split("\n")) {
+		const trimmed = line.trim();
+		if (!trimmed.startsWith("ip=")) continue;
+		return quotaEgressKey(trimmed.slice(3));
+	}
+	return undefined;
+}
+
+/** The bounded read. Never throws: a trace that does not answer produced no
+ *  observation, which is a state the clock already knows how to handle (S5). */
+async function readLocalEgressPublicIp(url) {
+	try {
+		const response = await fetch(url, {
+			method: "GET",
+			headers: { accept: "text/plain" },
+			signal: AbortSignal.timeout(LOCAL_EGRESS_TRACE_TIMEOUT_MS),
+		});
+		if (!response.ok) {
+			try {
+				await response.arrayBuffer();
+			} catch {
+				// The answer is already "no address"; a body nobody wants is not a second
+				// failure.
+			}
+			return undefined;
+		}
+		return parseTracePublicIp(await response.text());
+	} catch {
+		return undefined;
+	}
+}
+
+/** The local egress's public address as last observed, read at most once per
+ *  window and shared between concurrent callers. `fresh` skips the window: a park
+ *  is about the address at the moment of the 429, so the read that binds it may
+ *  not answer from a minute ago. A failed read leaves the last known address and
+ *  its own timestamp alone — no evidence is not evidence of change (S5). */
+export async function observeLocalEgressIp(now = Date.now(), { fresh = false } = {}) {
+	const url = localEgressTraceUrl();
+	if (!url) return undefined;
+	const window = localEgressIpWindowMs();
+	if (!fresh) {
+		if (localEgressPublicIpAt && now - localEgressPublicIpAt < window) return localEgressPublicIp;
+		// A failed read is not evidence of change, so the last known address stands
+		// with its own timestamp while the window protects a bad minute (S5).
+		if (localEgressPublicIpMissAt && now - localEgressPublicIpMissAt < window) return localEgressPublicIp;
+	}
+	if (localEgressPublicIpRead) return localEgressPublicIpRead;
+	localEgressPublicIpRead = (async () => {
+		try {
+			const ip = await readLocalEgressPublicIp(url);
+			if (ip) {
+				localEgressPublicIp = ip;
+				localEgressPublicIpAt = Date.now();
+				localEgressPublicIpMissAt = 0;
+			} else {
+				localEgressPublicIpMissAt = Date.now();
+			}
+			return ip ?? localEgressPublicIp;
+		} finally {
+			localEgressPublicIpRead = undefined;
+		}
+	})();
+	return localEgressPublicIpRead;
+}
+
+/** Pure: is a live local park still about the address the relay sees now?
+ *  `expired` and `ip_changed` both free the egress and neither needs the other
+ *  (S4). `clock` is the verdict for every park that stands — the window is what
+ *  holds it, whether the address matched or could not be read at all (`unobserved`,
+ *  S5) — and both of those keep the park exactly as it was. */
+export function judgeLocalPark({ parkedUntil, boundIp, observedIp, now = Date.now() }) {
+	if (!(typeof parkedUntil === "number" && parkedUntil > now)) return { stands: false, reason: "expired" };
+	if (!boundIp) return { stands: true, reason: "clock" };
+	if (!observedIp) return { stands: true, reason: "unobserved" };
+	if (boundIp === observedIp) return { stands: true, reason: "clock" };
+	return { stands: false, reason: "ip_changed" };
+}
+
+/** The address the live local park was earned on, or `undefined` when none was
+ *  observed then — a park that predates this rule, or one written while the read
+ *  failed (S5). */
+function localParkBoundIp() {
+	const entry = quotaLedger?.egresses?.[LOCAL_EGRESS_KEY];
+	return typeof entry?.bound_ip === "string" && entry.bound_ip ? entry.bound_ip : undefined;
+}
+
+/** S1-S5: does the local park still stand? Nothing live means no read at all, so
+ *  a request with nothing parked costs exactly what it cost before. */
+async function localParkHolds(now = Date.now()) {
+	if (!(now < localParkedUntil)) return false;
+	const boundIp = localParkBoundIp();
+	// S5: a park that names no address cannot be contradicted by one, so the clock
+	// rules — today's behaviour, unchanged.
+	if (!boundIp) return true;
+	const observedIp = await observeLocalEgressIp(now);
+	const verdict = judgeLocalPark({ parkedUntil: localParkedUntil, boundIp, observedIp, now });
+	if (verdict.stands) return true;
+	liftLocalQuotaPark(now, verdict.reason, { boundIp, observedIp });
+	return false;
+}
+
+/** Drop the local park because the address it was earned on is gone. The clock and
+ *  the ledger entry go together: leaving the entry behind would let the next
+ *  restart adopt a park this process already knows is stale. */
+function liftLocalQuotaPark(now, reason, { boundIp, observedIp }) {
+	localParkedUntil = 0;
+	localParkLiftedFor = reason;
+	quotaLedger = writeQuotaLedger(dropQuotaEgress(quotaLedger, LOCAL_EGRESS_KEY), activeQuotaLedgerPath(), now);
+	process.stderr.write(
+		`pi-free-bridge relay: local egress unparked — its public address changed (${boundIp} -> ${observedIp})\n`,
+	);
+	logWarpEvent("local_unparked", { reason, from: boundIp, to: observedIp });
+}
+
+/** What `/health` says about the local park (S6). `reason` says which rule put the
+ *  egress where it is: `clock` while the window holds it — an address that matched
+ *  and an address that could not be read both leave the clock in charge —
+ *  `ip_changed` once a new address freed it, and `null` when no park stands and
+ *  none was lifted. */
+export function localParkHealth(now = Date.now()) {
+	const parkedForMs = Math.max(0, localParkedUntil - now);
+	return {
+		parkedForMs,
+		ip: localParkBoundIp() ?? null,
+		observedIp: localEgressPublicIp ?? null,
+		reason: parkedForMs > 0 ? "clock" : localParkLiftedFor ?? null,
+	};
 }
 
 // ---------------------------------------------------------------------------
@@ -2992,6 +3248,11 @@ export function resetWarpStateForTests() {
 	warpPreferred = false;
 	lastEgress = undefined;
 	localParkedUntil = 0;
+	localEgressPublicIp = undefined;
+	localEgressPublicIpAt = 0;
+	localEgressPublicIpMissAt = 0;
+	localEgressPublicIpRead = undefined;
+	localParkLiftedFor = undefined;
 	deliveringWarpStreams = 0;
 	quotaLedger = emptyQuotaLedger();
 	quotaLedgerFile = undefined;
@@ -4320,7 +4581,12 @@ export async function forward(req, res, pathname, config, existingTrace) {
 		// S5: walk the egress chain, failover only while nothing has reached
 		// the client. Whatever response ends the loop is delivered verbatim by
 		// the code below (error body byte-exact included).
-		const order = egressOrder(config.warpMode, warpPreferred, Date.now() < localParkedUntil);
+		// S1-S5 (exit-parking-ip): a parked local egress is judged against the public
+		// address the relay observes NOW, so a fresh address frees it without waiting
+		// for the clock. Nothing parked costs nothing: no read, and exactly the order
+		// this line produced before that rule existed.
+		const localParked = await localParkHolds(Date.now());
+		const order = egressOrder(config.warpMode, warpPreferred, localParked);
 		const errors = [];
 		let response = undefined;
 		let last429 = undefined;
@@ -4391,10 +4657,17 @@ export async function forward(req, res, pathname, config, existingTrace) {
 					if (parked) {
 						const now = Date.now();
 						localParkedUntil = now + parked;
+						// S1 (exit-parking-ip): the park is earned on ONE public address, so the
+						// address is read now — the moment of the 429 — and never later, when a
+						// reading could already belong to a different one. A read that fails
+						// binds nothing, and then only the clock rules (S5).
+						const boundIp = await observeLocalEgressIp(now, { fresh: true });
+						localParkLiftedFor = undefined;
 						// S10: the same park goes to the ledger file, so a restart does not offer
 						// the burnt IP first again. The write is best-effort and never throws.
 						rememberQuotaPark({
 							ip: LOCAL_EGRESS_KEY,
+							boundIp,
 							parkedUntil: localParkedUntil,
 							reason: "gate_429",
 							now,
@@ -4402,7 +4675,7 @@ export async function forward(req, res, pathname, config, existingTrace) {
 						process.stderr.write(
 							`pi-free-bridge relay: local egress parked for ${Math.round(parked / 1000)}s after its own 429\n`,
 						);
-						logWarpEvent("local_parked", { parkedMs: parked });
+						logWarpEvent("local_parked", { parkedMs: parked, ip: boundIp });
 					}
 				}
 			} catch (err) {
@@ -5152,6 +5425,11 @@ export async function handle(req, res, config) {
 			// remaining window rather than a timestamp, because that is the number
 			// a human reading /health actually wants.
 			localParkedForMs: Math.max(0, localParkedUntil - Date.now()),
+			// S6 (exit-parking-ip): WHY the local egress is parked or free — the address
+			// the park was earned on, the one observed now, and which of the two rules
+			// (the clock, or a changed address) put it where it is. "Parked" stops
+			// being a black box.
+			localPark: localParkHealth(Date.now()),
 			// S12: the ledger in one glance — how many egresses are parked right now,
 			// how long until the nearest one frees up, and the file it lives in.
 			quotaLedger: {
