@@ -69,3 +69,32 @@ humano que no elige nada sigue con el comportamiento de hoy, desde cualquier sup
 | T5 | S6 | inline | Pi muestra el valor actual y lo cambia; test sobre el resultado, no sobre el menú |
 | T6 | S7, S9 | inline | opencode y CPAMC leen el mismo valor; queda declarado dónde lo leerá su menú futuro |
 | T7 | S8 | **bloqueada** | requiere acuerdo con el dueño de `/panel`; no se ejecuta sin él |
+
+## Handoff al agente peer
+
+El dueño pidió entregar esta tarea al otro agente. El reparto es el mapa de propiedad ya acordado en
+`odd/tasks/ownership.md`, sin excepciones no escritas.
+
+**Del peer (sus superficies):**
+- `/panel` (S8, T7 completo): renderizar el modo actual y permitir cambiarlo, aditivo.
+- `packages/**`: el adaptador de opencode (S7, T6) y el de CPAMC (S9, T6), con el valor expuesto
+  donde el menú futuro lo leerá.
+- El **almacenamiento compartido** que decidan las cuatro superficies, si vive en su lado.
+
+**Mío hasta que se acuerde otra cosa por escrito:**
+- `relay.mjs` (la elección de salida: `fifo`, `paralelo`, parqueo que saca salidas) e `index.ts`
+  (el menú de Pi, S6/T5). Un worker ya está escribiendo ahí; dos agentes en el mismo archivo es la
+  única forma segura de romper esto.
+
+**Contrato que no se negocia, venga de donde venga:**
+
+1. **S1 — el default no cambia nada.** Quien no elige, tiene el comportamiento de hoy, byte a byte.
+2. **S5 — el proxy sigue agnóstico.** Ningún modo, parqueo ni nombre de modo llega al binario. Sólo
+   viaja qué salida se pide en cada petición.
+3. **Un solo almacenamiento.** Las cuatro superficies leen el mismo valor y escriben el mismo lugar.
+   Cuatro copias son cuatro verdades, y la que el relay leyó primero gana.
+4. **Evidencia, no afirmación.** Todo hecho sobre código compartido viaja como lectura con `path:line`
+   o se declara no leído. Esta noche esa regla evitó tres errores, y dos fueron míos.
+5. **Cada test discrimina.** Si se quita la lógica del modo, el test tiene que fallar.
+
+**Lo que ya está hecho y no hay que repetir:** la spec (S1-S9, T1-T7) y el mapa de superficies.
