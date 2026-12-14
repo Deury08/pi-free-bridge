@@ -122,13 +122,24 @@ mismas acciones que el menú `/free-bridge` de Pi y las que sirve el panel.
 | --- | --- |
 | Estado del relay | Puerto, versión, modo de WARP y exits usables |
 | Reciclar WARP | Pide confirmación y rota los exits; las llamadas en curso pueden cortarse |
-| Modo de WARP | Elige entre `off`, `auto` y `on` |
+| Modo de WARP | Elige entre `off`, `auto` y `on`: **si** se usa WARP |
+| Reparto de salidas WARP | Elige entre `default`, `fifo` y `parallel`: **cuál** de las salidas WARP sale en cada petición |
 | Diagnóstico | Lo que el relay sabe de su cuota y su egress |
 
-Las cuatro acciones no viven acá: son las de `core/menu.mjs`, el mismo modelo que
+Las cinco acciones no viven acá: son las de `core/menu.mjs`, el mismo modelo que
 renderiza el menú de Pi y el plugin de CPAMC. Este adaptador sólo las muestra y
 repite lo que devuelven, sin inventar un resultado: si el relay se niega, el toast
 dice exactamente lo que dijo el relay.
+
+El reparto de salidas es un valor **guardado**, así que el diálogo lo muestra antes
+de que elijas nada: el título dice cuál está en vigor y la opción actual aparece
+marcada como `(actual)`. `tui.js` no lo deduce: viene de
+`menuChoice("set-warp-exit-mode")` en `core/menu.mjs`, que lee la misma
+configuración que el relay lee y contra la que se escribe. `default` — el
+comportamiento de hoy — es una opción real, y un archivo que todavía no guardó
+nada se lee como `default` diciendo además que nunca se eligió. El cambio se
+aplica en la próxima petición: el relay relee la configuración y no hay que
+reiniciar nada.
 
 El menú necesita el archivo `tui.js` junto a `index.js` en el directorio del
 plugin: opencode descubre la parte TUI por directorio y resuelve el punto de

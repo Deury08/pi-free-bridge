@@ -14,7 +14,7 @@
  * @see https://opencode.ai/docs/plugins
  */
 
-import { menuActions, menuAction, runMenuAction } from "../../../core/menu.mjs";
+import { menuActions, menuAction, menuChoice, runMenuAction } from "../../../core/menu.mjs";
 
 /** The slash command and palette entry, in one place so the test can pin it.
  *  The name matches Pi's `free-bridge` command: the same word opens the same
@@ -23,7 +23,7 @@ import { menuActions, menuAction, runMenuAction } from "../../../core/menu.mjs";
 export const COMMAND = {
 	id: "pi-free-bridge.relay",
 	title: "Puente",
-	description: "Estado del relay, reciclar WARP, modo de WARP y diagnóstico",
+	description: "Estado del relay, reciclar WARP, modo de WARP, reparto de salidas y diagnóstico",
 	group: "Pi Free Bridge",
 	slash: { name: "free-bridge", aliases: ["relay"] },
 };
@@ -36,6 +36,20 @@ export function actionOptions(actions = menuActions()) {
 		value: action.id,
 		description: action.hint ?? action.description,
 	}));
+}
+
+/** Turn one action's values into dialog options. The value in force is marked
+ *  from the model's own flag, so the dialog says which one is current without
+ *  this file keeping an opinion about it. Pure, for the same reason as above. */
+export function choiceOptions(choices) {
+	return choices.map((choice) => {
+		const label = choice.label ?? choice.title ?? String(choice.value ?? choice);
+		return {
+			title: choice.current ? `${label} (actual)` : label,
+			value: String(choice.value ?? choice),
+			description: choice.description,
+		};
+	});
 }
 
 /**
@@ -52,11 +66,7 @@ export function planFor(id, actions = menuActions()) {
 		return {
 			kind: "choose",
 			title: action.confirm ?? action.label ?? action.id,
-			choices: (action.choices ?? []).map((choice) => ({
-				title: choice.label ?? choice.title ?? String(choice.value ?? choice),
-				value: String(choice.value ?? choice),
-				description: choice.description,
-			})),
+			choices: choiceOptions(action.choices ?? []),
 		};
 	}
 	if (action.confirm) return { kind: "confirm", text: action.confirm };
@@ -74,8 +84,10 @@ export function toastFor(result) {
 }
 
 /** The interactive menu: choose an action, confirm or pick a mode, report back.
- *  `run` is injectable so the whole sequence can be driven without a relay. */
-export async function openMenu(ui, run = runMenuAction) {
+ *  `run` is injectable so the whole sequence can be driven without a relay, and
+ *  `deps` is forwarded to the model so a value and a write reach the same
+ *  configuration accessor — a test passes its own, a host passes none. */
+export async function openMenu(ui, run = runMenuAction, deps = undefined) {
 	const id = await ui.dialog.select({
 		title: "Puente Pi Free Bridge",
 		placeholder: "Elegí una acción",
@@ -91,10 +103,14 @@ export async function openMenu(ui, run = runMenuAction) {
 
 	let value;
 	if (plan.kind === "choose") {
+		// Which value is in force is the model's to report: `menuChoice` reads it
+		// through the same accessor the write uses. Without it the dialog would list
+		// the values and hide the one that is selected right now.
+		const choice = await menuChoice(id, { deps });
 		value = await ui.dialog.select({
-			title: plan.title,
+			title: choice?.title ?? plan.title,
 			placeholder: "Elegí un modo",
-			options: plan.choices,
+			options: choice ? choiceOptions(choice.choices) : plan.choices,
 		});
 		if (value === undefined) return;
 	}
