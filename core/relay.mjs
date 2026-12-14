@@ -84,9 +84,10 @@ export const EXCLUDED_MODELS = new Set([
  *  and `warpEnabled` are user settings; `warpBin`/`relayBin` name the binaries.
  *  `warpEnabled` is "off" | "auto" | "on" (bun-upgrades S5); anything else
  *  reads as off. `relayBin` is a versioned installed binary; unset means Bun
- *  from relay.mjs.
+ *  from relay.mjs. `warpDns` is an optional resolver forwarded to warp-minimal as
+ *  `-dns` (warp-dns-key S1); unset/empty/whitespace adds no flag.
  *  @typedef {{ sessionId?: string, relayPort?: number, warpEnabled?: string,
- *    warpBin?: string, relayBin?: string }} BridgeConfig */
+ *    warpBin?: string, relayBin?: string, warpDns?: string }} BridgeConfig */
 
 /** @returns {BridgeConfig} the persisted config, or `{}` when absent/malformed. */
 export function readBridgeConfig() {
@@ -1442,7 +1443,69 @@ export function observePortHeld(host, port, timeoutMs = 700) {
  *   something already listens on the proxy port.
  * @property {(port: number) => WarpPortHolder | undefined} [holder] S31: who
  *   that listener is, when the platform can say.
+ * @property {() => unknown} [dns] S1: the configured resolver, forwarded as
+ *   `-dns` only when it holds a real value.
  */
+
+/** S2: how much of a child's stderr is kept. warp-minimal names an invalid
+ *  resolver on its last line, so the tail is the whole reason; a longer window
+ *  would only put a transcript inside a log line. */
+const WARP_STDERR_TAIL_LIMIT = 2048;
+
+/** S1: the launch arguments for the proxy.
+ *
+ *  The install config is handed over only when it exists, and `-dns` only when the
+ *  config carries a real value: with `warpDns` unset this list is byte-identical to
+ *  the one this build has always produced. A value that is missing, not a string,
+ *  empty or whitespace adds no flag at all — an empty `-dns` would be a resolution
+ *  failure the bridge invented itself.
+ *  @param {{ configPath?: string, configExists?: boolean, dns?: unknown }} [options]
+ *  @returns {string[]} */
+export function warpLaunchArgs({ configPath, configExists, dns } = {}) {
+	/** @type {string[]} */
+	const args = [];
+	if (configExists && configPath) args.push("-config", configPath);
+	const value = typeof dns === "string" ? dns.trim() : "";
+	if (value) args.push("-dns", value);
+	return args;
+}
+
+/** S2: capture a child's stderr, bounded to its tail.
+ *
+ *  One capture per child, created where that child is spawned: a shared buffer
+ *  would let one start's reason be reported as another's. A stream that errors is
+ *  not itself a start failure, so its error is swallowed here and the probe decides.
+ *  @param {import("node:stream").Readable | null | undefined} stream
+ *  @param {number} [limit]
+ *  @returns {() => string} what the child has said so far, newest last */
+export function captureStderrTail(stream, limit = WARP_STDERR_TAIL_LIMIT) {
+	let text = "";
+	stream?.on("data", (chunk) => {
+		text = `${text}${String(chunk)}`.slice(-limit);
+	});
+	stream?.on("error", () => undefined);
+	return () => text;
+}
+
+/** S2: the last non-empty line the child wrote to stderr, verbatim, or "" when it
+ *  said nothing. Only the reason travels into the log line. */
+function lastStderrLine(text) {
+	const lines = String(text ?? "").split(/\r?\n/);
+	for (let i = lines.length - 1; i >= 0; i -= 1) {
+		const line = lines[i].trim();
+		if (line) return line;
+	}
+	return "";
+}
+
+/** S2: the one warn line for a failed warp start. The prefix and the
+ *  once-per-process guard are unchanged; the detail is what the child said when it
+ *  said anything, because that line names the reason (invalid resolver, bad port). */
+function warnWarpStart(detail) {
+	if (warpWarned) return;
+	console.error(`pi-free-bridge: could not start warp-minimal — ${detail}`);
+	warpWarned = true;
+}
 
 /** D11 + S32: bring the proxy up, or report honestly that it is not up.
  *
@@ -1494,24 +1557,37 @@ export async function ensureWarpWithDeps(deps) {
 	}
 
 	// (e) Spawn the binary, handing it the shared config file when it exists so
-	//     both sides read the same listen address and health path.
+	//     both sides read the same listen address and health path, plus the
+	//     configured resolver when there is one (S1).
+	/** @type {(() => string) | undefined} */
+	let stderrTail;
 	try {
 		const installConfig = deps.configPath();
-		const args = deps.configExists() ? ["-config", installConfig] : [];
+		const args = warpLaunchArgs({
+			configPath: installConfig,
+			configExists: deps.configExists(),
+			dns: deps.dns?.(),
+		});
 		const child = deps.spawn(bin, args);
+		// S2: read what the child says while it comes up, bounded and per child, so a
+		// failure can name its own reason instead of reading as a dead proxy.
+		stderrTail = captureStderrTail(child?.stderr);
 		// D11: remember what was started, so a later update can stop exactly this
 		// process instead of hunting a pid by name or leaving it serving an old
 		// binary while a new one sits on disk.
 		deps.record(child?.pid, bin);
 
 		// (f) Probe again up to 6 attempts.
-		return await deps.probe(target.healthUrl, 6);
+		const up = await deps.probe(target.healthUrl, 6);
+		// S2: a child of ours that never answered failed to start. When it said why
+		// on stderr, that line is the reason; a silent one keeps today's silence.
+		const said = lastStderrLine(stderrTail());
+		if (!up && said) warnWarpStart(said);
+		return up;
 	} catch (err) {
-		// (g) Log once via warpWarned.
-		if (!warpWarned) {
-			console.error(`pi-free-bridge: could not start warp-minimal — ${err.message}`);
-			warpWarned = true;
-		}
+		// (g) Log once via warpWarned, preferring the child's own last line: with
+		//     nothing on stderr the message is exactly what this line always printed.
+		warnWarpStart(lastStderrLine(stderrTail?.()) || err.message);
 		return false;
 	}
 }
@@ -1525,14 +1601,21 @@ export async function ensureWarp() {
 		bin: resolveWarpBin,
 		configPath: warpConfigPath,
 		configExists: () => existsSync(warpConfigPath()),
+		// S1: the resolver is a user setting, read from the same file the menu writes.
+		dns: () => readBridgeConfig().warpDns,
 		spawn: (bin, args) => {
 			const child = spawn(bin, args, {
-				stdio: "ignore",
+				// S2: stdout stays ignored; only the child's own reason is piped so a
+				// failed start can report it instead of a generic dead proxy.
+				stdio: ["ignore", "ignore", "pipe"],
 				detached: true,
 				windowsHide: true,
 			});
 			child.once("error", () => undefined); // surface via probe failure
 			child.unref();
+			// The piped stderr is a live handle of its own: unref it too, so a detached
+			// proxy still cannot hold this process open (data keeps flowing).
+			child.stderr?.unref?.();
 			return child;
 		},
 		record: recordWarpProcess,
