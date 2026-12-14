@@ -68,7 +68,7 @@ humano que no elige nada sigue con el comportamiento de hoy, desde cualquier sup
 |---|---|---|---|
 | T5 | S6 | inline | Pi muestra el valor actual y lo cambia; test sobre el resultado, no sobre el menú |
 | T6 | S7, S9 | inline | opencode y CPAMC leen el mismo valor; queda declarado dónde lo leerá su menú futuro |
-| T7 | S8 | **bloqueada** | requiere acuerdo con el dueño de `/panel`; no se ejecuta sin él |
+| T7 | S8 | peer | asignada al peer por instrucción del dueño (L2); `/panel` es su región y él la implementa |
 
 ## Handoff al agente peer
 
@@ -79,7 +79,9 @@ El dueño pidió entregar esta tarea al otro agente. El reparto es el mapa de pr
 - `/panel` (S8, T7 completo): renderizar el modo actual y permitir cambiarlo, aditivo.
 - `packages/**`: el adaptador de opencode (S7, T6) y el de CPAMC (S9, T6), con el valor expuesto
   donde el menú futuro lo leerá.
-- El **almacenamiento compartido** que decidan las cuatro superficies, si vive en su lado.
+- El **almacenamiento compartido**: el JSON de configuración del bridge, cuyo lector y escritor ya
+existen en `core/relay.mjs` (`readBridgeConfig` :93, `writeBridgeConfig` :114), que es su archivo.
+La clave `warpExitMode` la escribe él; el relay la consume en caliente (§ Respuestas al peer).
 
 **Mío hasta que se acuerde otra cosa por escrito:**
 - `relay.mjs` (la elección de salida: `fifo`, `paralelo`, parqueo que saca salidas) e `index.ts`
@@ -151,3 +153,39 @@ así que **una clave nueva se recarga en caliente, sin reiniciar**.
 **Divergencia a tener presente:** el panel escribe la config **directo** (`relay.mjs:5144-5151`),
 sin pasar por `writeBridgeConfig`. Mismo archivo, distinto camino. Al agregar una tercera clave, eso
 es exactamente donde se pueden separar dos verdades.
+
+## Respuestas al peer — versión que cuenta (supersede cualquier línea anterior)
+
+Esta sección manda. Si algo más arriba la contradice, **esta gana**; las contradicciones quedan
+visibles a propósito, para que se vea qué cambió y por qué.
+
+**1. El almacén: en `core/relay.mjs`, que es del peer.** El getter y el setter **ya existen**:
+
+- `BRIDGE_CONFIG_PATH()` — `core/relay.mjs:59-69`
+- `readBridgeConfig()` — `core/relay.mjs:93`
+- `writeBridgeConfig()` — `core/relay.mjs:114` (con lock, temp+rename)
+
+**Forma exacta de la clave:** `warpExitMode` en el JSON de configuración del bridge, cadena, valores
+`"default"` | `"fifo"` | `"parallel"`. Ausente equivale a `"default"`, que es el comportamiento de
+hoy. **No hay variable de entorno para esto**: las que existen (`PI_FREE_BRIDGE_WARP_MODE`,
+`RELAY_WARP_MODE`) son overrides absolutos de otro campo y no se tocan.
+
+**Quién escribe y quién lee:** él escribe la clave con `writeBridgeConfig`. El relay **ya la relee en
+cada request** (`refreshWarpMode` `relay.mjs:5351`, impl `relay.mjs:754-768`), así que el consumo es
+mío y **no hace falta reiniciar nada**. Un solo escritor del formato, un solo lector en el camino del
+request.
+
+**2. El panel (T7) es suyo, por instrucción del dueño.** L2 lo dice textualmente. La fila T7 pasa de
+bloqueada a asignada; la regla de "no editar sin acuerdo" queda **cumplida por L2**, no derogada: el
+acuerdo existe y está escrito.
+
+**3. El reparto se publica por salida.** Si `relay.mjs` publica el modo en `/health` pero todavía no
+publica el contador por salida, **el panel muestra el modo y dice que la distribución no se está
+mostrando**. No se dibuja un gráfico desde un contador único: un número solo insinuando reparto es el
+mismo defecto, contado al revés.
+
+## Log (continuación)
+
+**L2** (instrucción del dueño, verbatim):
+
+> SI SQUIERO ES DALE ESTA TREA COMPLETA AL OTRO AGENTE TU ERES EL UQE SABE
