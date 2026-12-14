@@ -5175,6 +5175,9 @@ export async function handle(req, res, config) {
 			// apart from "preferable".
 			preferredExit: preferredExitId ?? null,
 			lastFailure: lastFailure ?? null,
+			// T4: expiries since start, so an aborted MIME check is visible on
+			// `/health` and not only to a test helper.
+			imageMimeChecksExpired,
 			tokenSaver: {
 				enabled: config.tokenSaver !== false && process.env.RELAY_TOKEN_SAVER !== "0",
 				...tokenSaverStats,
