@@ -164,3 +164,49 @@ test("a toast without lines is still a valid toast", () => {
 	assert.equal(toast.message, "");
 	assert.equal(toast.variant, "info");
 });
+
+test("the warp exit mode is offered, and the dialog marks the stored value", async () => {
+	const offered = actionOptions().map((option) => option.value);
+	assert.ok(offered.includes("set-warp-exit-mode"), "opencode shows the exit mode with no new UI");
+
+	const { context, dialogs, selectAnswers } = fakeContext();
+	selectAnswers.push("set-warp-exit-mode", "fifo");
+	const seen = [];
+	await openMenu(
+		context.ui,
+		async (id, options) => {
+			seen.push([id, options?.value]);
+			return { ok: true, title: "Reparto", lines: ["listo"] };
+		},
+		{ config: { read: async () => ({ warpExitMode: "parallel" }) } },
+	);
+
+	const exitDialog = dialogs[1];
+	assert.deepEqual(
+		exitDialog.options.map((option) => option.value),
+		["default", "fifo", "parallel"],
+		"the three values, in the model's order",
+	);
+	assert.deepEqual(
+		exitDialog.options.filter((option) => option.title.includes("(actual)")).map((option) => option.value),
+		["parallel"],
+		"the stored value is the one marked current",
+	);
+	assert.match(exitDialog.title, /parallel/, "and the dialog says what the value is before anything is picked");
+	assert.deepEqual(seen, [["set-warp-exit-mode", "fifo"]], "the chosen value reaches the action");
+});
+
+test("with nothing stored, opencode marks default as the current exit mode", async () => {
+	const { context, dialogs, selectAnswers } = fakeContext();
+	selectAnswers.push("set-warp-exit-mode", "default");
+	await openMenu(context.ui, async () => ({ ok: true, title: "x", lines: [] }), {
+		config: { read: async () => ({}) },
+	});
+
+	const exitDialog = dialogs[1];
+	assert.deepEqual(
+		exitDialog.options.filter((option) => option.title.includes("(actual)")).map((option) => option.value),
+		["default"],
+		"never an empty selection",
+	);
+});

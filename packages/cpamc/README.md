@@ -189,13 +189,40 @@ relay en esta dirección» es el dato accionable.
 La implementación sale de `core/control.mjs`, compartida con el adaptador de
 opencode.
 
+## Reparto de salidas WARP
+
+CPAMC todavía no tiene menú —«un contenedor no tiene menú»—, así que el modo de
+reparto **no se elige acá**. El trabajo es que el día que el menú llegue no haya
+que volver a tocar nada, ni inventar una segunda verdad. El valor queda expuesto
+donde ese menú lo va a leer:
+
+| Pieza | Dónde |
+| --- | --- |
+| El valor | `warpExitMode` en la configuración del puente: `default` \| `fifo` \| `parallel` |
+| Leerlo | `menuChoice("set-warp-exit-mode")` en `core/menu.mjs` → el valor actual, ya marcado en la lista |
+| Escribirlo | `runMenuAction("set-warp-exit-mode", { value })` → el mismo `writeBridgeConfig` de `core/relay.mjs` |
+
+Ni CPAMC ni el menú futuro leen el archivo por su cuenta: `core/menu.mjs` es la
+costura, igual que `core/control.mjs` para el estado y el reciclado. Un archivo
+que todavía no guardó nada se lee como `default` — el comportamiento de hoy — y
+`menuChoice` informa además que nunca se eligió, para que «elegí default» y «no
+elegí nada» no se confundan. La elección aplica en la próxima petición: el relay
+relee la configuración.
+
+No hay una lista de modos en este paquete, y es a propósito: dos copias son dos
+verdades, y la que el relay leyó primero gana.
+`packages/cpamc/test/exit-mode-seam.test.mjs` fija las dos cosas — que la costura
+existe y que este paquete no tiene copia propia.
+
 ## Tests
 
 ```bash
 node --test packages/cpamc/test/
 ```
 
-Veinticuatro casos: el bloque del provider, la colocación sin tocar el resto del
+Treinta y ocho casos: el bloque del provider, la colocación sin tocar el resto del
 archivo, el no-op cuando nada cambió, la baja de un modelo, el esqueleto, la
-lista de flujo vacía, el bloque del relé y los invariantes de la imagen (sin
-capabilities, con bundle de confianza, core empaquetado, CPAMC en primer plano).
+lista de flujo vacía, el bloque del relé, la costura del reparto de salidas
+(leída del modelo compartido, sin copia local) y los invariantes de la imagen
+(sin capabilities, con bundle de confianza, core empaquetado, CPAMC en primer
+plano).
