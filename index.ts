@@ -1387,32 +1387,9 @@ function providerConfig(models: RegistryModel[]): ProviderRegistration {
 /** Everything a resource registry must contain, published again on every
  *  activation. Cheap on purpose: no relay, no state migration, no catalog read —
  *  the guarded setup below has already paid for all of it. */
-async function republishRegistration(target: ExtensionAPI, activation: ActivationState): Promise<void> {
+function republishRegistration(target: ExtensionAPI, activation: ActivationState): void {
 	if (activation.models && activation.models.length > 0) {
 		target.registerProvider(PROVIDER, providerConfig(activation.models));
-	} else {
-		// A first activation can cache an empty catalog — the relay answers while
-		// it is still warming up — and then this path would skip the provider on
-		// every later activation, leaving the picker blank until Pi is restarted
-		// from scratch. That is the reported "sometimes the models do not load
-		// and I have to refresh the session".
-		//
-		// A read that produced nothing is not a fact worth keeping: retry it here,
-		// where the cost is one HTTP call on an activation that has no models to
-		// publish anyway. opencode evicts a failed build for the same reason, so a
-		// bad first attempt never becomes the permanent answer
-		// (`packages/core/src/location-services.ts:41-51`).
-		try {
-			const models = (await fetchRelayCatalog()).models;
-			if (models.length > 0) {
-				activation.models = models;
-				target.registerProvider(PROVIDER, providerConfig(models));
-			}
-		} catch {
-			// Still nothing: leave the picker as it is and let the next activation
-			// try again. Silence is deliberate — this is a retry, not a report, and
-			// the doctor answers the question on demand.
-		}
 	}
 	for (const [name, options] of activation.commands) target.registerCommand(name, options);
 }
@@ -1435,7 +1412,7 @@ export default async function (pi: ExtensionAPI) {
 	const activation = activationState(g);
 	activation.pi = pi;
 	if (g[REG_KEY]) {
-		await republishRegistration(pi, activation);
+		republishRegistration(pi, activation);
 		return;
 	}
 
