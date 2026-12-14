@@ -530,6 +530,40 @@ function normalizeWarpMode(value) {
 	return WARP_MODES.includes(mode) ? mode : undefined;
 }
 
+// ---------------------------------------------------------------------------
+// Exit selection modes (exit-selection-modes S1-S3): which WARP exit is named
+// ---------------------------------------------------------------------------
+//
+//   default  — the rule that already shipped: the first eligible exit with no
+//              park over it, freshest `observed_at` first. What an ABSENT key
+//              means, on purpose: an operator who changes nothing gets
+//              byte-identical routing.
+//   fifo     — the pool's own order, exhausted: the first exit serves until it is
+//              no longer usable (a park, a state, a stale trace), then the next.
+//   parallel — the pool's own order, one turn per attempt: two consecutive
+//              requests never name the same exit, and the sequence wraps
+//              predictably (a, b, c, a, ...).
+//
+// The mode changes WHICH exit is named and nothing else: parking, failover and
+// local/warp routing are untouched, and the proxy learns no modes (S1, S5).
+//
+// The store is the key `warpExitMode` in the bridge config JSON — the one file
+// the relay already re-reads per request (`refreshWarpMode`) — so this is a
+// hot-reloadable field, not a second store. There is deliberately NO environment
+// variable: the four surfaces write one value and the relay reads that same one,
+// and an absolute env override would be a second truth.
+
+/** The modes, exported for validation in the extension config too. */
+export const WARP_EXIT_MODES = ["default", "fifo", "parallel"];
+/** Today's rule, named, so "nothing configured" is a mode and not a branch. */
+export const DEFAULT_WARP_EXIT_MODE = "default";
+
+/** Pure: the mode an operator spelled, or `undefined` when it is not a mode. */
+export function normalizeWarpExitMode(value) {
+	const mode = String(value ?? "").trim().toLowerCase();
+	return WARP_EXIT_MODES.includes(mode) ? mode : undefined;
+}
+
 /** Pure: the egress order for one request. A parked local egress is
  *  deprioritised, not excluded: a rejected request costs no quota (S4), so
  *  local stays in the chain as the last resort when WARP is down. Excluding it
@@ -744,6 +778,19 @@ export function readFileWarpMode(path) {
 	}
 }
 
+/** Read the exit-selection mode from that same config file, or undefined on a
+ *  missing/foreign/malformed file so the caller keeps the last known mode.
+ *  Never throws. An absent key is not an error: it means today's rule. */
+export function readFileWarpExitMode(path) {
+	try {
+		const raw = readFileSync(path, "utf8");
+		const parsed = JSON.parse(raw.startsWith("\uFEFF") ? raw.slice(1) : raw);
+		return normalizeWarpExitMode(parsed && typeof parsed === "object" ? parsed.warpExitMode : undefined);
+	} catch {
+		return undefined;
+	}
+}
+
 /** Hot reload (relay-warp-hot-reload): re-read the warp mode from the config
  *  file the extension points at via RELAY_CONFIG_PATH. A read/parse failure
  *  keeps the last known mode and never crashes the request; it warns at most
@@ -774,6 +821,17 @@ function refreshWireMode(config) {
 	if (config.wireModeSource === "env" || !config.wireConfigPath) return;
 	const fileMode = readFileWireMode(config.wireConfigPath);
 	if (fileMode) config.wireMode = fileMode;
+}
+
+/** Hot reload (relay-warp-hot-reload): re-read the exit-selection mode from the
+ *  same file, with the same one-read-per-request cost. An absent field is
+ *  normal — it means the default rule — so nothing is warned about and the last
+ *  known mode stands. No env override exists for this switch, by contract: one
+ *  store, one value, read by every surface. */
+function refreshWarpExitMode(config) {
+	if (!config.warpConfigPath) return;
+	const fileMode = readFileWarpExitMode(config.warpConfigPath);
+	if (fileMode) config.warpExitMode = fileMode;
 }
 
 export { refreshWireMode };
@@ -2346,11 +2404,12 @@ export function proxyUrlWithExit(proxyUrl, exitId) {
 	return `${match[1]}${id}:@${hostport}${match[3]}`;
 }
 
-/** Pure: the first exit that is not parked, or `undefined` when every exit is
- *  parked or none carries an address the ledger can key. This is S9's rule —
- *  while a clean exit exists, rotating burns an enrollment for nothing — kept
- *  pure, so the caller decides what to do with the answer. */
-export function chooseWarpExit(entries, ledger, now = Date.now()) {
+/** Pure: every exit of `entries` that may serve right now, in the order given —
+ *  a name the proxy can spell, an address the ledger can key, and no live park
+ *  over that address. This is the one place a park is honoured (S9), and the
+ *  `parallel` rotation needs ALL of them, not only the first. */
+export function cleanWarpExits(entries, ledger, now = Date.now()) {
+	const clean = [];
 	for (const entry of Array.isArray(entries) ? entries : []) {
 		if (!entry || typeof entry !== "object") continue;
 		const id = typeof entry.id === "string" ? entry.id.trim() : "";
@@ -2359,9 +2418,18 @@ export function chooseWarpExit(entries, ledger, now = Date.now()) {
 		// could not be matched later: it is skipped rather than guessed around.
 		if (!ledgerKeyFor(entry.ip)) continue;
 		if (isEgressParked(ledger, entry.ip, now)) continue;
-		return id;
+		clean.push(entry);
 	}
-	return undefined;
+	return clean;
+}
+
+/** Pure: the first exit that is not parked, or `undefined` when every exit is
+ *  parked or none carries an address the ledger can key. This is S9's rule —
+ *  while a clean exit exists, rotating burns an enrollment for nothing — kept
+ *  pure, so the caller decides what to do with the answer. */
+export function chooseWarpExit(entries, ledger, now = Date.now()) {
+	const [first] = cleanWarpExits(entries, ledger, now);
+	return first === undefined ? undefined : first.id.trim();
 }
 
 /** The ledger file: `RELAY_QUOTA_PATH` when the operator set one, otherwise the
@@ -2616,28 +2684,55 @@ export function isWarpExitChoosable(entry, now = Date.now()) {
 	return now - observed <= WARP_EXIT_STALE_MS;
 }
 
-/** The first eligible exit no park covers, freshest address first (S9). Freshness
- *  orders the candidates because `healthy` does not promise a live tunnel: a
- *  dead one keeps its state and stops renewing its trace, so the freshest stamp
- *  is the only evidence of life the relay has. A park is the stronger evidence —
- *  the gate itself refused that address — so it is applied AFTER the ordering:
- *  a parked fresh exit hands the attempt to the next one instead of overriding
- *  the park. */
-function cleanWarpExit(eligible, ledger, now) {
-	const freshestFirst = eligible.slice().sort((a, b) => b.observed_at - a.observed_at);
-	const id = chooseWarpExit(freshestFirst, ledger, now);
-	return id === undefined ? undefined : freshestFirst.find((entry) => entry.id === id);
+/** The turn of the `parallel` rotation (S3). Module state on purpose: the
+ *  sequence is a property of the relay's traffic, not of one request, and the
+ *  turn only ever advances at the boundary that names an exit — never inside the
+ *  pure helpers, and never from `/health`, which reports and must not consume a
+ *  turn. Reset by `resetWarpStateForTests`. */
+let warpExitTurn = 0;
+
+/** Pure: the eligible exits in the order a mode prefers them. `default` is the
+ *  rule that already shipped — freshest address first, because `healthy` does
+ *  not promise a live tunnel and the stamp is the only evidence of life the
+ *  relay has (S9 of relay-warp). `fifo` and `parallel` take the POOL's own
+ *  order, so their sequence is fixed by the proxy and not by a stamp that moves
+ *  under the operator (S2, S3). */
+function modeOrderedWarpExits(eligible, mode) {
+	if (mode === "fifo" || mode === "parallel") return eligible.slice();
+	return eligible.slice().sort((a, b) => b.observed_at - a.observed_at);
+}
+
+/** The exit this mode prefers, or `undefined` when no exit is clean. A park is
+ *  the strongest evidence the relay has — the gate itself refused that address —
+ *  so it is applied to every mode: a parked exit is not a candidate, not even a
+ *  turn, and the set the rotation walks is the clean one (S4). Nothing clean is
+ *  still `undefined`, so the caller's all-parked rule stays exactly what it was:
+ *  the terminal attempt through the LAST candidate is what names an exit there,
+ *  instead of an empty set (S4). */
+function cleanWarpExit(eligible, ledger, now, mode = DEFAULT_WARP_EXIT_MODE, turn = 0) {
+	const ordered = modeOrderedWarpExits(eligible, mode);
+	if (mode !== "parallel") {
+		const id = chooseWarpExit(ordered, ledger, now);
+		return id === undefined ? undefined : ordered.find((entry) => entry.id === id);
+	}
+	// `parallel` walks the clean set one turn at a time: with two exits the turns
+	// alternate, and while only one is left it serves every turn, so the rotation
+	// can never empty the set (S3, S4).
+	const clean = cleanWarpExits(ordered, ledger, now);
+	if (clean.length === 0) return undefined;
+	return clean[turn % clean.length];
 }
 
 /** Pure: the exit this attempt should prefer, or `undefined` for "prefer
  *  nothing". The filter is this module's policy: eligible state, keyable address
  *  and a live enough observation. The parked-address rule is `chooseWarpExit`,
- *  the one place parks are honoured (S9). */
-export function preferredWarpExit(entries, ledger, now = Date.now()) {
+ *  the one place parks are honoured (S9). `mode` and `turn` are the
+ *  exit-selection switch (S1-S3); the defaults are the behaviour that shipped. */
+export function preferredWarpExit(entries, ledger, now = Date.now(), mode, turn = 0) {
 	const eligible = (Array.isArray(entries) ? entries : []).filter((entry) =>
 		isWarpExitChoosable(entry, now),
 	);
-	return cleanWarpExit(eligible, ledger, now);
+	return cleanWarpExit(eligible, ledger, now, normalizeWarpExitMode(mode) ?? DEFAULT_WARP_EXIT_MODE, turn);
 }
 
 /** Pure: the exits array of a `/exits` body. Anything that is not an array is
@@ -2699,7 +2794,12 @@ export async function readWarpExitsDetail(config, now = Date.now(), { fresh = fa
 async function preferredExitForAttempt(config, now) {
 	if ((await warpExitsCapability(config, now)) !== "structured") return undefined;
 	const entries = await readWarpExitsDetail(config, now);
-	const clean = preferredWarpExit(entries, quotaLedger, now);
+	// S1-S3: the configured mode decides WHICH clean exit is named. The turn is
+	// read here, at the one boundary that names an exit, and advanced once per
+	// attempt that asked — never by the pure helpers, and never by `/health`.
+	const mode = normalizeWarpExitMode(config.warpExitMode) ?? DEFAULT_WARP_EXIT_MODE;
+	const clean = preferredWarpExit(entries, quotaLedger, now, mode, warpExitTurn);
+	if (mode === "parallel") warpExitTurn += 1;
 	if (clean) return clean;
 	// S28: a pool whose every egress is parked is not a reason to leave the choice
 	// to the proxy — one final attempt goes through the last candidate in the
@@ -2997,6 +3097,7 @@ export function resetWarpStateForTests() {
 	quotaLedgerFile = undefined;
 	warpExitsProbe = undefined;
 	warpExitsDetailCache = undefined;
+	warpExitTurn = 0;
 	preferredExitId = undefined;
 	lastFailure = undefined;
 	ladderBudgetForTests = undefined;
@@ -5076,6 +5177,7 @@ export async function handle(req, res, config) {
 	// Hot reload (relay-warp-hot-reload): one cheap config re-read per request
 	// drives both /health and /v1.
 	refreshWarpMode(config);
+	refreshWarpExitMode(config);
 	refreshWireMode(config);
 
 	const { pathname } = new URL(req.url ?? "/", "http://127.0.0.1");
@@ -5122,6 +5224,9 @@ export async function handle(req, res, config) {
 			sessionSource: config.sessionSource,
 			warpMode: config.warpMode,
 			warpModeSource: config.warpModeSource,
+			// S1 (exit-selection-modes): which mode names the exit. The panel reads
+			// this and only this — one read path, per the peer contract.
+			warpExitMode: normalizeWarpExitMode(config.warpExitMode) ?? DEFAULT_WARP_EXIT_MODE,
 			wireMode: config.wireMode,
 			warpProxy: config.warpProxy,
 			warp429Streak: warp429Streak,
@@ -5268,6 +5373,9 @@ async function startServer() {
 		),
 		warpMode: resolveWarpModeHot(envOverride, readFileWarpMode(process.env.RELAY_CONFIG_PATH || "")),
 		warpModeSource: envOverride ? "env" : "config",
+		// S1 (exit-selection-modes): `warpExitMode` in the bridge config JSON, the
+		// file the relay re-reads per request below. Absent means today's rule.
+		warpExitMode: readFileWarpExitMode(process.env.RELAY_CONFIG_PATH || "") ?? DEFAULT_WARP_EXIT_MODE,
 		warpConfigPath: process.env.RELAY_CONFIG_PATH || "",
 		wireConfigPath: process.env.RELAY_CONFIG_PATH || "",
 		wireModeSource: normalizeWireMode(process.env.RELAY_WIRE_MODE) ? "env" : "config",
