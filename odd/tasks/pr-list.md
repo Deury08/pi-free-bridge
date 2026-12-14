@@ -1,27 +1,32 @@
 # Lista de PRs — isues sobre 0b3ff6f
 
-Verificado por A, no por reporte: 638/638 en test/ y 33/33 en test/core-relay.test.mjs,
-HEAD b6d1074, 23 commits, 17 archivos, +2301 / -61.
+Verificado por A: 638/638 en test/, 33/33 en core-relay, HEAD ad2d079, 24 commits, +2301/-61.
 
-Los identificadores cambiaron con el rebase. Los dos reviews ya quemados
-(review-2d7d17aff0dea5f6 sobre allowlist+deadline, review-8db9ed2d55c71c75 sobre el abort)
-apuntan a árboles que ya nadie puede buscar: mismo contenido, otra identidad.
+Las identidades cambiaron con el rebase: review-2d7d17aff0dea5f6 y review-8db9ed2d55c71c75
+apuntan a árboles que nadie puede buscar. Mismo contenido, otra identidad.
 
-## PRs, en orden, cada uno con base en el anterior
+## Rebanadas CONTIGUAS (corregido: los docs están intercalados con el código)
 
-| PR | Tema | Commits | Riesgo |
+Un PR encadenado es un rango contiguo. La lista anterior agrupaba por tema, y eso habría exigido
+reordenar historia: 23 identidades nuevas y un 638 verde convertido en barajado sin verificar.
+Se corta por contigüidad y se nombra cada PR por lo que realmente contiene.
+
+| PR | Commits | Contenido real | Riesgo |
 |---|---|---|---|
-| 1 | Issues #38, #41, #40, #39 | 6b89316, 8215d83, cf0d0ed, b3d4b04 | 3 |
-| 2 | WARP: readiness y catálogo vacío | d66a1fc, 4f0e439 | 3 |
-| 3 | Allowlist MIME: rechazo, deadline, abort | c4a7969, 183d219 | 3 + 4 |
-| 4 | Contador de chequeos vencidos | 17cc53c, e29069e | 3 |
-| 5 | Docs: propiedad, orden, specs | 856554e, 111c789, e4727ab, 025b3a2, 9d67826, caf539c, 6ad36d6, 938303e, 96d104a | ninguno |
-| 6 | Tests: reloj y fixtures de stderr | ebc1f08, b6d1074, e17afde | ninguno |
-| 7 | El cierre que rompió la resolución de conflicto | 01171d4 | ninguno |
+| 1 | 1-6  6b89316..4f0e439 | issues #38 #41 #40 #39, warp readiness, reintento de catálogo vacío | 3 |
+| 2 | 7-9  856554e..111c789 | mapa de propiedad, arreglo del runner, cierre del slice | 3 (toca tests y docs de contrato) |
+| 3 | 10-14 c4a7969..ebc1f08 | allowlist MIME, deadline, abort, docs del review, test del reloj | 3 + 4 |
+| 4 | 15-18 9d67826..938303e | documentos de orden entre agentes | ninguno |
+| 5 | 19-20 17cc53c..e29069e | contador de chequeos vencidos en /health | 3 |
+| 6 | 21   96d104a | spec del parqueo por IP | ninguno |
+| 7 | 22-23 01171d4..b6d1074 | el cierre que rompió mi unión, y los fixtures de stderr | ninguno |
 
-El PR 7 va aparte a propósito: es un error de posición en la unión aditiva y merece leerse solo.
+## Nota obligatoria para el cuerpo del PR 3
 
-## Coste de revisión
+La dirección inversa NO se enforça upstream: un PNG que llega a flint (que sólo declara texto) se
+acepta. El guard no avisa de eso. Un revisor que lea sólo la allowlist va a asumir simetría, y no la hay.
 
-Los PRs 1 a 4 son los que importan. Los PRs 5 a 7 son documentación y tests, de lectura rápida.
-Si hay que mirar una sola cosa, que sea el PR 3: es el único que puede rechazar un request que hoy funciona.
+## Lo que él midió, y vale más que mi intuición
+
+Los 23 árboles de la rama PARSEAN (node --check por commit). El cierre roto nunca se commiteó: vivió
+sólo en el worktree durante el rebase. Por eso PR 7 al final es seguro, y por eso mi miedo era infundado.
