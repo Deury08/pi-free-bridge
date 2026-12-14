@@ -17,6 +17,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { PassThrough } from "node:stream";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 
@@ -84,6 +85,7 @@ test("the exported surface of the slice is intact and every value has the expect
 	const functions = [
 		"adoptOrReleaseStaleRelay",
 		"canonicalBinaryPath",
+		"captureStderrTail",
 		"describeRelay",
 		"ensureRelay",
 		"ensureWarp",
@@ -119,6 +121,7 @@ test("the exported surface of the slice is intact and every value has the expect
 		"warpConfigPath",
 		"warpHostUrl",
 		"warpInstallPath",
+		"warpLaunchArgs",
 		"warpPidsOnPort",
 	];
 	for (const name of functions) {
@@ -570,4 +573,235 @@ test("T2b3 (S15.5): adopting a running legacy relay keeps BRIDGE_CONFIG_PATH on 
 	} finally {
 		server.close();
 	}
+});
+
+// ---------------------------------------------------------------------------
+// An explicit resolver, and a dead proxy that names its reason (T11, S1-S2)
+//
+// Spec: odd/tasks/warp-dns-key.md. Nothing below spawns a process, opens a socket
+// or touches a live port: the launch arguments are a pure function, and the start
+// failure is driven through `ensureWarpWithDeps` with every fact injected — the
+// child's stderr is a PassThrough, so no warp-minimal is ever started.
+// ---------------------------------------------------------------------------
+
+/** A synthetic loopback target: the probe and the port check are injected and never
+ *  connect, so this port is a number, not an endpoint. The owner's 8789 is never
+ *  named here. */
+const syntheticWarpTarget = { healthUrl: "http://127.0.0.1:9/health", isLoopback: true, port: 9, source: "test" };
+
+const syntheticWarpConfigPath = "/scratch/.pi/agent/pi-free-bridge/warp/config.json";
+
+/** The deps `ensureWarpWithDeps` needs for a start attempt that gets as far as the
+ *  spawn, with every side effect replaced by a recorder. */
+const warpStartDeps = (over = {}) => ({
+	target: syntheticWarpTarget,
+	probe: async () => false,
+	bin: () => "/nowhere/warp-minimal",
+	configPath: () => syntheticWarpConfigPath,
+	configExists: () => true,
+	spawn: () => undefined,
+	record: () => undefined,
+	portTaken: async () => false,
+	...over,
+});
+
+/** Run `fn` with console.error captured, so a warn line is an asserted fact. */
+const captureWarnings = async (fn) => {
+	const messages = [];
+	const original = console.error;
+	console.error = (...args) => messages.push(args.map((arg) => String(arg)).join(" "));
+	try {
+		await fn();
+	} finally {
+		console.error = original;
+	}
+	return messages;
+};
+
+test("T11 (S1): warpLaunchArgs is today's exact argument list unless a dns value is set", () => {
+	// Byte-identical, not merely shaped alike: this string is what the spawn gets,
+	// so a flag added "just in case" cannot hide behind a deepEqual of the shape.
+	const unchanged = `["-config","${syntheticWarpConfigPath}"]`;
+	assert.equal(JSON.stringify(core.warpLaunchArgs({ configPath: syntheticWarpConfigPath, configExists: true })), unchanged);
+	assert.equal(
+		JSON.stringify(core.warpLaunchArgs({ configPath: syntheticWarpConfigPath, configExists: true, dns: undefined })),
+		unchanged,
+	);
+	for (const dns of ["", "   ", "\t\n ", null, 42, {}, []]) {
+		assert.equal(
+			JSON.stringify(core.warpLaunchArgs({ configPath: syntheticWarpConfigPath, configExists: true, dns })),
+			unchanged,
+			`a warpDns of ${JSON.stringify(dns)} must add no flag at all`,
+		);
+	}
+	assert.equal(JSON.stringify(core.warpLaunchArgs({ configPath: syntheticWarpConfigPath, configExists: false })), "[]");
+	assert.equal(
+		JSON.stringify(core.warpLaunchArgs({ configPath: syntheticWarpConfigPath, configExists: false, dns: "  " })),
+		"[]",
+		"a whitespace value never becomes an empty -dns",
+	);
+	assert.equal(JSON.stringify(core.warpLaunchArgs()), "[]", "no options at all is still no flag");
+	assert.equal(JSON.stringify(core.warpLaunchArgs({})), "[]");
+});
+
+test("T11 (S1): a real warpDns becomes -dns with its value in the next position", () => {
+	assert.deepEqual(core.warpLaunchArgs({ configPath: syntheticWarpConfigPath, configExists: true, dns: "1.1.1.1:53" }), [
+		"-config",
+		syntheticWarpConfigPath,
+		"-dns",
+		"1.1.1.1:53",
+	]);
+	assert.deepEqual(core.warpLaunchArgs({ configPath: syntheticWarpConfigPath, configExists: false, dns: "1.1.1.1:53" }), [
+		"-dns",
+		"1.1.1.1:53",
+	]);
+	assert.deepEqual(
+		core.warpLaunchArgs({ configPath: syntheticWarpConfigPath, configExists: false, dns: "  [2606:4700::1111]:53  " }),
+		["-dns", "[2606:4700::1111]:53"],
+		"the value is trimmed, never re-spelled",
+	);
+});
+
+test("T11 (S1): the spawn receives -dns through ensureWarpWithDeps, and today's pair when it is unset", async () => {
+	const spawns = [];
+	let healthy = false;
+	const started = await core.ensureWarpWithDeps(
+		warpStartDeps({
+			probe: async () => healthy,
+			spawn: (_bin, args) => {
+				spawns.push(args);
+				healthy = true;
+				return { pid: 41918 };
+			},
+			dns: () => "9.9.9.9:53",
+		}),
+	);
+	assert.equal(started, true, "a proxy that answers is a successful start");
+	assert.deepEqual(spawns, [["-config", syntheticWarpConfigPath, "-dns", "9.9.9.9:53"]]);
+
+	// No dns dep at all — the shape every existing caller has: byte-identical.
+	healthy = false;
+	spawns.length = 0;
+	await core.ensureWarpWithDeps(
+		warpStartDeps({
+			probe: async () => healthy,
+			spawn: (_bin, args) => {
+				spawns.push(args);
+				healthy = true;
+				return { pid: 41919 };
+			},
+		}),
+	);
+	assert.equal(JSON.stringify(spawns[0]), `["-config","${syntheticWarpConfigPath}"]`);
+});
+
+test("T11 (S1-S2): ensureWarp reads warpDns from the config file and pipes only the child's stderr", () => {
+	const source = readFileSync(new URL("../core/relay.mjs", import.meta.url), "utf8");
+	assert.match(
+		source,
+		/dns:\s*\(\)\s*=>\s*readBridgeConfig\(\)\.warpDns/,
+		"the spawn arguments come from the same config file the menu writes",
+	);
+	assert.match(
+		source,
+		/stdio:\s*\["ignore",\s*"ignore",\s*"pipe"\]/,
+		"S2: stdout stays ignored; only stderr is piped so the reason can be read",
+	);
+});
+
+test("T11 (S2): a proxy that dies naming its reason reports that line verbatim on the warn line", async () => {
+	// A fresh module instance: `warpWarned` is a once-per-process guard and belongs
+	// to whichever instance already warned, so the message is asserted on its own.
+	const fresh = await import("../core/relay.mjs?case=warp-stderr-tail");
+	const child = { pid: 41918, stderr: new PassThrough() };
+	const messages = await captureWarnings(async () => {
+		const started = await fresh.ensureWarpWithDeps(
+			warpStartDeps({
+				probe: async (_url, attempts) => {
+					// Exactly what warp-minimal says before it exits 1 on a bad resolver.
+					if (attempts === 6) child.stderr.write('starting on 127.0.0.1:8789\nconfig: dns: dns server "nope": not an ip:port\n');
+					return false;
+				},
+				spawn: () => child,
+			}),
+		);
+		assert.equal(started, false, "a proxy that never answers is not a success");
+	});
+	assert.deepEqual(messages, ['pi-free-bridge: could not start warp-minimal — config: dns: dns server "nope": not an ip:port']);
+});
+
+test("T11 (S2): a failure with nothing on stderr keeps exactly today's message", async () => {
+	const fresh = await import("../core/relay.mjs?case=warp-stderr-empty");
+	const messages = await captureWarnings(async () => {
+		const started = await fresh.ensureWarpWithDeps(
+			warpStartDeps({
+				spawn: () => {
+					throw new Error("spawn warp-minimal ENOENT");
+				},
+			}),
+		);
+		assert.equal(started, false);
+	});
+	// Byte-for-byte the line this path printed before T11: no tail, no separator, no
+	// empty placeholder glued on.
+	assert.deepEqual(messages, ["pi-free-bridge: could not start warp-minimal — spawn warp-minimal ENOENT"]);
+});
+
+test("T11 (S2): a child that said nothing and never answered adds no line at all", async () => {
+	const fresh = await import("../core/relay.mjs?case=warp-stderr-silent");
+	const silentChild = { pid: 41919, stderr: new PassThrough() };
+	const messages = await captureWarnings(async () => {
+		const started = await fresh.ensureWarpWithDeps(warpStartDeps({ spawn: () => silentChild }));
+		assert.equal(started, false);
+	});
+	assert.deepEqual(messages, [], "silence stays silence: no stderr is no new warn line");
+});
+
+test("T11 (S2): the stderr capture is bounded and belongs to one child", () => {
+	const first = new PassThrough();
+	const second = new PassThrough();
+	const firstTail = core.captureStderrTail(first, 64);
+	const secondTail = core.captureStderrTail(second, 64);
+
+	first.write(`${"x".repeat(200)}\nconfig: dns: port must be 1-65535\n`);
+	assert.equal(firstTail().length, 64, "the buffer is bounded, not a transcript");
+	assert.ok(firstTail().endsWith("config: dns: port must be 1-65535\n"), "the newest bytes survive");
+	assert.equal(secondTail(), "", "a second start never inherits the first child's buffer");
+
+	const unbounded = new PassThrough();
+	const defaultTail = core.captureStderrTail(unbounded);
+	unbounded.write("y".repeat(5000));
+	assert.equal(defaultTail().length, 2048, "the default bound is the 2 KB tail");
+});
+
+test("T11 (S2): the once-per-process guard still logs a single line across two failing starts", async () => {
+	const first = await import("../core/relay.mjs?case=warp-stderr-child-1");
+	const child = { pid: 41920, stderr: new PassThrough() };
+	const messages = await captureWarnings(async () => {
+		await first.ensureWarpWithDeps(
+			warpStartDeps({
+				probe: async (_url, attempts) => {
+					if (attempts === 6) child.stderr.write("config: dns: unspecified address 0.0.0.0\n");
+					return false;
+				},
+				spawn: () => child,
+			}),
+		);
+	});
+	assert.deepEqual(messages, ["pi-free-bridge: could not start warp-minimal — config: dns: unspecified address 0.0.0.0"]);
+	// The guard is per process: a second start under the same instance stays quiet,
+	// which is the single-log behaviour this change must keep.
+	const secondMessages = await captureWarnings(async () => {
+		const other = { pid: 41921, stderr: new PassThrough() };
+		await first.ensureWarpWithDeps(
+			warpStartDeps({
+				probe: async (_url, attempts) => {
+					if (attempts === 6) other.stderr.write("config: dns: port must be 1-65535\n");
+					return false;
+				},
+				spawn: () => other,
+			}),
+		);
+	});
+	assert.deepEqual(secondMessages, [], "warpWarned still logs one line per process");
 });
