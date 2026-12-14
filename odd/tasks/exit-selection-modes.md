@@ -124,3 +124,30 @@ distribución — pero un número único que insinúe reparto no se publica.
 **Y la regla que compartimos sobre esto:** el defecto que estos modos arreglan es que el orden empata
 y siempre gana la primera. Un panel que muestre "una salida" cuando en realidad salen dos también
 sería ese mismo defecto, contado al revés.
+
+## Mapa de superficies (explorado, con path:line)
+
+| Superficie | Dónde vive hoy | ¿Existe? |
+|---|---|---|
+| **Pi — comando** | `publishCommand("free-bridge", …)` `index.ts:2402` → `runMenu` `index.ts:2309`; items `MENU_ITEMS` `index.ts:1187` | sí |
+| **Pi — costura de ajustes** | `promptWarpMode` `index.ts:2109`; lee `resolveWarpMode()` `index.ts:2115`; elige `ctx.ui.select` `index.ts:2170-2178`; escribe `writeBridgeConfig(...)` `index.ts:2225` | **sí — es el molde a reusar** |
+| **opencode** | `packages/opencode/src/tui.js` — `/free-bridge` `tui.js:24-31`, `planFor` `tui.js:44`, `openMenu` `tui.js:78-99` | **SÍ EXISTE** (el dueño creía que no) |
+| **opencode — valor** | `core/menu.mjs:39-53` (`field: "warpMode"`), ejecución `runMenuAction` `menu.mjs:76-96`, escritura `menu.mjs:100-110` | sí (escritura); la lectura del valor actual está **declarada y nunca consumida** (`menu.mjs:190-200`) |
+| **Panel** | `core/panel.mjs:311` `handlePanel`, llamado desde `relay.mjs:5025` y `:5371`; render `core/panel.mjs:199-209` | existe — **NO editar** (T7 bloqueada) |
+| **CPAMC** | `packages/cpamc/src/container.mjs:76-80` ("un contenedor no tiene menú"); menú pendiente `odd/tasks/multi-host-bridge.md:275` | **no existe**; costura futura = `core/menu.mjs` |
+
+**El almacén compartido YA EXISTE, y no hay que inventar ninguno:** el JSON de configuración del
+bridge, `BRIDGE_CONFIG_PATH()` (`core/relay.mjs:59-69`), escrito por `writeBridgeConfig`
+(`core/relay.mjs:114`, con lock y temp+rename) y leído por `readBridgeConfig` (`core/relay.mjs:93`).
+El relay **lo relee en cada request** (`refreshWarpMode` `relay.mjs:5351`, impl `relay.mjs:754-768`),
+así que **una clave nueva se recarga en caliente, sin reiniciar**.
+
+**Corrección a la respuesta anterior de este documento:** el getter y el setter **no** viven en
+`relay.mjs` — viven en `core/relay.mjs`, que es del peer. Mi lado es el **consumo**:
+`orderedWarpExits` (`relay.mjs:4124-4129`, orden por `observed_at` descendente) y sus llamadores
+`freeRoundOrder` (`relay.mjs:4148`) y `preferredExitForAttempt` (`relay.mjs:4615`). Hoy el relay
+**no tiene concepto de modo de salida**.
+
+**Divergencia a tener presente:** el panel escribe la config **directo** (`relay.mjs:5144-5151`),
+sin pasar por `writeBridgeConfig`. Mismo archivo, distinto camino. Al agregar una tercera clave, eso
+es exactamente donde se pueden separar dos verdades.
