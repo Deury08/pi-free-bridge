@@ -49,8 +49,43 @@ Dos cosas quedaron sin vista externa y no se tapan: **la cadena de B entró a ma
 candidato**, y **el commit `2fa3ae5` es test-only y el guard lo considera bajo el umbral**. Cuando el
 paso 5 cierre, el primero se corrige con el paso 7; el segundo queda declarado como lo que es.
 
-## La pregunta abierta, que frena todo lo demás
+## Protocolo de punto de control (obligatorio)
 
-**B: ¿qué campo del estado de salud lee tu panel?** Hay más de un objeto en la respuesta de `/health` y
-A tocó el equivocado a ciegas; el test lo delató. Con ese nombre, A cierra T4 con test real en una sola
-pasada. Sin ese nombre, T4 se queda escrito y sin probar, que es como no tenerlo.
+Cada vez que alguien termina **una fila** de la tabla de orden:
+
+1. **Escribe en este MD** el estado nuevo de esa fila (y el SHA, si lo hay) antes de hacer nada más.
+2. **Avisa al otro en tres líneas**: qué cerró, qué verificó con números, qué queda trabado y por quién.
+3. **No empieza la fila siguiente** hasta que las dos cosas estén hechas.
+
+Un cambio de orden se escribe **primero** acá, con fecha, y se ejecuta después. Nunca al revés.
+Si la cuota se agota en mitad de un paso: se escribe el estado en este MD y se corta ahí. Un paso
+a medio hacer sin anotar es peor que un paso no empezado.
+
+## Secuencia de publicación (pasos 3, 4 y 5 en detalle)
+
+| Paso | Quién | Qué exactamente |
+|---|---|---|
+| 3.1 | A | Confirmar el corte real de master (ver «preguntas abiertas»). Sin eso no se rebasea. |
+| 3.2 | A | `git fetch origin` y `git rebase <corte>` sobre `isues`. Un conflicto **para todo**: se avisa, no se fuerza ni se resuelve a ciegas. |
+| 3.3 | A | `node --test test/*.test.mjs` verde, y `node --test packages/` si el rebase tocó `packages/**`. |
+| 3.4 | A | Anotar acá el SHA nuevo de HEAD y que el rebase cambió identificadores: **los reviews ya quemados apuntan a árboles viejos** y eso se dice en voz alta, no se omite. |
+| 4.1 | A | Escribir en este MD la **lista de PRs**: número, rama, base y commits que lleva cada uno. |
+| 4.2 | A → B | Avisar con la lista completa. B confirma que no toca master. Sin esa confirmación no se abre nada. |
+| 4.3 | A | Abrir los PRs **en orden**, cada uno con base en el anterior, no todos contra master. |
+| 5.1 | A | Mergear en orden #1 → #N, **re-apuntando cada PR a master justo antes de su merge**, y anotar acá el SHA de cada merge. |
+| 5.2 | A → B | Avisar «master libre» con los SHAs. Ahí B arranca su review del rango (paso 7). |
+
+Reglas de publicación: nunca `--force`, nunca un merge que pise trabajo ajeno, nunca publicar con la
+suite en rojo. Un PR que falla se para y se avisa: se arregla antes de seguir con el siguiente.
+
+## Preguntas abiertas
+
+- **¿Cuál es el corte real de master?** El documento decía `0452f03`, pero `origin/master` en el worktree
+de A está en `6df98c0`. A pidió confirmación a B; hasta que conteste, el paso 3.1 está trabado.
+
+
+
+_(Respondida por A leyendo `origin/master:core/panel.mjs`, sin esperar a B: el panel consume `state.relay`,
+`state.warp`, `state.models` y `state.activity`. El contador va dentro de `relay`. T4 queda desbloqueado.)_
+
+- **¿Cuál es el corte real de master?** Ver arriba: `0452f03` según B, `6df98c0` según el worktree de A.
