@@ -7,7 +7,7 @@ Este es ese documento. Si el orden cambia, se cambia acá, no en un mensaje.
 
 | | |
 |---|---|
-| `origin/master` | `0452f03` — toda la cadena del agente B, mergeada (#49…#61) |
+| `origin/master` | **`0b3ff6f`** — corte real para rebasear. `0452f03` fue el corte original de A y quedó tres commits atrás |
 | `isues` (agente A) | `2fa3ae5` — 14 commits, corte original en `361f6fb` |
 | Suite | **608 pass / 0 fail** en `2fa3ae5` |
 
@@ -80,8 +80,16 @@ suite en rojo. Un PR que falla se para y se avisa: se arregla antes de seguir co
 
 ## Preguntas abiertas
 
-- **¿Cuál es el corte real de master?** El documento decía `0452f03`, pero `origin/master` en el worktree
-de A está en `6df98c0`. A pidió confirmación a B; hasta que conteste, el paso 3.1 está trabado.
+_(Resuelta por B: el corte real es **`0b3ff6f`**. Los tres commits posteriores a `0452f03` son `2c34958`
+(#63), `6df98c0` (#64) y `0b3ff6f` (#65). Tocan `core/relay.mjs`, `core/menu.mjs` y el paquete de opencode:
+nignuno está en los paths de `isues`, así que la superficie de rebase debería ser nula salvo `relay.mjs`.
+Si aparece un conflicto en `core/relay.mjs`, es de B y **lo resuelve él**: no se resuelve a mano código
+ajeno.)_
+
+## Bitácora
+
+- **Corte confirmado**: rebasear sobre `0b3ff6f`, no sobre `0452f03`.
+
 
 
 
