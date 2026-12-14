@@ -16,7 +16,7 @@ import { EventEmitter } from "node:events";
 import { Readable } from "node:stream";
 import test from "node:test";
 
-import { forward, relayCatalog } from "../relay.mjs";
+import { forward, relayCatalog, warpStateForTests } from "../relay.mjs";
 
 // ---------------------------------------------------------------------------
 // Harness
@@ -591,6 +591,75 @@ test("relayCatalog: the /models routes still pass no signal (T3)", async () => {
 		assert.equal(calls.length, 1);
 		assert.equal(calls[0].method, "GET");
 		assert.equal(calls[0].signal, undefined, "no signal, so nothing can abort the route's read");
+	} finally {
+		upstream.restore();
+	}
+});
+
+// ---------------------------------------------------------------------------
+// T4 — an expired catalog check is counted, not only logged
+// ---------------------------------------------------------------------------
+
+/** The counter as relay state reports it. Read on both sides of a request and
+ *  asserted as a delta: the counter is process-wide, so an absolute value would
+ *  be a claim about every test that ran before this one. */
+const expiredChecks = () => warpStateForTests().imageMimeChecksExpired;
+
+test("forward: an expired catalog check increments the counter by exactly one (S4, T4)", { timeout: 15000 }, async () => {
+	// An expired check and a refusal leave the client with the same thing — an
+	// answer that is not what it asked for — and only the refusal was ever
+	// recorded (L6). The counter is what separates them for a reader of relay
+	// state, so an expiry has to move it, and move it once per expiry (T4).
+	const upstream = installUpstream({ catalog: () => new Promise(() => {}) });
+	try {
+		const before = expiredChecks();
+		assert.ok(Number.isFinite(before), `the counter reads as a number, not ${typeof before}`);
+
+		const res = await send({ model: "nemotron-3.5-super-vl-free", parts: [imagePart(GIF)] });
+
+		assert.equal(res.status, 200, "the expiry still forwards, exactly as S3/S4 require");
+		assert.deepEqual(res.raw(), SSE);
+		assert.equal(
+			expiredChecks(),
+			before + 1,
+			"one request that outlived the deadline is one expired check, counted in relay state",
+		);
+	} finally {
+		upstream.restore();
+	}
+});
+
+test("forward: a catalog that answers in time increments no expiry counter (S4, T4)", { timeout: 15000 }, async () => {
+	// The counter dates the deadline, not the image path: a count that moved on
+	// every image request would read as a permanent stall and prove nothing.
+	const upstream = installUpstream();
+	try {
+		const before = expiredChecks();
+
+		const res = await send({ model: "deepseek-v4.1-flash-free", parts: [imagePart(GIF)] });
+
+		assert.equal(res.status, 200, "a declared MIME is forwarded as today (S2)");
+		assert.equal(upstream.catalogCalls().length, 1, "the catalog was read, so this was a real check");
+		assert.equal(expiredChecks(), before, "a check that reached its answer never expired");
+	} finally {
+		upstream.restore();
+	}
+});
+
+test("forward: a refused MIME increments no expiry counter (S1, T4)", { timeout: 15000 }, async () => {
+	// This is the whole reason the counter exists: an aborted check must not be
+	// confusable with a refused model (L6). A 415 is recorded as a refusal
+	// (`image_mime_refused`), and the expiry counter has to stay put or the two
+	// would be the same number.
+	const upstream = installUpstream();
+	try {
+		const before = expiredChecks();
+
+		const res = await send({ model: "nemotron-3.5-super-vl-free", parts: [imagePart(GIF)] });
+
+		assert.equal(res.status, 415, "the undeclared gif is still refused (S1)");
+		assert.equal(upstream.chatCalls().length, 0);
+		assert.equal(expiredChecks(), before, "a refusal is not an expiry");
 	} finally {
 		upstream.restore();
 	}
