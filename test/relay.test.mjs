@@ -5452,6 +5452,7 @@ test("a versioned leftover is never treated as the relay to start (S3.0)", () =>
 
 import {
 	chooseWarpExit,
+	cleanWarpExits,
 	isEgressParked,
 	LOCAL_EGRESS_KEY,
 	loadQuotaLedgerAtStartup,
@@ -5688,6 +5689,104 @@ test("parkQuotaEgress: a later write still extends a shorter deadline (S2)", () 
 	assert.equal(entry.parked_until, LEDGER_NOW + 3_600_000, "extending is still allowed");
 	assert.equal(entry.exit_id, "warp-3", "the exit that burnt it last is the one reported");
 	assert.equal(entry.hits, 2);
+});
+
+test("parkQuotaEgress: a model park blocks only that model on the same address (S1)", () => {
+	const ledger = parkQuotaEgress(parseQuotaLedger(""), {
+		ip: V4_A,
+		exitId: "warp-2",
+		parkedUntil: LEDGER_NOW + 60_000,
+		reason: "gate_429",
+		now: LEDGER_NOW,
+		model: "deepseek-v4.1-flash-free",
+	});
+	assert.equal(isEgressParked(ledger, V4_A, LEDGER_NOW + 1, "deepseek-v4.1-flash-free"), true);
+	assert.equal(isEgressParked(ledger, V4_A, LEDGER_NOW + 1, "flint-v1.1-free"), false);
+	assert.equal(isEgressParked(ledger, V4_A, LEDGER_NOW + 1), false, "global view stays clear for other models");
+	assert.equal(ledger.egresses[V4_A].parked_until, 0, "a model-only park does not set the global deadline");
+});
+
+test("cleanWarpExits: an exit parked for one model stays clean for another (S1, S3)", () => {
+	const ledger = parkQuotaEgress(parseQuotaLedger(""), {
+		ip: V4_A,
+		exitId: "warp-2",
+		parkedUntil: LEDGER_NOW + 60_000,
+		reason: "gate_429",
+		now: LEDGER_NOW,
+		model: "deepseek-v4.1-flash-free",
+	});
+	const entries = [
+		{ id: "warp-2", state: "healthy", ip: V4_A, observed_at: 1 },
+		{ id: "warp-3", state: "healthy", ip: V4_B, observed_at: 2 },
+	];
+	assert.deepEqual(
+		cleanWarpExits(entries, ledger, LEDGER_NOW, "deepseek-v4.1-flash-free").map((e) => e.id),
+		["warp-3"],
+	);
+	assert.deepEqual(
+		cleanWarpExits(entries, ledger, LEDGER_NOW, "flint-v1.1-free").map((e) => e.id),
+		["warp-2", "warp-3"],
+	);
+});
+
+test("cleanWarpExits: all parked for a model means no clean exit; another model still has clean exits (S3)", () => {
+	const exits = [
+		{ id: "warp-2", state: "healthy", ip: V4_A, observed_at: 1 },
+		{ id: "warp-3", state: "healthy", ip: V4_B, observed_at: 2 },
+	];
+	const ledger = [V4_A, V4_B].reduce(
+		(l, ip, i) =>
+			parkQuotaEgress(l, {
+				ip,
+				exitId: exits[i].id,
+				parkedUntil: LEDGER_NOW + 60_000,
+				reason: "gate_429",
+				now: LEDGER_NOW,
+				model: "deepseek-v4.1-flash-free",
+			}),
+		parseQuotaLedger(""),
+	);
+	assert.deepEqual(cleanWarpExits(exits, ledger, LEDGER_NOW, "deepseek-v4.1-flash-free"), []);
+	assert.equal(cleanWarpExits(exits, ledger, LEDGER_NOW, "flint-v1.1-free").length, 2);
+});
+
+test("parseQuotaLedger: a legacy entry without parked_by_model still parks globally (S2)", () => {
+	const legacy = JSON.stringify({
+		version: 1,
+		egresses: {
+			[V4_A]: { prefix64: V4_A, exit_id: "warp-2", parked_until: LEDGER_NOW + 60_000, hits: 1 },
+		},
+	});
+	const ledger = parseQuotaLedger(legacy);
+	assert.equal(isEgressParked(ledger, V4_A, LEDGER_NOW + 1), true);
+	assert.equal(isEgressParked(ledger, V4_A, LEDGER_NOW + 1, "any-model"), true);
+});
+
+test("parkQuotaEgress: per-model park survives serialize/parse round trip (S2)", () => {
+	const ledger = parkQuotaEgress(parseQuotaLedger(""), {
+		ip: V4_A,
+		exitId: "warp-2",
+		parkedUntil: LEDGER_NOW + 60_000,
+		reason: "gate_429",
+		now: LEDGER_NOW,
+		model: "deepseek-v4.1-flash-free",
+	});
+	const round = parseQuotaLedger(serializeQuotaLedger(ledger));
+	assert.equal(isEgressParked(round, V4_A, LEDGER_NOW + 1, "deepseek-v4.1-flash-free"), true);
+	assert.equal(isEgressParked(round, V4_A, LEDGER_NOW + 1, "flint-v1.1-free"), false);
+});
+
+test("parkQuotaEgress: a global park (no model) blocks every model (S4)", () => {
+	const ledger = parkQuotaEgress(parseQuotaLedger(""), {
+		ip: V4_A,
+		exitId: "warp-2",
+		parkedUntil: LEDGER_NOW + 60_000,
+		reason: "gate_429",
+		now: LEDGER_NOW,
+	});
+	assert.equal(isEgressParked(ledger, V4_A, LEDGER_NOW + 1, "deepseek-v4.1-flash-free"), true);
+	assert.equal(isEgressParked(ledger, V4_A, LEDGER_NOW + 1, "flint-v1.1-free"), true);
+	assert.equal(isEgressParked(ledger, V4_A, LEDGER_NOW + 1), true);
 });
 
 test("parkQuotaEgress: two IPs are two entries", () => {
