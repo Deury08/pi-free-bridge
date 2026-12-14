@@ -2207,22 +2207,36 @@ function emptyQuotaLedger() {
 	return { version: QUOTA_LEDGER_VERSION, egresses: {} };
 }
 
+function normalizeParkedByModel(value) {
+	if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+	const out = {};
+	for (const [model, until] of Object.entries(value)) {
+		const name = typeof model === "string" && model.trim() ? model.trim() : "";
+		if (name && typeof until === "number" && Number.isFinite(until)) out[name] = until;
+	}
+	return Object.keys(out).length > 0 ? out : undefined;
+}
+
 /** One entry in the shape the file carries. An entry without a numeric
- *  `parked_until` cannot be judged against a clock, so it is dropped: a park
- *  nobody can compare is not a park. */
+ *  `parked_until` and without a per-model park cannot be judged against a
+ *  clock, so it is dropped: a park nobody can compare is not a park. */
 function normalizeQuotaEntry(entry) {
 	if (!entry || typeof entry !== "object" || Array.isArray(entry)) return undefined;
-	if (typeof entry.parked_until !== "number" || !Number.isFinite(entry.parked_until)) return undefined;
+	const parkedByModel = normalizeParkedByModel(entry.parked_by_model);
+	const hasGlobal = typeof entry.parked_until === "number" && Number.isFinite(entry.parked_until);
+	if (!hasGlobal && !parkedByModel) return undefined;
 	const text = (value) => (typeof value === "string" && value.trim() ? value.trim() : undefined);
 	const time = (value) => (typeof value === "number" && Number.isFinite(value) ? value : undefined);
-	return {
+	const normalized = {
 		prefix64: text(entry.prefix64),
 		exit_id: text(entry.exit_id),
-		parked_until: entry.parked_until,
+		parked_until: hasGlobal ? entry.parked_until : 0,
 		observed_at: time(entry.observed_at),
 		reason: text(entry.reason),
 		hits: Number.isInteger(entry.hits) && entry.hits > 0 ? entry.hits : 1,
 	};
+	if (parkedByModel) normalized.parked_by_model = parkedByModel;
+	return normalized;
 }
 
 /** Pure: the ledger a file holds. Every way a file can be wrong — malformed
@@ -2269,54 +2283,112 @@ function ledgerKeyFor(ip) {
  *  `hits` counts how often the same egress was parked, so a repeated 429 on one
  *  address reads as a history instead of a single last value. An egress whose
  *  key cannot be derived parks nothing: without a key there is nothing a later
- *  request could match. */
-export function parkQuotaEgress(ledger, { ip, exitId, parkedUntil, reason, now = Date.now() } = {}) {
+ *  request could match.
+ *
+ *  When `model` is given the park is scoped to (address, model): only that model
+ *  is kept off this address, and the global `parked_until` is left untouched so
+ *  other models can still use it. Without a model the park is global, as before. */
+export function parkQuotaEgress(
+	ledger,
+	{ ip, exitId, parkedUntil, reason, now = Date.now(), model } = {},
+) {
 	const key = ledgerKeyFor(ip);
 	if (!key) return ledger;
 	if (typeof parkedUntil !== "number" || !Number.isFinite(parkedUntil)) return ledger;
 	const egresses = { ...(ledger && typeof ledger.egresses === "object" && ledger.egresses ? ledger.egresses : {}) };
 	const previous = egresses[key];
+	const modelName = typeof model === "string" && model.trim() ? model.trim() : "";
+	const previousModelParks = normalizeParkedByModel(previous?.parked_by_model);
+	const nextModelParks = previousModelParks ? { ...previousModelParks } : undefined;
 	// Only-extend (S2): a park may move a deadline later, never earlier. A short
 	// fallback park landing on top of a long daily-quota park would otherwise tell
 	// the relay the egress comes back in seconds, and it would spend a request
 	// finding out the truth — then park it again. The write is still history, so
 	// `hits` always counts even when the deadline does not move.
 	const previousUntil = Number.isFinite(previous?.parked_until) ? previous.parked_until : undefined;
-	const keep = previousUntil !== undefined && previousUntil > parkedUntil;
-	egresses[key] = {
+	let globalUntil = previousUntil;
+	let keep = false;
+	if (modelName) {
+		const prevModelUntil = nextModelParks ? nextModelParks[modelName] : undefined;
+		const keepModel = prevModelUntil !== undefined && prevModelUntil > parkedUntil;
+		const modelParks = nextModelParks ? { ...nextModelParks } : {};
+		modelParks[modelName] = keepModel ? prevModelUntil : parkedUntil;
+		egresses[key] = {
+			prefix64: quotaPrefix64(key),
+			exit_id:
+				typeof exitId === "string" && exitId.trim()
+					? exitId.trim()
+					: previous?.exit_id,
+			parked_until: typeof globalUntil === "number" ? globalUntil : 0,
+			observed_at: now,
+			reason:
+				typeof reason === "string" && reason
+					? reason
+					: previous?.reason,
+			hits: (Number.isInteger(previous?.hits) && previous.hits > 0 ? previous.hits : 0) + 1,
+			parked_by_model: modelParks,
+		};
+		return { version: QUOTA_LEDGER_VERSION, egresses };
+	}
+	keep = previousUntil !== undefined && previousUntil > parkedUntil;
+	globalUntil = keep ? previousUntil : parkedUntil;
+	const entry = {
 		prefix64: quotaPrefix64(key),
 		exit_id: keep
-			? previous.exit_id
+			? previous?.exit_id
 			: typeof exitId === "string" && exitId.trim()
 				? exitId.trim()
 				: undefined,
-		parked_until: keep ? previousUntil : parkedUntil,
+		parked_until: globalUntil,
 		observed_at: now,
-		reason: keep ? previous.reason : typeof reason === "string" && reason ? reason : undefined,
+		reason: keep ? previous?.reason : typeof reason === "string" && reason ? reason : undefined,
 		hits: (Number.isInteger(previous?.hits) && previous.hits > 0 ? previous.hits : 0) + 1,
 	};
+	if (nextModelParks) entry.parked_by_model = nextModelParks;
+	egresses[key] = entry;
 	return { version: QUOTA_LEDGER_VERSION, egresses };
 }
 
 /** Pure: the ledger without the parks that already expired. Expiry is a clock
  *  comparison, not a deletion event, so pruning only ever rewrites the file the
- *  next write was going to write anyway. */
+ *  next write was going to write anyway. A model-specific park keeps the entry
+ *  alive until every parked model has also expired. */
 export function pruneQuotaLedger(ledger, now = Date.now()) {
 	const source = ledger && typeof ledger.egresses === "object" && ledger.egresses ? ledger.egresses : {};
 	const egresses = {};
 	for (const [key, entry] of Object.entries(source)) {
 		const normalized = normalizeQuotaEntry(entry);
-		if (normalized && normalized.parked_until > now) egresses[key] = normalized;
+		if (!normalized) continue;
+		const modelParks = normalized.parked_by_model ? { ...normalized.parked_by_model } : undefined;
+		if (modelParks) {
+			for (const [model, until] of Object.entries(modelParks)) {
+				if (!(typeof until === "number" && until > now)) delete modelParks[model];
+			}
+		}
+		const activeModelParks =
+			modelParks && Object.keys(modelParks).length > 0 ? modelParks : undefined;
+		const globalActive = typeof normalized.parked_until === "number" && normalized.parked_until > now;
+		if (!globalActive && !activeModelParks) continue;
+		const kept = { ...normalized, parked_until: globalActive ? normalized.parked_until : 0 };
+		if (activeModelParks) kept.parked_by_model = activeModelParks;
+		else delete kept.parked_by_model;
+		egresses[key] = kept;
 	}
 	return { version: QUOTA_LEDGER_VERSION, egresses };
 }
 
 /** Pure: is this egress parked right now? An address that cannot be keyed is
  *  never parked, and the local egress is asked about by its own key. */
-export function isEgressParked(ledger, ip, now = Date.now()) {
+export function isEgressParked(ledger, ip, now = Date.now(), model) {
 	const key = ledgerKeyFor(ip);
 	const entry = key && ledger && ledger.egresses ? ledger.egresses[key] : undefined;
-	return Boolean(entry && typeof entry.parked_until === "number" && entry.parked_until > now);
+	if (!entry) return false;
+	if (typeof entry.parked_until === "number" && entry.parked_until > now) return true;
+	const modelName = typeof model === "string" && model.trim() ? model.trim() : "";
+	if (!modelName) return false;
+	const byModel = entry.parked_by_model;
+	const until = byModel && typeof byModel === "object" ? byModel[modelName] : undefined;
+	return typeof until === "number" && Number.isFinite(until) && until > now;
 }
 
 /** Pure: the moment the nearest park ends, or 0 when nothing is parked. It is
@@ -2326,6 +2398,13 @@ export function nearestQuotaReset(ledger, now = Date.now()) {
 	for (const entry of Object.values(ledger && ledger.egresses ? ledger.egresses : {})) {
 		const until = entry && typeof entry.parked_until === "number" ? entry.parked_until : 0;
 		if (until > now && (nearest === 0 || until < nearest)) nearest = until;
+		const byModel = entry && entry.parked_by_model;
+		if (byModel && typeof byModel === "object") {
+			for (const modelUntil of Object.values(byModel)) {
+				if (typeof modelUntil === "number" && modelUntil > now && (nearest === 0 || modelUntil < nearest))
+					nearest = modelUntil;
+			}
+		}
 	}
 	return nearest;
 }
@@ -2360,9 +2439,13 @@ export function resolveListenPort(env = process.env) {
  *  the pool did not answer, because not knowing is not the same as knowing there
  *  are none; an empty pool answers with 0. */
 export function quotaLedgerHealth(ledger, exits, now = Date.now()) {
-	const parkedEntries = Object.values(ledger && ledger.egresses ? ledger.egresses : {}).filter(
-		(entry) => entry && typeof entry.parked_until === "number" && entry.parked_until > now,
-	);
+	const parkedEntries = Object.values(ledger && ledger.egresses ? ledger.egresses : {}).filter((entry) => {
+		if (!entry || typeof entry !== "object") return false;
+		if (typeof entry.parked_until === "number" && entry.parked_until > now) return true;
+		const byModel = entry.parked_by_model;
+		if (!byModel || typeof byModel !== "object") return false;
+		return Object.values(byModel).some((until) => typeof until === "number" && until > now);
+	});
 	const reset = nearestQuotaReset(ledger, now);
 	let parkedLive = null;
 	if (Array.isArray(exits)) {
@@ -2403,8 +2486,9 @@ export function proxyUrlWithExit(proxyUrl, exitId) {
 
 /** Pure: every exit of `entries` that may serve right now, in the order given —
  *  a name the proxy can spell, an address the ledger can key, and no live park
- *  over that address. This is the one place a park is honoured (S9). */
-export function cleanWarpExits(entries, ledger, now = Date.now()) {
+ *  over that address. This is the one place a park is honoured (S9), and the
+ *  `parallel` rotation needs ALL of them, not only the first. */
+export function cleanWarpExits(entries, ledger, now = Date.now(), model) {
 	const clean = [];
 	for (const entry of Array.isArray(entries) ? entries : []) {
 		if (!entry || typeof entry !== "object") continue;
@@ -2413,7 +2497,7 @@ export function cleanWarpExits(entries, ledger, now = Date.now()) {
 		// An exit with no address of its own cannot be proven clean, and a park on it
 		// could not be matched later: it is skipped rather than guessed around.
 		if (!ledgerKeyFor(entry.ip)) continue;
-		if (isEgressParked(ledger, entry.ip, now)) continue;
+		if (isEgressParked(ledger, entry.ip, now, model)) continue;
 		clean.push(entry);
 	}
 	return clean;
@@ -2423,8 +2507,8 @@ export function cleanWarpExits(entries, ledger, now = Date.now()) {
  *  parked or none carries an address the ledger can key. This is S9's rule —
  *  while a clean exit exists, rotating burns an enrollment for nothing — kept
  *  pure, so the caller decides what to do with the answer. */
-export function chooseWarpExit(entries, ledger, now = Date.now()) {
-	const [first] = cleanWarpExits(entries, ledger, now);
+export function chooseWarpExit(entries, ledger, now = Date.now(), model) {
+	const [first] = cleanWarpExits(entries, ledger, now, model);
 	return first === undefined ? undefined : first.id.trim();
 }
 
@@ -2492,9 +2576,9 @@ export function loadQuotaLedgerAtStartup(path = activeQuotaLedgerPath(), now = D
 
 /** Record one park in the ledger and persist it. The in-memory ledger is the
  *  answer requests read, and the file is what the next process reads back. */
-function rememberQuotaPark({ ip, exitId, parkedUntil, reason, now = Date.now() }) {
+function rememberQuotaPark({ ip, exitId, parkedUntil, reason, now = Date.now(), model }) {
 	quotaLedger = writeQuotaLedger(
-		parkQuotaEgress(quotaLedger, { ip, exitId, parkedUntil, reason, now }),
+		parkQuotaEgress(quotaLedger, { ip, exitId, parkedUntil, reason, now, model }),
 		activeQuotaLedgerPath(),
 		now,
 	);
@@ -2705,16 +2789,23 @@ function modeOrderedWarpExits(eligible, mode) {
  *  still `undefined`, so the caller's all-parked rule stays exactly what it was:
  *  the terminal attempt through the LAST candidate is what names an exit there,
  *  instead of an empty set (S4). */
-function cleanWarpExit(eligible, ledger, now, mode = DEFAULT_WARP_EXIT_MODE, turn = 0) {
+function cleanWarpExit(
+	eligible,
+	ledger,
+	now,
+	mode = DEFAULT_WARP_EXIT_MODE,
+	turn = 0,
+	model,
+) {
 	const ordered = modeOrderedWarpExits(eligible, mode);
 	if (mode !== "parallel") {
-		const id = chooseWarpExit(ordered, ledger, now);
+		const id = chooseWarpExit(ordered, ledger, now, model);
 		return id === undefined ? undefined : ordered.find((entry) => entry.id === id);
 	}
 	// `parallel` walks the clean set one turn at a time: with two exits the turns
 	// alternate, and while only one is left it serves every turn, so the rotation
 	// can never empty the set (S3, S4).
-	const clean = cleanWarpExits(ordered, ledger, now);
+	const clean = cleanWarpExits(ordered, ledger, now, model);
 	if (clean.length === 0) return undefined;
 	return clean[turn % clean.length];
 }
@@ -2724,11 +2815,18 @@ function cleanWarpExit(eligible, ledger, now, mode = DEFAULT_WARP_EXIT_MODE, tur
  *  and a live enough observation. The parked-address rule is `chooseWarpExit`,
  *  the one place parks are honoured (S9). `mode` and `turn` are the
  *  exit-selection switch (S1-S3); the defaults are the behaviour that shipped. */
-export function preferredWarpExit(entries, ledger, now = Date.now(), mode, turn = 0) {
+export function preferredWarpExit(entries, ledger, now = Date.now(), mode, turn = 0, model) {
 	const eligible = (Array.isArray(entries) ? entries : []).filter((entry) =>
 		isWarpExitChoosable(entry, now),
 	);
-	return cleanWarpExit(eligible, ledger, now, normalizeWarpExitMode(mode) ?? DEFAULT_WARP_EXIT_MODE, turn);
+	return cleanWarpExit(
+		eligible,
+		ledger,
+		now,
+		normalizeWarpExitMode(mode) ?? DEFAULT_WARP_EXIT_MODE,
+		turn,
+		model,
+	);
 }
 
 /** Pure: the exits array of a `/exits` body. Anything that is not an array is
@@ -2787,14 +2885,14 @@ export async function readWarpExitsDetail(config, now = Date.now(), { fresh = fa
 /** The exit this attempt prefers, or `undefined` to keep today's request. An
  *  older proxy is never even asked for the list: a credential it cannot read is
  *  a preference nothing honours (S11). */
-async function preferredExitForAttempt(config, now) {
+async function preferredExitForAttempt(config, now, model) {
 	if ((await warpExitsCapability(config, now)) !== "structured") return undefined;
 	const entries = await readWarpExitsDetail(config, now);
 	// S1-S3: the configured mode decides WHICH clean exit is named. The turn is
 	// read here, at the one boundary that names an exit, and advanced once per
 	// attempt that asked — never by the pure helpers, and never by `/health`.
 	const mode = normalizeWarpExitMode(config.warpExitMode) ?? DEFAULT_WARP_EXIT_MODE;
-	const clean = preferredWarpExit(entries, quotaLedger, now, mode, warpExitTurn);
+	const clean = preferredWarpExit(entries, quotaLedger, now, mode, warpExitTurn, model);
 	if (mode === "parallel") warpExitTurn += 1;
 	if (clean) return clean;
 	// S28: a pool whose every egress is parked is not a reason to leave the choice
@@ -2809,7 +2907,11 @@ async function preferredExitForAttempt(config, now) {
 	// `clean.length === 0` branch takes that last candidate in the right order. A
 	// pool that is unclean for any OTHER reason keeps today's fallback untouched.
 	const ordered = orderedWarpExits(entries, now);
-	if (ordered.length > 0 && ordered.every((exit) => isEgressParked(quotaLedger, exit.ip, now))) return undefined;
+	if (
+		ordered.length > 0 &&
+		ordered.every((exit) => isEgressParked(quotaLedger, exit.ip, now, model))
+	)
+		return undefined;
 	return terminalWarpExit(ordered);
 }
 
@@ -2818,7 +2920,7 @@ async function preferredExitForAttempt(config, now) {
  *  it is known without guessing. Two things must both hold — a `retry-after`
  *  that parses (S6) and a cause the relay can justify (S7). An unknown session id
  *  fails exactly like a spent quota, so a `session_suspect` 429 burns nothing. */
-function parkWarpExitOn429(config, exit, response, now = Date.now()) {
+function parkWarpExitOn429(config, exit, response, model, now = Date.now()) {
 	if (!exit) return;
 	const parkedMs = parkDurationMs(response.headers.get("retry-after"));
 	if (!parkedMs) return;
@@ -2829,7 +2931,7 @@ function parkWarpExitOn429(config, exit, response, now = Date.now()) {
 		parkedSeconds: Math.max(0, Math.ceil((localParkedUntil - now) / 1000)),
 	});
 	if (verdict.cause === "session_suspect") {
-		logWarpEvent("warp_park_skipped", { reason: verdict.cause, exit: exit.id });
+		logWarpEvent("warp_park_skipped", { reason: verdict.cause, exit: exit.id, model });
 		return;
 	}
 	rememberQuotaPark({
@@ -2838,11 +2940,20 @@ function parkWarpExitOn429(config, exit, response, now = Date.now()) {
 		parkedUntil: now + parkedMs,
 		reason: "gate_429",
 		now,
+		model,
 	});
+	// The announcement stays byte-identical to the global park: the model scope is
+	// an additive fact, and it already travels in the structured event below.
 	process.stderr.write(
 		`pi-free-bridge relay: warp exit ${exit.id} parked for ${Math.round(parkedMs / 1000)}s after its own 429\n`,
 	);
-	logWarpEvent("warp_parked", { exit: exit.id, parkedMs, ip: quotaEgressKey(exit.ip), cause: verdict.cause });
+	logWarpEvent("warp_parked", {
+		exit: exit.id,
+		parkedMs,
+		ip: quotaEgressKey(exit.ip),
+		cause: verdict.cause,
+		model: typeof model === "string" && model.trim() ? model.trim() : undefined,
+	});
 }
 
 // ---------------------------------------------------------------------------
@@ -3200,11 +3311,24 @@ async function postRecycle(config) {
 	return { accepted: true };
 }
 
-async function maybeRecycleWarp(config) {
+async function maybeRecycleWarp(config, model) {
 	// One recycle at a time: a burst of concurrent 429s must not stack POSTs.
 	if (warpRecycleInFlight) return;
 	if (!needsWarpRecycle(warp429Streak)) return;
 	if (!config.warpProxy) return;
+	// S3/S9: rotating burns an enrollment and yields an address from the same
+	// range. While a clean exit exists for this model, keep it; recycle only when
+	// no exit is clean (globally or for this model).
+	if ((await warpExitsCapability(config, Date.now())) === "structured") {
+		const entries = await readWarpExitsDetail(config, Date.now());
+		const ordered = orderedWarpExits(entries, Date.now());
+		const clean = cleanWarpExits(ordered, quotaLedger, Date.now(), model);
+		if (clean.length > 0) {
+			logWarpEvent("recycle_skipped", { reason: "clean_exit_available", model });
+			warp429Streak = 0;
+			return;
+		}
+	}
 	// This is the everyday `auto` rotation: a warp 429 the chain already absorbed
 	// (warp 429, then a local success) lands here, not in the resend path. The
 	// wait belongs to the POST, not to one of its callers, so it happens here too
@@ -3975,19 +4099,22 @@ function terminalWarpExit(ordered) {
  *  egresses removed (S27). The terminal attempt takes the last entry of `ordered`:
  *  the least preferred exit the ladder knows, which is the candidate it would
  *  have tried last anyway. */
-function freeRoundOrder(entries, ledger, now = Date.now(), skipId) {
+function freeRoundOrder(entries, ledger, now = Date.now(), skipId, model) {
 	const ordered = orderedWarpExits(entries, now).filter((entry) => entry.id !== skipId);
-	return { ordered, clean: ordered.filter((entry) => !isEgressParked(ledger, entry.ip, now)) };
+	return {
+		ordered,
+		clean: ordered.filter((entry) => !isEgressParked(ledger, entry.ip, now, model)),
+	};
 }
 
 /** The candidates round 1 may use, or `undefined` when the proxy publishes none:
  *  an older binary has no structured list, so there is nothing to choose from
  *  and today's single attempt stays exactly as it is (S11). */
-async function freeRoundCandidates(config, now, skipId) {
+async function freeRoundCandidates(config, now, skipId, model) {
 	if ((await warpExitsCapability(config, now)) !== "structured") return undefined;
 	const entries = await readWarpExitsDetail(config, now);
 	if (!Array.isArray(entries)) return undefined;
-	return freeRoundOrder(entries, quotaLedger, now, skipId);
+	return freeRoundOrder(entries, quotaLedger, now, skipId, model);
 }
 
 /** One round-1 attempt through one named exit. Three answers: the exit answered
@@ -4029,7 +4156,12 @@ async function freeRoundAttempt(config, pathname, body, exit) {
 	}
 	// S4/S7: the attempt carried this exit's credential, so an attributable 429
 	// names the address that served it — parked before the next candidate runs.
-	parkWarpExitOn429(config, exit, response);
+	parkWarpExitOn429(
+		config,
+		exit,
+		response,
+		typeof body?.model === "string" ? body.model : undefined,
+	);
 	await noteWarpAttribution(config, before);
 	logWarpEvent("free_round_refused", { exit: exit.id, ip: quotaEgressKey(exit.ip) });
 	// The body is buffered, not drained: this refusal may be the one the client
@@ -4050,7 +4182,8 @@ async function freeRoundAttempt(config, pathname, body, exit) {
  *  candidate refused (the freshest refusal becomes the fallback the paid round
  *  delivers), or `undefined` when there is no evidence to act on. */
 async function freeWarpRound(config, pathname, body, client, attemptedId) {
-	const candidates = await freeRoundCandidates(config, Date.now(), attemptedId);
+	const model = typeof body?.model === "string" ? body.model : undefined;
+	const candidates = await freeRoundCandidates(config, Date.now(), attemptedId, model);
 	if (!candidates || candidates.ordered.length === 0) return undefined;
 
 	if (candidates.clean.length === 0) {
@@ -4443,7 +4576,11 @@ export async function forward(req, res, pathname, config, existingTrace) {
 				// `served` is monotonic and only its movement says a tunnel opened.
 				const warpBefore = egress === "warp" ? await readWarpSnapshot(config) : undefined;
 				if (egress === "warp") {
-					const chosen = await preferredExitForAttempt(config, Date.now());
+					const chosen = await preferredExitForAttempt(
+						config,
+						Date.now(),
+						typeof body?.model === "string" ? body.model : undefined,
+					);
 					const withExit = chosen ? proxyUrlWithExit(config.warpProxy, chosen.id) : undefined;
 					// `proxyUrlWithExit` hands the original URL back for an id it cannot spell
 					// as a credential, and an unchanged URL means nothing was preferred.
@@ -4470,7 +4607,12 @@ export async function forward(req, res, pathname, config, existingTrace) {
 						logWarpEvent("warp_429", { streak: warp429Streak, delivering: deliveringWarpStreams });
 						// S4: an attempt that named an exit makes this 429 attributable to an
 						// egress address, so the park can be remembered by IP.
-						parkWarpExitOn429(config, attemptExit, candidate);
+						parkWarpExitOn429(
+							config,
+							attemptExit,
+							candidate,
+							typeof body?.model === "string" ? body.model : undefined,
+						);
 						await noteWarpAttribution(config, warpBefore);
 					}
 					// S10: the trigger is the whole request, not the last egress — in
@@ -4589,7 +4731,7 @@ export async function forward(req, res, pathname, config, existingTrace) {
 		// relay-warp-auto-recycle: evaluate after the whole chain, and whatever
 		// we deliver — a fully rate-limited chain (502 below) still rotates the
 		// burnt exit before the client retries.
-		await maybeRecycleWarp(config);
+		await maybeRecycleWarp(config, typeof body?.model === "string" ? body.model : undefined);
 		if (!response && last429) {
 			// Non-last 429 with every fallback exhausted: surface the chain.
 			sendJson(res, 502, { error: { message: `rate limited on every egress: ${errors.join("; ")}` } });
