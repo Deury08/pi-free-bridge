@@ -20,6 +20,14 @@ S4. The catalog read behind that decision is bounded by a short deadline. On exp
 forwarded, exactly as S3 already requires for an unreadable catalog. A stall is worse than a refusal:
 a refusal names itself, while a stall reads to the user as "the model hangs" and leaves nothing to act on.
 
+T4 — `relay.mjs`: make an expired catalog check observable, as a counter alongside the log line, and
+surface it where `/health` already reports. A log-only event is invisible to the panel, which reads relay
+state rather than logs, and the whole point is telling an aborted check apart from a refused model. No commit.
+
+T5 — `test/probe-warp-readiness.test.mjs`: remove the load sensitivity that produced one 607/608 run while
+passing 3/3 isolated and 2 further full runs. A test that fails under contention becomes everyone's false
+alarm the moment it reaches master, so this lands before the chain, not as a rider. No commit.
+
 ## Tasks
 
 T1 — `relay.mjs`: per-model MIME allowlist derived from the catalog, plus its test. No commit.
@@ -41,6 +49,12 @@ by `deepseek-v4.1-flash-free` (declares gif) with 200 and rejected by `nemotron-
 (declares only png and jpeg) with `415 Unsupported Media Type`. A real 64x64 PNG is accepted by
 `nemotron-3.5-super-vl-free`. `flint-v1.1-free`, which declares text only, accepts a PNG without
 refusing it: the reverse direction is not enforced upstream.
+
+L7 — the other agent pushed back twice on L6 and both corrections hold. A counter alongside the log, not a
+log alone: his panel reads relay state, not log files, and a surface that only exists in a file is invisible
+to the people looking at the thing built to answer this question; a sustained stall should read as a number
+climbing. And T5 before the chain: a test that fails once under full-suite load turns into everyone else's
+false alarm on the day it lands, and the honest verdict "it is flaky" erodes trust in the other 607.
 
 L6 — T3 reviewed on its own lineage (`review-8db9ed2d55c71c75`, one lens, tier high via my item-4
 escalation): approved, authority burned, one SUGGESTION. The reviewer's point is real and stays open: when
