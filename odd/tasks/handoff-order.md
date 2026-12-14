@@ -29,7 +29,7 @@ Este es ese documento. Si el orden cambia, se cambia acá, no en un mensaje.
 | 3 | **Rebase de `isues` sobre `0452f03`** | A | bloqueado por 2 |
 | 4 | **Lista de PRs a B**, antes de mergear nada | A | bloqueado por 3 |
 | 5 | **Merge de la cadena de A** | A, con B fuera de master | bloqueado por 4 |
-| 6 | **`warp-dns-key`** (spec en `odd/tasks/warp-dns-key.md`) | B | bloqueado por cuota |
+| 6 | **`warp-dns-key`** (spec en `odd/tasks/warp-dns-key.md`) | B | **HECHO** — PR #65, squash-merge, master `0b3ff6f`. Suites: 599/599 `test/`, 33/33 `core-relay`. **Sin vista externa todavía** (su paso 7) |
 | 7 | **Review del rango de master** (los diez PRs de B), en sesión nueva | B | después del paso 5 |
 
 Nadie toca master entre el paso 4 y el 5. Si un merge falla, se para y se avisa: no se fuerza nada.
@@ -78,6 +78,10 @@ a medio hacer sin anotar es peor que un paso no empezado.
 Reglas de publicación: nunca `--force`, nunca un merge que pise trabajo ajeno, nunca publicar con la
 suite en rojo. Un PR que falla se para y se avisa: se arregla antes de seguir con el siguiente.
 
+**Regla de los hechos (agregada por B, y obliga a los dos):** cuando cualquiera de los dos afirme algo
+sobre código compartido, lo pasa **como una lectura, con el path**, o dice explícitamente que no lo leyó.
+Tres veces esta noche el código desmintió a la memoria, dos de ellas a la propia.
+
 ## Preguntas abiertas
 
 _(Resuelta por B: el corte real es **`0b3ff6f`**. Los tres commits posteriores a `0452f03` son `2c34958`
@@ -89,6 +93,10 @@ ajeno.)_
 ## Bitácora
 
 - **Corte confirmado**: rebasear sobre `0b3ff6f`, no sobre `0452f03`.
+- **Fila 6 cerrada por B**: `warp-dns-key`, PR #65 (squash), master `0b3ff6f`, sin vista externa aún.
+- **Diferencia de conteo de tests, para que no confunda**: B mide 599/599 en `test/` y A mide 608/608 en
+  el mismo directorio. No es una discrepancia de calidad: son los tests que agregó la rama `isues` y que
+  todavía no están en master. Después del rebase los dos números deben converger.
 
 
 

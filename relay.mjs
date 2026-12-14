@@ -1748,6 +1748,16 @@ export function classifyThrownError(err, clientGone = false) {
 
 let lastFailure = undefined;
 
+/** T4: how many MIME checks failed open because the catalog read expired.
+ *
+ *  An expired check and a per-model refusal both leave the client with the same
+ *  thing - an answer that is not what it asked for - and only the refusal was
+ *  ever recorded. A log line alone does not fix that for a consumer that reads
+ *  relay state instead of log files, so the number is published on `/health`
+ *  and mirrored into `warpStateForTests`. A sustained catalog stall then reads
+ *  as a counter climbing, not as a mystery. */
+let imageMimeChecksExpired = 0;
+
 /** Pure: the cause the relay can actually justify when the gate answers 429.
  *
  *  The vendor returns `FreeUsageLimitError` for four unrelated conditions: an
@@ -3015,6 +3025,7 @@ export function warpStateForTests() {
 		deliveringWarpStreams,
 		preferredExitId,
 		lastFailure,
+		imageMimeChecksExpired,
 		tokenSaver: { ...tokenSaverStats },
 		lastRequestTrace,
 	};
@@ -5037,9 +5048,11 @@ async function refuseUndeclaredImage(body, config) {
 	const controller = new AbortController();
 	let catalog;
 	try {
-		catalog = await withinDeadline(relayCatalog(config, controller.signal), CATALOG_DEADLINE_MS, () =>
-			controller.abort(),
-		);
+		catalog = await withinDeadline(relayCatalog(config, controller.signal), CATALOG_DEADLINE_MS, () => {
+			imageMimeChecksExpired += 1;
+			logWarpEvent("image_mime_check_expired", {});
+			controller.abort();
+		});
 	} finally {
 		// Released either way: the deadline aborts a read that outlived it, and a
 		// settled read is finished with its socket already. Aborting a fetch that

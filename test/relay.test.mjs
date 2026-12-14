@@ -8867,6 +8867,9 @@ test("forward: classifies non-429 upstream errors (401/402/404) without parking 
 			const state = warpStateForTests();
 			assert.equal(state.lastFailure?.kind, expectedKind);
 			assert.equal(state.lastFailure?.status, status);
+			// T4: an expired MIME check must be readable from relay state, not only
+			// from a log file, so a sustained stall shows as a number climbing.
+			assert.equal(typeof state.imageMimeChecksExpired, "number");
 			assert.equal(state.localParkedUntil, 0, "non-429 errors must not park the local egress");
 		} finally {
 			fake.restore();
