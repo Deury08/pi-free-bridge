@@ -217,3 +217,28 @@ mismo defecto, contado al revés.
   `warpExitMode`, con escritura atómica y hot reload. Antes, los botones del panel
   renderizaban pero no había ni valor ni escritor: el test del peer
   (`test/relay-panel-door.test.mjs:124`) pasaba igual porque solo probaba el rechazo.
+
+## Entrega (cerrado)
+
+Cadena de 3 PRs contra `master` real (`b4a9d1e`), una unidad revisable por PR:
+
+| PR | Rama | Base | Cambios |
+| --- | --- | --- | --- |
+| [#76](https://github.com/Deury08/pi-free-bridge/pull/76) | `feat/exit-selection-modes` @ `06f6de5` | `master` | 808+/22− = **830** |
+| [#77](https://github.com/Deury08/pi-free-bridge/pull/77) | `feat/warp-per-model-parking` @ `fdc4854` | PR #76 | 333+/46− = **379** |
+| [#78](https://github.com/Deury08/pi-free-bridge/pull/78) | `feat/exit-mode-console` @ `27c658f` | PR #77 | 231+/25− = **256** |
+
+Verificado por slice en worktrees desacopladas del commit exacto, no por suma:
+
+- `feat/exit-selection-modes` @ `06f6de5` → **663/663 pass, 0 fail**
+- `feat/warp-per-model-parking` @ `fdc4854` → **669/669 pass, 0 fail**
+- `feat/exit-mode-console` @ `27c658f` → **745/745 pass, 0 fail**
+
+El PR #76 excede las ~400 líneas y no se puede rebanar honestamente: el modo es un
+switch que se lee en un punto del dispatch, y su test no se puede partir sin afirmar
+código que todavía no existe. Separar por modo sería otro camino de código, no una
+rebanada menor de éste.
+
+Los dos commits de corrección (`75f144d`, `27c658f`) **no tienen review propio**:
+salen de hallazgos de `review-186717da65a0d809` (approved, autoridad quemada) y el
+`assess` posterior dio medium con `reviewDue: false` (`under_budget`).
