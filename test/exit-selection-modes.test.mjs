@@ -25,7 +25,7 @@
 // switch exists.
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
@@ -468,4 +468,63 @@ test("S4: with every exit parked the last one in the order is still named, in ev
 			);
 		});
 	}
+});
+
+// ---------------------------------------------------------------------------
+// S1 — one store, written by the console and read back by the relay
+// ---------------------------------------------------------------------------
+//
+// The console cannot invent a second truth: `POST /panel/exit-mode` delegates to
+// `panelDeps(config).setExitMode`, which writes the SAME key the routing reads,
+// and `loadState` publishes the value the relay actually routes with. Both facts
+// are asserted here, because a panel that writes a key nothing reads, or renders
+// a mode the relay never chose, looks identical to a working one.
+
+/** A dead endpoint on both sides: the panel state reader needs no network, and a
+ *  connection refused is the fastest way to say so. */
+const DEAD = "http://127.0.0.1:1";
+
+function exitModePanel(initial) {
+	const dir = mkdtempSync(join(tmpdir(), "pfb-exit-mode-panel-"));
+	const path = join(dir, "config.json");
+	writeFileSync(path, JSON.stringify(initial));
+	const config = { warpConfigPath: path, warpExitMode: initial.warpExitMode, warpProxy: DEAD, upstream: DEAD, port: 9999 };
+	return { dir, path, config, deps: relayApi.panelDeps(config) };
+}
+
+test("S1: the console writes `warpExitMode` into the one store and the relay routes with it", async () => {
+	const { dir, path, config, deps } = exitModePanel({ warpEnabled: "on", warpExitMode: "fifo" });
+	try {
+		const result = await deps.setExitMode("parallel");
+		assert.equal(result.ok, true, "a valid mode is written, not refused");
+		assert.deepEqual(
+			JSON.parse(readFileSync(path, "utf8")),
+			{ warpEnabled: "on", warpExitMode: "parallel" },
+			"the same key the routing reads, and the keys around it survive",
+		);
+		assert.equal(relayApi.readFileWarpExitMode(path), "parallel", "the reader the relay uses sees the new mode");
+		assert.equal(config.warpExitMode, "parallel", "the same process routes on it without a restart (hot reload)");
+		const state = await deps.loadState();
+		assert.equal(state.warp.warpExitMode, "parallel", "the console shows the mode the relay routes with");
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("S1: a mode the relay does not know is refused and the store is untouched", async () => {
+	const { dir, path, deps } = exitModePanel({ warpExitMode: "fifo" });
+	try {
+		const before = readFileSync(path, "utf8");
+		const result = await deps.setExitMode("roundrobin");
+		assert.equal(result.ok, false, "an unknown mode is a refusal, never a silent default");
+		assert.equal(readFileSync(path, "utf8"), before, "a refused mode writes nothing");
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("S1: without a config file to write the console refuses instead of pretending", async () => {
+	const deps = relayApi.panelDeps({ warpExitMode: "default", warpProxy: DEAD, upstream: DEAD, port: 9999 });
+	const result = await deps.setExitMode("fifo");
+	assert.equal(result.ok, false, "no store means no write, and the console must say so");
 });
