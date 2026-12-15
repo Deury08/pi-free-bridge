@@ -551,7 +551,7 @@ function normalizeWarpMode(value) {
 // and an absolute env override would be a second truth.
 
 /** The modes, exported for validation in the extension config too. */
-export const WARP_EXIT_MODES = ["default", "fifo"];
+export const WARP_EXIT_MODES = ["default", "fifo", "parallel"];
 /** Today's rule, named, so "nothing configured" is a mode and not a branch. */
 export const DEFAULT_WARP_EXIT_MODE = "default";
 
@@ -2680,16 +2680,21 @@ export function isWarpExitChoosable(entry, now = Date.now()) {
 	return now - observed <= WARP_EXIT_STALE_MS;
 }
 
-/** Pure: the eligible exits in the order a mode prefers them. `default` is the *  turn. Reset by `resetWarpStateForTests`. */
+/** The turn of the `parallel` rotation (S3). Module state on purpose: the
+ *  sequence is a property of the relay's traffic, not of one request, and the
+ *  turn only ever advances at the boundary that names an exit — never inside the
+ *  pure helpers, and never from `/health`, which reports and must not consume a
+ *  turn. Reset by `resetWarpStateForTests`. */
+let warpExitTurn = 0;
 
 /** Pure: the eligible exits in the order a mode prefers them. `default` is the
  *  rule that already shipped — freshest address first, because `healthy` does
  *  not promise a live tunnel and the stamp is the only evidence of life the
- *  relay has (S9 of relay-warp). `fifo` takes the POOL's own order, so its
- *  sequence is fixed by the proxy and not by a stamp that moves under the
- *  operator (S2). */
+ *  relay has (S9 of relay-warp). `fifo` and `parallel` take the POOL's own
+ *  order, so their sequence is fixed by the proxy and not by a stamp that moves
+ *  under the operator (S2, S3). */
 function modeOrderedWarpExits(eligible, mode) {
-	if (mode === "fifo") return eligible.slice();
+	if (mode === "fifo" || mode === "parallel") return eligible.slice();
 	return eligible.slice().sort((a, b) => b.observed_at - a.observed_at);
 }
 
@@ -2700,22 +2705,30 @@ function modeOrderedWarpExits(eligible, mode) {
  *  still `undefined`, so the caller's all-parked rule stays exactly what it was:
  *  the terminal attempt through the LAST candidate is what names an exit there,
  *  instead of an empty set (S4). */
-function cleanWarpExit(eligible, ledger, now, mode = DEFAULT_WARP_EXIT_MODE) {
+function cleanWarpExit(eligible, ledger, now, mode = DEFAULT_WARP_EXIT_MODE, turn = 0) {
 	const ordered = modeOrderedWarpExits(eligible, mode);
-	const id = chooseWarpExit(ordered, ledger, now);
-	return id === undefined ? undefined : ordered.find((entry) => entry.id === id);
+	if (mode !== "parallel") {
+		const id = chooseWarpExit(ordered, ledger, now);
+		return id === undefined ? undefined : ordered.find((entry) => entry.id === id);
+	}
+	// `parallel` walks the clean set one turn at a time: with two exits the turns
+	// alternate, and while only one is left it serves every turn, so the rotation
+	// can never empty the set (S3, S4).
+	const clean = cleanWarpExits(ordered, ledger, now);
+	if (clean.length === 0) return undefined;
+	return clean[turn % clean.length];
 }
 
 /** Pure: the exit this attempt should prefer, or `undefined` for "prefer
  *  nothing". The filter is this module's policy: eligible state, keyable address
  *  and a live enough observation. The parked-address rule is `chooseWarpExit`,
  *  the one place parks are honoured (S9). `mode` and `turn` are the
- *  exit-selection switch (S1-S2); the defaults are the behaviour that shipped. */
-export function preferredWarpExit(entries, ledger, now = Date.now(), mode) {
+ *  exit-selection switch (S1-S3); the defaults are the behaviour that shipped. */
+export function preferredWarpExit(entries, ledger, now = Date.now(), mode, turn = 0) {
 	const eligible = (Array.isArray(entries) ? entries : []).filter((entry) =>
 		isWarpExitChoosable(entry, now),
 	);
-	return cleanWarpExit(eligible, ledger, now, normalizeWarpExitMode(mode) ?? DEFAULT_WARP_EXIT_MODE);
+	return cleanWarpExit(eligible, ledger, now, normalizeWarpExitMode(mode) ?? DEFAULT_WARP_EXIT_MODE, turn);
 }
 
 /** Pure: the exits array of a `/exits` body. Anything that is not an array is
@@ -2777,10 +2790,12 @@ export async function readWarpExitsDetail(config, now = Date.now(), { fresh = fa
 async function preferredExitForAttempt(config, now) {
 	if ((await warpExitsCapability(config, now)) !== "structured") return undefined;
 	const entries = await readWarpExitsDetail(config, now);
-	// S1-S2: the configured mode decides WHICH clean exit is named — never by
-	// the pure helpers, and never by `/health`, which reports and must not
-	// consume anything.
-	const clean = preferredWarpExit(entries, quotaLedger, now, normalizeWarpExitMode(config.warpExitMode) ?? DEFAULT_WARP_EXIT_MODE);
+	// S1-S3: the configured mode decides WHICH clean exit is named. The turn is
+	// read here, at the one boundary that names an exit, and advanced once per
+	// attempt that asked — never by the pure helpers, and never by `/health`.
+	const mode = normalizeWarpExitMode(config.warpExitMode) ?? DEFAULT_WARP_EXIT_MODE;
+	const clean = preferredWarpExit(entries, quotaLedger, now, mode, warpExitTurn);
+	if (mode === "parallel") warpExitTurn += 1;
 	if (clean) return clean;
 	// S28: a pool whose every egress is parked is not a reason to leave the choice
 	// to the proxy — one final attempt goes through the last candidate in the
@@ -3078,6 +3093,7 @@ export function resetWarpStateForTests() {
 	quotaLedgerFile = undefined;
 	warpExitsProbe = undefined;
 	warpExitsDetailCache = undefined;
+	warpExitTurn = 0;
 	preferredExitId = undefined;
 	lastFailure = undefined;
 	ladderBudgetForTests = undefined;
