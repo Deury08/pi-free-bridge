@@ -25,11 +25,11 @@ salida de circulación ~67 minutos **para todos los modelos**.
 
 - T1 (S1, S2, S4) — `parkQuotaEgress`/`isEgressParked`/`cleanWarpExits`/`chooseWarpExit`
   aceptan `model` opcional; `parked_by_model` en el ledger; llamadores del camino de
-  egreso pasan el modelo del request. Commit: 71690ea.
+  egreso pasan el modelo del request. Commit: fdc4854 (rebase sobre `b4a9d1e`).
 - T2 (S3) — La rotación se decide por "no queda salida limpia", no por el streak de 429.
-  Commit: 71690ea.
+  Commit: fdc4854, corregido en 75f144d (ver L6).
 - T3 (S1, S3) — Tests que discriminan: dos modelos en la misma dirección; y rotación
-  pedida sólo cuando todas están parqueadas. (6 tests nuevos en `test/relay.test.mjs`)
+  pedida sólo cuando todas están parqueadas. 7 tests nuevos en `test/relay.test.mjs`.
 
 ## Log
 
@@ -41,7 +41,20 @@ salida de circulación ~67 minutos **para todos los modelos**.
   que no sea de Bun. Cerrado como diseño, no como defecto.
 - Evidencia M1: corrida de 10 modelos sobre una salida; 4 dieron 200, 3 dieron 429.
 
-- L4 (71690ea, verificación): `node --check relay.mjs` y `node --check core/relay.mjs` OK.
+- L4 (fdc4854, verificación): `node --check relay.mjs` y `node --check core/relay.mjs` OK.
   Suite completa `node --test`: 731 pass, 0 fail. Diferencial inline: ledger legacy
   sigue parqueando global; parqueo por modelo bloquea sólo ese modelo y deja limpias
   las otras salidas para modelos distintos; parqueo global sigue bloqueando a todos.
+
+- L5 (review nativo `review-56afb663322b5e63`, aprobado y burnéado): R3-001 CRITICAL —
+  mi cambio reescribía la línea de stderr del parqueo (`parked for <modelo> for <N>s`,
+  con el `for` duplicado) para el camino común. Corregido: la línea vuelve a ser
+  byte-idéntica y el modelo ya viaja en el evento estructurado `warp_parked`.
+- L6 (R4-001 del mismo review, follow-up que resultó ser una regresión propia): la guarda
+  de reciclado equiparaba "todas limpias" con "hay salida limpia", pero el ledger NO
+  registra nada para un 429 sin `retry-after` parseable ni para `session_suspect`. Ese
+  caso perdía la única recuperación que tenía (la rotación). Ahora `shouldSkipWarpRecycle`
+  exige una salida parqueada **y** una limpia; todo-limpio y todo-parqueado vuelven a la
+  rotación de baseline. Commit: 75f144d.
+- L7 (verificación final): `node --check` en `relay.mjs` y `core/relay.mjs` exit 0; suite
+  completa `node --test` **744/744 exit 0**. Nada pusheado.
