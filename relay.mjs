@@ -3314,19 +3314,37 @@ async function postRecycle(config) {
 	return { accepted: true };
 }
 
+/** Pure (S3, S9): does the ledger spare this rotation? Only when it both explains
+ *  the 429 and leaves somewhere to go — at least one exit parked, at least one
+ *  clean. "Every exit clean" is deliberately NOT that fact: it is the shape of a
+ *  ledger that recorded nothing (a 429 with no parseable `retry-after`, or a
+ *  `session_suspect` verdict), and the rotation is the only recovery such a 429
+ *  has. "No exit clean" is not it either: a fresh address is the way out. */
+export function shouldSkipWarpRecycle(ordered, clean) {
+	return clean.length > 0 && clean.length < ordered.length;
+}
+
 async function maybeRecycleWarp(config, model) {
 	// One recycle at a time: a burst of concurrent 429s must not stack POSTs.
 	if (warpRecycleInFlight) return;
 	if (!needsWarpRecycle(warp429Streak)) return;
 	if (!config.warpProxy) return;
 	// S3/S9: rotating burns an enrollment and yields an address from the same
-	// range. While a clean exit exists for this model, keep it; recycle only when
-	// no exit is clean (globally or for this model).
+	// range. While a clean exit exists BECAUSE another one is parked, keep it:
+	// the ledger already explains the 429 and the clean exit is the answer.
+	//
+	// But "every exit is clean" is not the same fact — it is what the ledger looks
+	// like when nothing was recorded at all, and `parkWarpExitOn429` records
+	// nothing for a 429 without a parseable `retry-after` or for a
+	// `session_suspect` verdict. Reading that as "a clean exit exists" would
+	// suppress the only recovery such a 429 has, which at baseline was the
+	// rotation itself. So the skip needs a parked exit to justify it; with the
+	// whole pool clean the rotation runs exactly as it did before.
 	if ((await warpExitsCapability(config, Date.now())) === "structured") {
 		const entries = await readWarpExitsDetail(config, Date.now());
 		const ordered = orderedWarpExits(entries, Date.now());
 		const clean = cleanWarpExits(ordered, quotaLedger, Date.now(), model);
-		if (clean.length > 0) {
+		if (shouldSkipWarpRecycle(ordered, clean)) {
 			logWarpEvent("recycle_skipped", { reason: "clean_exit_available", model });
 			warp429Streak = 0;
 			return;
