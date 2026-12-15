@@ -5021,7 +5021,7 @@ async function readPanelJson(req) {
 }
 
 /** Everything the console shows, read from the relay's own live state. */
-function panelDeps(config) {
+export function panelDeps(config) {
 	return {
 		loadState: async () => {
 			const parkedForMs = Math.max(0, localParkedUntil - Date.now());
@@ -5074,6 +5074,10 @@ function panelDeps(config) {
 					port: warpPort,
 					mode,
 					modeSource: config.warpModeSource,
+					// What the relay actually routes with, published as a string so the
+					// console can show the current choice instead of a blank row. Same
+					// expression as `/health`, so the two surfaces cannot disagree.
+					warpExitMode: normalizeWarpExitMode(config.warpExitMode) ?? DEFAULT_WARP_EXIT_MODE,
 					exitsUsable: exits,
 					recycles: warpRecycles,
 					crossExitAttempts: warpCrossExitAttempts,
@@ -5118,6 +5122,50 @@ function panelDeps(config) {
 				return { ok: true, title: `Modo ${mode} escrito`, lines: ["El relay lo toma en la próxima petición."] };
 			} catch (error) {
 				return { ok: false, title: "No se pudo escribir el modo", lines: [String(error?.message ?? error)] };
+			}
+		},
+		setExitMode: async (mode) => {
+			// The console normalizes before it calls, so a refusal here means a caller
+			// this relay does not know: write nothing.
+			const chosen = normalizeWarpExitMode(mode);
+			if (!chosen) {
+				return {
+					ok: false,
+					title: "Reparto de salidas inválido",
+					lines: [
+						`«${mode}» no es un modo de salida. Los válidos son ${WARP_EXIT_MODES.join(", ")}. Nada cambió.`,
+					],
+				};
+			}
+			if (!config.warpConfigPath) {
+				return {
+					ok: false,
+					title: "No hay configuración que escribir",
+					lines: ["El relay no recibió RELAY_CONFIG_PATH."],
+				};
+			}
+			try {
+				const raw = readFileSync(config.warpConfigPath, "utf8");
+				const parsed = JSON.parse(raw.startsWith("\ufeff") ? raw.slice(1) : raw);
+				const next = {
+					...(parsed && typeof parsed === "object" ? parsed : {}),
+					warpExitMode: chosen,
+				};
+				const temp = `${config.warpConfigPath}.panel-${process.pid}`;
+				writeFileSync(temp, JSON.stringify(next, null, 2));
+				renameSync(temp, config.warpConfigPath);
+				refreshWarpExitMode(config);
+				return {
+					ok: true,
+					title: `Reparto ${chosen} escrito`,
+					lines: ["El relay lo toma en la próxima petición."],
+				};
+			} catch (error) {
+				return {
+					ok: false,
+					title: "No se pudo escribir el reparto",
+					lines: [String(error?.message ?? error)],
+				};
 			}
 		},
 		recycle: async () => manualWarpRecycle(config),
