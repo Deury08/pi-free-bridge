@@ -25,7 +25,7 @@
 // switch exists.
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
@@ -309,10 +309,10 @@ test("S1: the mode is hot-reloadable from that file, and /health publishes which
 		writeFileSync(file, JSON.stringify({ warpExitMode: "fifo" }));
 		assert.equal((await health(config)).warpExitMode, "fifo", "a re-read per request, as the other switches do");
 
-		// An absent key is normal — it is the default rule — so the last known mode
-		// stands instead of the relay guessing one.
+		// An absent key is normal — it is the default rule — so the relay reverts
+		// to default instead of keeping the last known mode.
 		writeFileSync(file, JSON.stringify({ warpMode: "on" }));
-		assert.equal((await health(config)).warpExitMode, "fifo", "an absent key is not a mode change");
+		assert.equal((await health(config)).warpExitMode, "default", "an absent key reverts to default");
 
 		// And nothing configured at all is today's rule, spelled out.
 		assert.equal((await health(configWith(undefined))).warpExitMode, "default");
@@ -419,19 +419,23 @@ test("S3: the rotation is fixed by the pool, not by chance, and starts over from
 
 test("S4: a park takes exits out of the rotation one by one, and the last one keeps serving", async () => {
 	await withCase({ upstream: () => jsonResponse({ served: "warp" }) }, async ({ file, fake }) => {
-		assert.deepEqual(await namedSequence(fake, "fifo", 2), ["warp-a", "warp-a"], "the pool's first exit serves twice before moving on");
+		assert.deepEqual(await namedSequence(fake, "parallel", 2), ["warp-a", "warp-b"], "the rotation as it stands");
 
-		parkOnDisk(file, [EGRESS_A]);
+		parkOnDisk(file, [EGRESS_B]);
+		// The walk continues AFTER the exit just named (warp-b), so the next turn is
+		// warp-c. It is keyed by identity, not by index: with an index the park
+		// would re-index the modulus and hand the next turn to the exit the previous
+		// request had just used.
 		assert.deepEqual(
-			await namedSequence(fake, "fifo", 2),
-			["warp-b", "warp-b"],
-			"a parked exit is skipped: the next clean one takes its place, and the rotation goes on",
+			await namedSequence(fake, "parallel", 2),
+			["warp-c", "warp-a"],
+			"a parked exit is not a turn: the walk goes on from where it was, without repeating itself",
 		);
 
-		parkOnDisk(file, [EGRESS_A, EGRESS_B]);
+		parkOnDisk(file, [EGRESS_B, EGRESS_C]);
 		assert.deepEqual(
-			await namedSequence(fake, "fifo", 3),
-			["warp-c", "warp-c", "warp-c"],
+			await namedSequence(fake, "parallel", 3),
+			["warp-a", "warp-a", "warp-a"],
 			"one exit left: it keeps serving, so the set is never emptied",
 		);
 	});
@@ -475,4 +479,85 @@ test("S4: with every exit parked the last one in the order is still named, in ev
 			);
 		});
 	}
+});
+
+// ---------------------------------------------------------------------------
+// S1 — one store, written by the console and read back by the relay
+// ---------------------------------------------------------------------------
+//
+// The console cannot invent a second truth: `POST /panel/exit-mode` delegates to
+// `panelDeps(config).setExitMode`, which writes the SAME key the routing reads,
+// and `loadState` publishes the value the relay actually routes with. Both facts
+// are asserted here, because a panel that writes a key nothing reads, or renders
+// a mode the relay never chose, looks identical to a working one.
+
+/** A dead endpoint on both sides: the panel state reader needs no network, and a
+ *  connection refused is the fastest way to say so. */
+const DEAD = "http://127.0.0.1:1";
+
+function exitModePanel(initial) {
+	const dir = mkdtempSync(join(tmpdir(), "pfb-exit-mode-panel-"));
+	const path = join(dir, "config.json");
+	writeFileSync(path, JSON.stringify(initial));
+	const config = { warpConfigPath: path, warpExitMode: initial.warpExitMode, warpProxy: DEAD, upstream: DEAD, port: 9999 };
+	return { dir, path, config, deps: relayApi.panelDeps(config) };
+}
+
+test("S1: the console writes `warpExitMode` into the one store and the relay routes with it", async () => {
+	const { dir, path, config, deps } = exitModePanel({ warpEnabled: "on", warpExitMode: "fifo" });
+	try {
+		const result = await deps.setExitMode("parallel");
+		assert.equal(result.ok, true, "a valid mode is written, not refused");
+		assert.deepEqual(
+			JSON.parse(readFileSync(path, "utf8")),
+			{ warpEnabled: "on", warpExitMode: "parallel" },
+			"the same key the routing reads, and the keys around it survive",
+		);
+		assert.equal(relayApi.readFileWarpExitMode(path), "parallel", "the reader the relay uses sees the new mode");
+		assert.equal(config.warpExitMode, "parallel", "the same process routes on it without a restart (hot reload)");
+		const state = await deps.loadState();
+		assert.equal(state.warp.warpExitMode, "parallel", "the console shows the mode the relay routes with");
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("S1: a mode the relay does not know is refused and the store is untouched", async () => {
+	const { dir, path, deps } = exitModePanel({ warpExitMode: "fifo" });
+	try {
+		const before = readFileSync(path, "utf8");
+		const result = await deps.setExitMode("roundrobin");
+		assert.equal(result.ok, false, "an unknown mode is a refusal, never a silent default");
+		assert.equal(readFileSync(path, "utf8"), before, "a refused mode writes nothing");
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("S1: without a config file to write the console refuses instead of pretending", async () => {
+	const deps = relayApi.panelDeps({ warpExitMode: "default", warpProxy: DEAD, upstream: DEAD, port: 9999 });
+	const result = await deps.setExitMode("fifo");
+	assert.equal(result.ok, false, "no store means no write, and the console must say so");
+});
+
+// ---------------------------------------------------------------------------
+// S3 — the rotation survives a park landing between two requests
+// ---------------------------------------------------------------------------
+//
+// The rotation used to be a numeric turn indexed against the clean set. Parking
+// shrinks that set, so the same turn landed on a different exit — and when the
+// exit parked was one of the LAST named, the modulus re-picked the exit the
+// previous request had just used. Two consecutive requests on one address is the
+// concentration S3 exists to remove, triggered by an ordinary 429 park.
+test("S3: a park between two requests never repeats the exit just named (parallel)", async () => {
+	await withCase({ upstream: () => jsonResponse({ served: "warp" }) }, async ({ file, fake }) => {
+		// Turn 2 of three names warp-c; park warp-b, and an index rotation would
+		// pick clean[3 % 2] = clean[1] = warp-c again.
+		assert.deepEqual(await namedSequence(fake, "parallel", 2), ["warp-a", "warp-b"]);
+		assert.deepEqual(await namedSequence(fake, "parallel", 1), ["warp-c"], "turn 2 of three");
+		parkOnDisk(file, [EGRESS_B]);
+		const [next] = await namedSequence(fake, "parallel", 1);
+		assert.notEqual(next, "warp-c", "the exit just named is never handed the next turn");
+		assert.equal(next, "warp-a", "the walk continues from warp-c, wrapping past the parked warp-b");
+	});
 });

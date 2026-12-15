@@ -29,6 +29,7 @@ import { createServer } from "node:http";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { writeBridgeConfig, BRIDGE_CONFIG_PATH } from "./core/relay.mjs";
 
 // ---------------------------------------------------------------------------
 // Gate helpers (pure, exported for tests)
@@ -828,7 +829,7 @@ function refreshWireMode(config) {
 function refreshWarpExitMode(config) {
 	if (!config.warpConfigPath) return;
 	const fileMode = readFileWarpExitMode(config.warpConfigPath);
-	if (fileMode) config.warpExitMode = fileMode;
+	config.warpExitMode = fileMode;
 }
 
 export { refreshWireMode };
@@ -2099,6 +2100,11 @@ export function lastLadderForTests() {
 /** The only ledger version this module reads or writes. Any other version is
  *  not ours to interpret, so the file degrades to empty instead of half-reading. */
 export const QUOTA_LEDGER_VERSION = 1;
+/** At most N models may be parked on one egress IP at once. A park is a guard,
+ *  not a tombstone: when the quota is full, the model whose deadline is nearest
+ *  (soonest to expire) is evicted so the ledger cannot grow without bound through
+ *  a single address (R1-002 / R4-003). */
+export const MAX_PARKED_MODELS_PER_IP = 5;
 
 /** The ledger key of the local egress. It has no egress IP, and the park it
  *  carries is exactly the one S10 keeps across restarts. */
@@ -2311,7 +2317,21 @@ export function parkQuotaEgress(
 	if (modelName) {
 		const prevModelUntil = nextModelParks ? nextModelParks[modelName] : undefined;
 		const keepModel = prevModelUntil !== undefined && prevModelUntil > parkedUntil;
-		const modelParks = nextModelParks ? { ...nextModelParks } : {};
+		let modelParks = nextModelParks ? { ...nextModelParks } : {};
+		// Quota: at most MAX_PARKED_MODELS_PER_IP models per IP. Evict the one whose
+		// deadline is nearest (soonest to expire) before adding a new one, so the
+		// ledger cannot grow without bound through a single address (R1-002 / R4-003).
+		if (!keepModel && !modelParks[modelName] && Object.keys(modelParks).length >= MAX_PARKED_MODELS_PER_IP) {
+			let evictModel;
+			let evictUntil;
+			for (const [m, until] of Object.entries(modelParks)) {
+				if (evictUntil === undefined || until < evictUntil) {
+					evictModel = m;
+					evictUntil = until;
+				}
+			}
+			if (evictModel !== undefined) delete modelParks[evictModel];
+		}
 		modelParks[modelName] = keepModel ? prevModelUntil : parkedUntil;
 		egresses[key] = {
 			prefix64: quotaPrefix64(key),
@@ -2764,12 +2784,15 @@ export function isWarpExitChoosable(entry, now = Date.now()) {
 	return now - observed <= WARP_EXIT_STALE_MS;
 }
 
-/** The turn of the `parallel` rotation (S3). Module state on purpose: the
- *  sequence is a property of the relay's traffic, not of one request, and the
- *  turn only ever advances at the boundary that names an exit — never inside the
- *  pure helpers, and never from `/health`, which reports and must not consume a
- *  turn. Reset by `resetWarpStateForTests`. */
-let warpExitTurn = 0;
+/** The exit the `parallel` rotation named last (S3). Module state on purpose: the
+ *  sequence is a property of the relay's traffic, not of one request, and it only
+ *  ever moves at the boundary that names an exit — never inside the pure helpers,
+ *  and never from `/health`, which reports and must not consume a turn. It is an
+ *  IDENTITY, not an index: a park that shrinks the clean set between two requests
+ *  must not re-index the modulus onto the exit the previous request just used,
+ *  which is what a numeric turn did (two consecutive requests on one address).
+ *  Reset by `resetWarpStateForTests`. */
+let warpExitLastId;
 
 /** Pure: the eligible exits in the order a mode prefers them. `default` is the
  *  rule that already shipped — freshest address first, because `healthy` does
@@ -2794,7 +2817,7 @@ function cleanWarpExit(
 	ledger,
 	now,
 	mode = DEFAULT_WARP_EXIT_MODE,
-	turn = 0,
+	turn,
 	model,
 ) {
 	const ordered = modeOrderedWarpExits(eligible, mode);
@@ -2807,15 +2830,24 @@ function cleanWarpExit(
 	// can never empty the set (S3, S4).
 	const clean = cleanWarpExits(ordered, ledger, now, model);
 	if (clean.length === 0) return undefined;
-	return clean[turn % clean.length];
+	// The next turn is the clean exit AFTER the one just named, in this mode's own
+	// order, wrapping. Keyed by identity so a park that shrinks the set continues
+	// the walk instead of restarting it on the exit the last request used (S3).
+	const lastIndex = turn ? ordered.findIndex((entry) => entry.id === turn) : -1;
+	if (lastIndex === -1) return clean[0];
+	for (let step = 1; step <= ordered.length; step += 1) {
+		const candidate = ordered[(lastIndex + step) % ordered.length];
+		if (clean.some((entry) => entry.id === candidate.id)) return candidate;
+	}
+	return clean[0];
 }
 
 /** Pure: the exit this attempt should prefer, or `undefined` for "prefer
  *  nothing". The filter is this module's policy: eligible state, keyable address
  *  and a live enough observation. The parked-address rule is `chooseWarpExit`,
- *  the one place parks are honoured (S9). `mode` and `turn` are the
- *  exit-selection switch (S1-S3); the defaults are the behaviour that shipped. */
-export function preferredWarpExit(entries, ledger, now = Date.now(), mode, turn = 0, model) {
+ *  the one place parks are honoured (S9). `mode` and `turn` (the exit id named
+ *  last) are the exit-selection switch (S1-S3). */
+export function preferredWarpExit(entries, ledger, now = Date.now(), mode, turn, model) {
 	const eligible = (Array.isArray(entries) ? entries : []).filter((entry) =>
 		isWarpExitChoosable(entry, now),
 	);
@@ -2892,8 +2924,8 @@ async function preferredExitForAttempt(config, now, model) {
 	// read here, at the one boundary that names an exit, and advanced once per
 	// attempt that asked — never by the pure helpers, and never by `/health`.
 	const mode = normalizeWarpExitMode(config.warpExitMode) ?? DEFAULT_WARP_EXIT_MODE;
-	const clean = preferredWarpExit(entries, quotaLedger, now, mode, warpExitTurn, model);
-	if (mode === "parallel") warpExitTurn += 1;
+	const clean = preferredWarpExit(entries, quotaLedger, now, mode, warpExitLastId, model);
+	if (mode === "parallel") warpExitLastId = clean ? clean.id : warpExitLastId;
 	if (clean) return clean;
 	// S28: a pool whose every egress is parked is not a reason to leave the choice
 	// to the proxy — one final attempt goes through the last candidate in the
@@ -3204,7 +3236,7 @@ export function resetWarpStateForTests() {
 	quotaLedgerFile = undefined;
 	warpExitsProbe = undefined;
 	warpExitsDetailCache = undefined;
-	warpExitTurn = 0;
+	warpExitLastId = undefined;
 	preferredExitId = undefined;
 	lastFailure = undefined;
 	ladderBudgetForTests = undefined;
@@ -3311,19 +3343,37 @@ async function postRecycle(config) {
 	return { accepted: true };
 }
 
+/** Pure (S3, S9): does the ledger spare this rotation? Only when it both explains
+ *  the 429 and leaves somewhere to go — at least one exit parked, at least one
+ *  clean. "Every exit clean" is deliberately NOT that fact: it is the shape of a
+ *  ledger that recorded nothing (a 429 with no parseable `retry-after`, or a
+ *  `session_suspect` verdict), and the rotation is the only recovery such a 429
+ *  has. "No exit clean" is not it either: a fresh address is the way out. */
+export function shouldSkipWarpRecycle(ordered, clean) {
+	return clean.length > 0 && clean.length < ordered.length;
+}
+
 async function maybeRecycleWarp(config, model) {
 	// One recycle at a time: a burst of concurrent 429s must not stack POSTs.
 	if (warpRecycleInFlight) return;
 	if (!needsWarpRecycle(warp429Streak)) return;
 	if (!config.warpProxy) return;
 	// S3/S9: rotating burns an enrollment and yields an address from the same
-	// range. While a clean exit exists for this model, keep it; recycle only when
-	// no exit is clean (globally or for this model).
+	// range. While a clean exit exists BECAUSE another one is parked, keep it:
+	// the ledger already explains the 429 and the clean exit is the answer.
+	//
+	// But "every exit is clean" is not the same fact — it is what the ledger looks
+	// like when nothing was recorded at all, and `parkWarpExitOn429` records
+	// nothing for a 429 without a parseable `retry-after` or for a
+	// `session_suspect` verdict. Reading that as "a clean exit exists" would
+	// suppress the only recovery such a 429 has, which at baseline was the
+	// rotation itself. So the skip needs a parked exit to justify it; with the
+	// whole pool clean the rotation runs exactly as it did before.
 	if ((await warpExitsCapability(config, Date.now())) === "structured") {
 		const entries = await readWarpExitsDetail(config, Date.now());
 		const ordered = orderedWarpExits(entries, Date.now());
 		const clean = cleanWarpExits(ordered, quotaLedger, Date.now(), model);
-		if (clean.length > 0) {
+		if (shouldSkipWarpRecycle(ordered, clean)) {
 			logWarpEvent("recycle_skipped", { reason: "clean_exit_available", model });
 			warp429Streak = 0;
 			return;
@@ -5021,7 +5071,7 @@ async function readPanelJson(req) {
 }
 
 /** Everything the console shows, read from the relay's own live state. */
-function panelDeps(config) {
+export function panelDeps(config) {
 	return {
 		loadState: async () => {
 			const parkedForMs = Math.max(0, localParkedUntil - Date.now());
@@ -5074,6 +5124,10 @@ function panelDeps(config) {
 					port: warpPort,
 					mode,
 					modeSource: config.warpModeSource,
+					// What the relay actually routes with, published as a string so the
+					// console can show the current choice instead of a blank row. Same
+					// expression as `/health`, so the two surfaces cannot disagree.
+					warpExitMode: normalizeWarpExitMode(config.warpExitMode) ?? DEFAULT_WARP_EXIT_MODE,
 					exitsUsable: exits,
 					recycles: warpRecycles,
 					crossExitAttempts: warpCrossExitAttempts,
@@ -5118,6 +5172,71 @@ function panelDeps(config) {
 				return { ok: true, title: `Modo ${mode} escrito`, lines: ["El relay lo toma en la próxima petición."] };
 			} catch (error) {
 				return { ok: false, title: "No se pudo escribir el modo", lines: [String(error?.message ?? error)] };
+			}
+		},
+		setExitMode: async (mode) => {
+			// The console normalizes before it calls, so a refusal here means a caller
+			// this relay does not know: write nothing.
+			const chosen = normalizeWarpExitMode(mode);
+			if (!chosen) {
+				return {
+					ok: false,
+					title: "Reparto de salidas inválido",
+					lines: [
+						`«${mode}» no es un modo de salida. Los válidos son ${WARP_EXIT_MODES.join(", ")}. Nada cambió.`,
+					],
+				};
+			}
+			if (!config.warpConfigPath) {
+				return {
+					ok: false,
+					title: "No hay configuración que escribir",
+					lines: ["El relay no recibió RELAY_CONFIG_PATH."],
+				};
+			}
+			// One writer for every key: use writeBridgeConfig when writing the same
+			// file the relay's config pointer names, so warpExitMode can never clobber
+			// another surface's fields (R1-001 / R3-003 / R4-001). When the console
+			// targets a different file than the relay's canonical config, fall back to
+			// the direct write below so callers are never surprised by a silent no-op.
+			if (config.warpConfigPath === BRIDGE_CONFIG_PATH()) {
+				const written = writeBridgeConfig({ warpExitMode: chosen });
+				if (written) {
+					refreshWarpExitMode(config);
+					return {
+						ok: true,
+						title: `Reparto ${chosen} escrito`,
+						lines: ["El relay lo toma en la próxima petición."],
+					};
+				}
+				return {
+					ok: false,
+					title: "No se pudo escribir el reparto",
+					lines: ["writeBridgeConfig refused to write the config file."],
+				};
+			}
+			try {
+				const raw = readFileSync(config.warpConfigPath, "utf8");
+				const parsed = JSON.parse(raw.startsWith("\ufeff") ? raw.slice(1) : raw);
+				const next = {
+					...(parsed && typeof parsed === "object" ? parsed : {}),
+					warpExitMode: chosen,
+				};
+				const temp = `${config.warpConfigPath}.panel-${process.pid}`;
+				writeFileSync(temp, JSON.stringify(next, null, 2));
+				renameSync(temp, config.warpConfigPath);
+				refreshWarpExitMode(config);
+				return {
+					ok: true,
+					title: `Reparto ${chosen} escrito`,
+					lines: ["El relay lo toma en la próxima petición."],
+				};
+			} catch (error) {
+				return {
+					ok: false,
+					title: "No se pudo escribir el reparto",
+					lines: [String(error?.message ?? error)],
+				};
 			}
 		},
 		recycle: async () => manualWarpRecycle(config),

@@ -205,3 +205,30 @@ mismo defecto, contado al revés.
 - Evidencia del padre: `node --check` en ambos archivos exit 0; `test/exit-selection-modes.test.mjs`
   **8/8 exit 0**; suite completa **653/653 exit 0**.
 - Baseline real de este árbol: **645** (el 651 que se citó antes era del proyecto de WARP).
+
+## Slice
+
+## Cobertura de review nativa (por árbol, no por suma)
+
+| Review | Árbol cubierto | Estado | Qué cubre en la cadena actual |
+|---|---|---|---|
+| `review-56afb663322b5e63` | `06f6de5` (830 líneas: default+fifo+parallel+parqueo por modelo) | Aprobado, autoridad burnéada | Cubre #76 (76a: default+fifo), #80 (76b: parallel) y #77 (parqueo por `(dirección, modelo)`). El split de `06f6de5` en dos PRs no cambia el contenido: los tres árboles revisados están en la cadena. |
+| `review-186717da65a0d809` | `27c658f` + `75f144d` + `d8edd59` + `d38c2ca` (1361 líneas, escalado a high por item 3) | Aprobado, autoridad burnéada | Cubre #78: cableado del panel (`d8edd59`), guarda de reciclado (`75f144d` → `03554cf`), rotación por identidad (`27c658f` → `76aa655`). Los commits de corrección (`75f144d`, `27c658f`) son correcciones de hallazgos de este review, no review propio; el `assess` posterior dio medium con `reviewDue: false` (`under_budget`). |
+
+**Nota de honestidad**: un squash al retargetear cambia el commit y un commit nuevo es un candidato nuevo. Si alguno de estos árboles se rebasea de nuevo, su revisión queda por encima del nuevo SHA y debe re-evaluarse.
+
+## Slice de entrega (cerrado)
+
+| PR | Rama | Base | Cambios | Review |
+|---|---|---|---|---|
+| #76 | `feat/76a-default-fifo` @ `9e6d12d` | `master` | +756/−22 = **778** | `review-56afb663322b5e63` |
+| #80 | `feat/76b-parallel` @ `4ee6698` | #76 | +71/−23 = **94** | `review-56afb663322b5e63` |
+| #77 | `feat/warp-per-model-parking` @ `fb6af6e` | #80 | +335/−47 = **382** | `review-56afb663322b5e63` |
+| #78 | `feat/exit-mode-console` @ `76aa655` | #77 | +234/−27 = **261** | `review-186717da65a0d809` |
+
+Verificado por slice en worktrees desacopladas del commit exacto:
+
+- `feat/76a-default-fifo` @ `9e6d12d` → **665/665 pass, 0 fail**
+- `feat/76b-parallel` @ `4ee6698` → **667/667 pass, 0 fail**
+- `feat/warp-per-model-parking` @ `fb6af6e` → **667/667 pass, 0 fail**
+- `feat/exit-mode-console` @ `76aa655` → **678/678 pass, 0 fail**

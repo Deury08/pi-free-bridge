@@ -5453,6 +5453,7 @@ test("a versioned leftover is never treated as the relay to start (S3.0)", () =>
 import {
 	chooseWarpExit,
 	cleanWarpExits,
+	shouldSkipWarpRecycle,
 	isEgressParked,
 	LOCAL_EGRESS_KEY,
 	loadQuotaLedgerAtStartup,
@@ -9986,4 +9987,21 @@ test("T2b3 (S7/S15): index.ts resolves relay and WARP install dirs dynamically i
 		.replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, "");
 	assert.doesNotMatch(runtimeBody, /\bRELAY_INSTALL_DIR\b/, "index.ts runtime paths must call resolveRelayInstallDir()");
 	assert.doesNotMatch(runtimeBody, /\bWARP_INSTALL_DIR\b/, "index.ts runtime paths must call resolveWarpInstallDir()");
+});
+
+// ---------------------------------------------------------------------------
+// S3: which 429 spares the rotation
+// ---------------------------------------------------------------------------
+//
+// The guard reads the ledger, and the ledger is not always the whole story:
+// `parkWarpExitOn429` records nothing for a 429 without a parseable retry-after
+// or for a `session_suspect` verdict. "Every exit is clean" is therefore the
+// shape of a ledger that explains NOTHING, and reading it as "a clean exit
+// exists" would suppress the rotation that is the only recovery such a 429 has.
+test("shouldSkipWarpRecycle: only a parked exit plus a clean one spares the rotation (S3)", () => {
+	const ordered = [{ id: "a" }, { id: "b" }, { id: "c" }];
+	assert.equal(shouldSkipWarpRecycle(ordered, ordered), false, "nothing parked means nothing explained: rotate, as before");
+	assert.equal(shouldSkipWarpRecycle(ordered, []), false, "no clean exit to prefer: a fresh address is the way out");
+	assert.equal(shouldSkipWarpRecycle(ordered, ordered.slice(1)), true, "one parked, others clean: the clean exit is the answer");
+	assert.equal(shouldSkipWarpRecycle([ordered[0]], [ordered[0]]), false, "a one-exit pool has nothing to skip to");
 });
