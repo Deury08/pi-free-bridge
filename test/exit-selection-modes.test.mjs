@@ -29,6 +29,8 @@ import { join } from "node:path";
 import { Readable } from "node:stream";
 import test from "node:test";
 
+import { TEST_WARP_PROXY, warpConfig } from "./warp-fixture.mjs";
+
 import * as relayApi from "../relay.mjs";
 import {
 	forward,
@@ -45,7 +47,10 @@ import {
 // ---------------------------------------------------------------------------
 
 const UPSTREAM = "https://gate.example.test";
-const PROXY = "http://127.0.0.1:8789";
+// The fixture hands out an address this machine does not serve. Naming the
+// live proxy would pass only because `fakeNetwork` intercepts every request, and
+// the first bypass would reach production instead of failing.
+const PROXY = TEST_WARP_PROXY;
 const PATH = "/v1/messages";
 
 const EGRESS_A = "2a09:bac5:3057:aa::11:1eb";
@@ -61,9 +66,8 @@ const EXITS = [
 	{ id: "warp-c", ip: EGRESS_C, ageSeconds: 20 },
 ];
 
-const CONFIG = {
+const CONFIG = warpConfig({
 	upstream: UPSTREAM,
-	warpProxy: PROXY,
 	warpHealthPath: "/health",
 	userAgent: "pi-free-bridge-exit-modes-test",
 	apiKey: "test-key",
@@ -74,7 +78,7 @@ const CONFIG = {
 	// local egress out of every assertion.
 	warpMode: "on",
 	tokenSaver: false,
-};
+});
 
 /** The config the relay would build, with (or without) the mode's switch. */
 const configWith = (mode) => (mode === undefined ? { ...CONFIG } : { ...CONFIG, warpExitMode: mode });
@@ -82,9 +86,12 @@ const configWith = (mode) => (mode === undefined ? { ...CONFIG } : { ...CONFIG, 
 /** The one channel the choice travels on (S5): the proxy credential is the exit
  *  id with an empty password. Asserted as a whole string, so "which exit" and
  *  "nothing else moved" are one fact. */
-const credentialFor = (exitId) => `http://${exitId}:@127.0.0.1:8789`;
+const PROXY_HOST = new URL(PROXY).host;
+const credentialFor = (exitId) => `http://${exitId}:@${PROXY_HOST}`;
 const namedId = (call) => {
-	const match = /^http:\/\/([A-Za-z0-9_-]+):@127\.0\.0\.1:8789$/.exec(String(call.proxy ?? ""));
+	const match = new RegExp(`^http://([A-Za-z0-9_-]+):@${PROXY_HOST.replace(/\./g, "\\.")}$`).exec(
+		String(call.proxy ?? ""),
+	);
 	return match ? match[1] : undefined;
 };
 
