@@ -421,11 +421,16 @@ test("S4: a park takes exits out of the rotation one by one, and the last one ke
 	await withCase({ upstream: () => jsonResponse({ served: "warp" }) }, async ({ file, fake }) => {
 		assert.deepEqual(await namedSequence(fake, "fifo", 2), ["warp-a", "warp-a"], "the pool's first exit serves twice before moving on");
 
-		parkOnDisk(file, [EGRESS_A]);
+		parkOnDisk(file, [EGRESS_B]);
+		// The walk continues AFTER the exit just named (warp-b), so the next turn is
+		// warp-c. It is keyed by identity, not by index: with an index the park
+		// would re-index the modulus and hand the next turn to the exit the previous
+		// request had just used.
 		assert.deepEqual(
-			await namedSequence(fake, "fifo", 2),
-			["warp-b", "warp-b"],
-			"a parked exit is skipped: the next clean one takes its place, and the rotation goes on",
+			await namedSequence(fake, "parallel", 2),
+			["warp-c", "warp-a"],
+			"a parked exit is not a turn: the walk goes on from where it was, without repeating itself",
+		);
 		);
 
 		parkOnDisk(file, [EGRESS_A, EGRESS_B]);
@@ -534,4 +539,26 @@ test("S1: without a config file to write the console refuses instead of pretendi
 	const deps = relayApi.panelDeps({ warpExitMode: "default", warpProxy: DEAD, upstream: DEAD, port: 9999 });
 	const result = await deps.setExitMode("fifo");
 	assert.equal(result.ok, false, "no store means no write, and the console must say so");
+});
+
+// ---------------------------------------------------------------------------
+// S3 — the rotation survives a park landing between two requests
+// ---------------------------------------------------------------------------
+//
+// The rotation used to be a numeric turn indexed against the clean set. Parking
+// shrinks that set, so the same turn landed on a different exit — and when the
+// exit parked was one of the LAST named, the modulus re-picked the exit the
+// previous request had just used. Two consecutive requests on one address is the
+// concentration S3 exists to remove, triggered by an ordinary 429 park.
+test("S3: a park between two requests never repeats the exit just named (parallel)", async () => {
+	await withCase({ upstream: () => jsonResponse({ served: "warp" }) }, async ({ file, fake }) => {
+		// Turn 2 of three names warp-c; park warp-b, and an index rotation would
+		// pick clean[3 % 2] = clean[1] = warp-c again.
+		assert.deepEqual(await namedSequence(fake, "parallel", 2), ["warp-a", "warp-b"]);
+		assert.deepEqual(await namedSequence(fake, "parallel", 1), ["warp-c"], "turn 2 of three");
+		parkOnDisk(file, [EGRESS_B]);
+		const [next] = await namedSequence(fake, "parallel", 1);
+		assert.notEqual(next, "warp-c", "the exit just named is never handed the next turn");
+		assert.equal(next, "warp-a", "the walk continues from warp-c, wrapping past the parked warp-b");
+	});
 });

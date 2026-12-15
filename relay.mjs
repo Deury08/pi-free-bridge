@@ -2764,12 +2764,15 @@ export function isWarpExitChoosable(entry, now = Date.now()) {
 	return now - observed <= WARP_EXIT_STALE_MS;
 }
 
-/** The turn of the `parallel` rotation (S3). Module state on purpose: the
- *  sequence is a property of the relay's traffic, not of one request, and the
- *  turn only ever advances at the boundary that names an exit — never inside the
- *  pure helpers, and never from `/health`, which reports and must not consume a
- *  turn. Reset by `resetWarpStateForTests`. */
-let warpExitTurn = 0;
+/** The exit the `parallel` rotation named last (S3). Module state on purpose: the
+ *  sequence is a property of the relay's traffic, not of one request, and it only
+ *  ever moves at the boundary that names an exit — never inside the pure helpers,
+ *  and never from `/health`, which reports and must not consume a turn. It is an
+ *  IDENTITY, not an index: a park that shrinks the clean set between two requests
+ *  must not re-index the modulus onto the exit the previous request just used,
+ *  which is what a numeric turn did (two consecutive requests on one address).
+ *  Reset by `resetWarpStateForTests`. */
+let warpExitLastId;
 
 /** Pure: the eligible exits in the order a mode prefers them. `default` is the
  *  rule that already shipped — freshest address first, because `healthy` does
@@ -2794,7 +2797,7 @@ function cleanWarpExit(
 	ledger,
 	now,
 	mode = DEFAULT_WARP_EXIT_MODE,
-	turn = 0,
+	turn,
 	model,
 ) {
 	const ordered = modeOrderedWarpExits(eligible, mode);
@@ -2807,15 +2810,24 @@ function cleanWarpExit(
 	// can never empty the set (S3, S4).
 	const clean = cleanWarpExits(ordered, ledger, now, model);
 	if (clean.length === 0) return undefined;
-	return clean[turn % clean.length];
+	// The next turn is the clean exit AFTER the one just named, in this mode's own
+	// order, wrapping. Keyed by identity so a park that shrinks the set continues
+	// the walk instead of restarting it on the exit the last request used (S3).
+	const lastIndex = turn ? ordered.findIndex((entry) => entry.id === turn) : -1;
+	if (lastIndex === -1) return clean[0];
+	for (let step = 1; step <= ordered.length; step += 1) {
+		const candidate = ordered[(lastIndex + step) % ordered.length];
+		if (clean.some((entry) => entry.id === candidate.id)) return candidate;
+	}
+	return clean[0];
 }
 
 /** Pure: the exit this attempt should prefer, or `undefined` for "prefer
  *  nothing". The filter is this module's policy: eligible state, keyable address
  *  and a live enough observation. The parked-address rule is `chooseWarpExit`,
- *  the one place parks are honoured (S9). `mode` and `turn` are the
- *  exit-selection switch (S1-S3); the defaults are the behaviour that shipped. */
-export function preferredWarpExit(entries, ledger, now = Date.now(), mode, turn = 0, model) {
+ *  the one place parks are honoured (S9). `mode` and `turn` (the exit id named
+ *  last) are the exit-selection switch (S1-S3). */
+export function preferredWarpExit(entries, ledger, now = Date.now(), mode, turn, model) {
 	const eligible = (Array.isArray(entries) ? entries : []).filter((entry) =>
 		isWarpExitChoosable(entry, now),
 	);
@@ -2892,8 +2904,8 @@ async function preferredExitForAttempt(config, now, model) {
 	// read here, at the one boundary that names an exit, and advanced once per
 	// attempt that asked — never by the pure helpers, and never by `/health`.
 	const mode = normalizeWarpExitMode(config.warpExitMode) ?? DEFAULT_WARP_EXIT_MODE;
-	const clean = preferredWarpExit(entries, quotaLedger, now, mode, warpExitTurn, model);
-	if (mode === "parallel") warpExitTurn += 1;
+	const clean = preferredWarpExit(entries, quotaLedger, now, mode, warpExitLastId, model);
+	if (mode === "parallel") warpExitLastId = clean ? clean.id : warpExitLastId;
 	if (clean) return clean;
 	// S28: a pool whose every egress is parked is not a reason to leave the choice
 	// to the proxy — one final attempt goes through the last candidate in the
@@ -3204,7 +3216,7 @@ export function resetWarpStateForTests() {
 	quotaLedgerFile = undefined;
 	warpExitsProbe = undefined;
 	warpExitsDetailCache = undefined;
-	warpExitTurn = 0;
+	warpExitLastId = undefined;
 	preferredExitId = undefined;
 	lastFailure = undefined;
 	ladderBudgetForTests = undefined;
