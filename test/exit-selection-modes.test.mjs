@@ -11,6 +11,8 @@
 //   S1  several modes, chosen by config, and the mode changes WHICH exit is
 //       named — never the parking, the failover, or local/warp routing
 //   S2  `fifo`: the pool's first exit is exhausted before the next, in pool order
+//   S3  `parallel`: consecutive requests never share an exit, and the sequence is
+//       predictable
 //   S4  a parked exit leaves the rotation one by one until only one is left, and
 //       that last one still serves — the set is never empty
 //   S5  WARP is agnostic: the proxy receives only WHICH exit is asked for, as the
@@ -257,13 +259,13 @@ async function namedSequence(fake, mode, count) {
 test("S1: the mode is one key in the bridge config JSON — `warpExitMode`, hot-read, no second store", () => {
 	assert.deepEqual(
 		relayApi.WARP_EXIT_MODES,
-		["default", "fifo"],
-		"today's rule, plus the mode the request names",
+		["default", "fifo", "parallel"],
+		"today's rule, plus the two modes the request names",
 	);
 	assert.equal(relayApi.DEFAULT_WARP_EXIT_MODE, "default", "an operator who changes nothing gets today's routing");
 
 	assert.equal(relayApi.normalizeWarpExitMode(" FIFO "), "fifo", "case and padding are the operator's, not a new mode");
-	assert.equal(relayApi.normalizeWarpExitMode("parallel"), undefined, "parallel is not a mode yet");
+	assert.equal(relayApi.normalizeWarpExitMode("parallel"), "parallel");
 	assert.equal(relayApi.normalizeWarpExitMode("default"), "default");
 	assert.equal(relayApi.normalizeWarpExitMode("round-robin"), undefined, "an unknown name is not a mode");
 	assert.equal(relayApi.normalizeWarpExitMode("fresh"), undefined, "the values are the contract's, not a synonym");
@@ -382,6 +384,36 @@ test("S2: fifo exhausts the pool's first exit before moving to the next", async 
 });
 
 // ---------------------------------------------------------------------------
+// S3 — parallel: alternating, deterministic, predictable
+// ---------------------------------------------------------------------------
+
+test("S3: parallel alternates, so two consecutive requests never name the same exit", async () => {
+	await withCase({ upstream: () => jsonResponse({ served: "warp" }) }, async ({ fake }) => {
+		assert.deepEqual(
+			await namedSequence(fake, "parallel", 4),
+			["warp-a", "warp-b", "warp-c", "warp-a"],
+			"pool order, one turn each, wrapping at the end",
+		);
+	});
+});
+
+test("S3: the rotation is fixed by the pool, not by chance, and starts over from the pool", async () => {
+	await withCase({ upstream: () => jsonResponse({ served: "warp" }) }, async ({ fake }) => {
+		assert.deepEqual(await namedSequence(fake, "parallel", 3), ["warp-a", "warp-b", "warp-c"]);
+		// Same inputs, same sequence: no randomness, no timing.
+		assert.deepEqual(await namedSequence(fake, "parallel", 3), ["warp-a", "warp-b", "warp-c"]);
+		// A diagnostic read reports the rotation; it must never consume a turn of it,
+		// or watching `/health` would move the traffic.
+		assert.equal((await health(configWith("parallel"))).warpExitMode, "parallel");
+		assert.deepEqual(await namedSequence(fake, "parallel", 1), ["warp-a"], "a /health read is not a turn");
+		// The turn is the relay's own state, so a restart begins at the pool's first
+		// exit instead of somewhere a clock put it.
+		resetWarpStateForTests();
+		assert.deepEqual(await namedSequence(fake, "parallel", 1), ["warp-a"]);
+	});
+});
+
+// ---------------------------------------------------------------------------
 // S4 — parking takes exits out of the rotation, one by one, never all of them
 // ---------------------------------------------------------------------------
 
@@ -424,7 +456,7 @@ test("S4: with every exit parked the last one in the order is still named, in ev
 		});
 	};
 
-	for (const mode of [undefined, "fifo"]) {
+	for (const mode of [undefined, "fifo", "parallel"]) {
 		await withCase({ parked: [EGRESS_A, EGRESS_B, EGRESS_C], upstream }, async ({ fake }) => {
 			const res = await request(configWith(mode));
 			const calls = upstreamCalls(fake);
