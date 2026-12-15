@@ -419,7 +419,7 @@ test("S3: the rotation is fixed by the pool, not by chance, and starts over from
 
 test("S4: a park takes exits out of the rotation one by one, and the last one keeps serving", async () => {
 	await withCase({ upstream: () => jsonResponse({ served: "warp" }) }, async ({ file, fake }) => {
-		assert.deepEqual(await namedSequence(fake, "fifo", 2), ["warp-a", "warp-a"], "the pool's first exit serves twice before moving on");
+		assert.deepEqual(await namedSequence(fake, "parallel", 2), ["warp-a", "warp-b"], "the rotation as it stands");
 
 		parkOnDisk(file, [EGRESS_B]);
 		// The walk continues AFTER the exit just named (warp-b), so the next turn is
@@ -431,12 +431,11 @@ test("S4: a park takes exits out of the rotation one by one, and the last one ke
 			["warp-c", "warp-a"],
 			"a parked exit is not a turn: the walk goes on from where it was, without repeating itself",
 		);
-		);
 
-		parkOnDisk(file, [EGRESS_A, EGRESS_B]);
+		parkOnDisk(file, [EGRESS_B, EGRESS_C]);
 		assert.deepEqual(
-			await namedSequence(fake, "fifo", 3),
-			["warp-c", "warp-c", "warp-c"],
+			await namedSequence(fake, "parallel", 3),
+			["warp-a", "warp-a", "warp-a"],
 			"one exit left: it keeps serving, so the set is never emptied",
 		);
 	});
