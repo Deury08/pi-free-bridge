@@ -166,7 +166,7 @@ visibles a propósito, para que se vea qué cambió y por qué.
 - `writeBridgeConfig()` — `core/relay.mjs:114` (con lock, temp+rename)
 
 **Forma exacta de la clave:** `warpExitMode` en el JSON de configuración del bridge, cadena, valores
-`"default"` | `"fifo"`. Ausente equivale a `"default"`, que es el comportamiento de
+`"default"` | `"fifo"` | `"parallel"`. Ausente equivale a `"default"`, que es el comportamiento de
 hoy. **No hay variable de entorno para esto**: las que existen (`PI_FREE_BRIDGE_WARP_MODE`,
 `RELAY_WARP_MODE`) son overrides absolutos de otro campo y no se tocan.
 
@@ -195,8 +195,8 @@ mismo defecto, contado al revés.
 **L3** (implementación T1-T4, verificada por el padre):
 
 - `relay.mjs`: clave `warpExitMode` (config del bridge, sin variable de entorno, como manda este doc),
-  `default` | `fifo`, ausente = `default`. `/health` publica `warpExitMode`. El avance del modo se lee
-  en el punto que nombra una salida, nunca en ayudantes puros ni en
+  `default` | `fifo` | `parallel`, ausente = `default`. `/health` publica `warpExitMode`. El turno del
+  modo paralelo avanza **sólo** en el punto que nombra una salida, nunca en ayudantes puros ni en
   `/health`. El filtro de parqueo se reusa del único lugar donde vivía (`chooseWarpExit`).
 - `test/exit-selection-modes.test.mjs`: 8 casos de comportamiento sobre `forward()`/`handle()` reales.
 - Diferencial contra la punta anterior, config por defecto: **idéntico en 7 escenarios** (empates,
