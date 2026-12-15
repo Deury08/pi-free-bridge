@@ -232,7 +232,7 @@ Verificado por slice en worktrees desacopladas del commit exacto, no por suma:
 
 - `feat/exit-selection-modes` @ `06f6de5` → **663/663 pass, 0 fail**
 - `feat/warp-per-model-parking` @ `fdc4854` → **669/669 pass, 0 fail**
-- `feat/exit-mode-console` @ `27c658f` → **745/745 pass, 0 fail**
+- `feat/exit-mode-console` @ `27c658f` → **674/674 pass, 0 fail**
 
 El PR #76 excede las ~400 líneas y no se puede rebanar honestamente: el modo es un
 switch que se lee en un punto del dispatch, y su test no se puede partir sin afirmar
