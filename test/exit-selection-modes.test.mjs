@@ -309,10 +309,10 @@ test("S1: the mode is hot-reloadable from that file, and /health publishes which
 		writeFileSync(file, JSON.stringify({ warpExitMode: "fifo" }));
 		assert.equal((await health(config)).warpExitMode, "fifo", "a re-read per request, as the other switches do");
 
-		// An absent key is normal — it is the default rule — so the last known mode
-		// stands instead of the relay guessing one.
+		// An absent key is normal — it is the default rule — so the relay reverts
+		// to default instead of keeping the last known mode.
 		writeFileSync(file, JSON.stringify({ warpMode: "on" }));
-		assert.equal((await health(config)).warpExitMode, "fifo", "an absent key is not a mode change");
+		assert.equal((await health(config)).warpExitMode, "default", "an absent key reverts to default");
 
 		// And nothing configured at all is today's rule, spelled out.
 		assert.equal((await health(configWith(undefined))).warpExitMode, "default");

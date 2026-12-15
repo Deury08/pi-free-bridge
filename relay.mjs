@@ -29,6 +29,7 @@ import { createServer } from "node:http";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { writeBridgeConfig, BRIDGE_CONFIG_PATH } from "./core/relay.mjs";
 
 // ---------------------------------------------------------------------------
 // Gate helpers (pure, exported for tests)
@@ -828,7 +829,7 @@ function refreshWireMode(config) {
 function refreshWarpExitMode(config) {
 	if (!config.warpConfigPath) return;
 	const fileMode = readFileWarpExitMode(config.warpConfigPath);
-	if (fileMode) config.warpExitMode = fileMode;
+	config.warpExitMode = fileMode;
 }
 
 export { refreshWireMode };
@@ -2099,6 +2100,11 @@ export function lastLadderForTests() {
 /** The only ledger version this module reads or writes. Any other version is
  *  not ours to interpret, so the file degrades to empty instead of half-reading. */
 export const QUOTA_LEDGER_VERSION = 1;
+/** At most N models may be parked on one egress IP at once. A park is a guard,
+ *  not a tombstone: when the quota is full, the model whose deadline is nearest
+ *  (soonest to expire) is evicted so the ledger cannot grow without bound through
+ *  a single address (R1-002 / R4-003). */
+export const MAX_PARKED_MODELS_PER_IP = 5;
 
 /** The ledger key of the local egress. It has no egress IP, and the park it
  *  carries is exactly the one S10 keeps across restarts. */
@@ -2311,7 +2317,21 @@ export function parkQuotaEgress(
 	if (modelName) {
 		const prevModelUntil = nextModelParks ? nextModelParks[modelName] : undefined;
 		const keepModel = prevModelUntil !== undefined && prevModelUntil > parkedUntil;
-		const modelParks = nextModelParks ? { ...nextModelParks } : {};
+		let modelParks = nextModelParks ? { ...nextModelParks } : {};
+		// Quota: at most MAX_PARKED_MODELS_PER_IP models per IP. Evict the one whose
+		// deadline is nearest (soonest to expire) before adding a new one, so the
+		// ledger cannot grow without bound through a single address (R1-002 / R4-003).
+		if (!keepModel && !modelParks[modelName] && Object.keys(modelParks).length >= MAX_PARKED_MODELS_PER_IP) {
+			let evictModel;
+			let evictUntil;
+			for (const [m, until] of Object.entries(modelParks)) {
+				if (evictUntil === undefined || until < evictUntil) {
+					evictModel = m;
+					evictUntil = until;
+				}
+			}
+			if (evictModel !== undefined) delete modelParks[evictModel];
+		}
 		modelParks[modelName] = keepModel ? prevModelUntil : parkedUntil;
 		egresses[key] = {
 			prefix64: quotaPrefix64(key),
@@ -5172,6 +5192,27 @@ export function panelDeps(config) {
 					ok: false,
 					title: "No hay configuración que escribir",
 					lines: ["El relay no recibió RELAY_CONFIG_PATH."],
+				};
+			}
+			// One writer for every key: use writeBridgeConfig when writing the same
+			// file the relay's config pointer names, so warpExitMode can never clobber
+			// another surface's fields (R1-001 / R3-003 / R4-001). When the console
+			// targets a different file than the relay's canonical config, fall back to
+			// the direct write below so callers are never surprised by a silent no-op.
+			if (config.warpConfigPath === BRIDGE_CONFIG_PATH()) {
+				const written = writeBridgeConfig({ warpExitMode: chosen });
+				if (written) {
+					refreshWarpExitMode(config);
+					return {
+						ok: true,
+						title: `Reparto ${chosen} escrito`,
+						lines: ["El relay lo toma en la próxima petición."],
+					};
+				}
+				return {
+					ok: false,
+					title: "No se pudo escribir el reparto",
+					lines: ["writeBridgeConfig refused to write the config file."],
 				};
 			}
 			try {
