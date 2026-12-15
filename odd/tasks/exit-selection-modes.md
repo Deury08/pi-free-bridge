@@ -205,3 +205,15 @@ mismo defecto, contado al revés.
 - Evidencia del padre: `node --check` en ambos archivos exit 0; `test/exit-selection-modes.test.mjs`
   **8/8 exit 0**; suite completa **653/653 exit 0**.
 - Baseline real de este árbol: **645** (el 651 que se citó antes era del proyecto de WARP).
+
+## Slice
+
+- Esta rama pasó la rebanada de revisión: **1336 líneas cambiadas en 4 commits**
+  (`06f6de5` modos, `fdc4854` parqueo por modelo, `d8edd59` cableado del panel,
+  `75f144d` guarda de reciclado). Al publicar hay que elegir la forma de entrega
+  (una PR o PRs encadenadas) porque excede las ~400 líneas por unidad revisable.
+- `d8edd59` cablea el panel: `panelDeps` publica `warp.warpExitMode` (la misma
+  expresión que `/health`) e implementa `setExitMode` sobre la **misma** clave
+  `warpExitMode`, con escritura atómica y hot reload. Antes, los botones del panel
+  renderizaban pero no había ni valor ni escritor: el test del peer
+  (`test/relay-panel-door.test.mjs:124`) pasaba igual porque solo probaba el rechazo.
