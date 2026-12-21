@@ -1,10 +1,20 @@
 {
 	"name": "pi-free-bridge-opencode",
-	"version": "0.1.0",
-	"private": true,
+	"version": "0.8.0",
+	"private": false,
 	"type": "module",
 	"description": "opencode adapter for pi-free-bridge: registers the shared relay's free models and manages the relay.",
 	"license": "MIT",
+	"author": "Deury08",
+	"repository": {
+		"type": "git",
+		"url": "git+https://github.com/Deury08/pi-free-bridge.git",
+		"directory": "packages/opencode"
+	},
+	"homepage": "https://github.com/Deury08/pi-free-bridge/tree/master/packages/opencode#readme",
+	"bugs": {
+		"url": "https://github.com/Deury08/pi-free-bridge/issues"
+	},
 	"engines": {
 		"node": ">=20"
 	},

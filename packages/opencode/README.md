@@ -18,23 +18,37 @@ suelto. Alcanza con dejarlo en el directorio de plugins:
 └── index.js
 ```
 
+Ese directorio es un paquete propio que depende del adaptador publicado. Su
 `package.json`:
 
 ```json
 {
-  "name": "pi-free-bridge-opencode",
-  "version": "0.1.0",
+  "name": "pi-free-bridge-plugin",
+  "version": "1.0.0",
   "private": true,
   "type": "module",
-  "main": "index.js"
+  "main": "index.js",
+  "dependencies": {
+    "pi-free-bridge-opencode": "^0.8.0"
+  }
 }
 ```
 
-`index.js` — apunta al paquete del repo, así la instalación sigue al código:
+`index.js`:
 
 ```js
-export { default } from "/ruta/a/pi-free-bridge/packages/opencode/src/plugin.mjs";
+export { default } from "pi-free-bridge-opencode";
 ```
+
+E instalá la dependencia ahí adentro:
+
+```bash
+cd ~/.config/opencode/plugins/pi-free-bridge && npm install
+```
+
+El paquete trae su propio `core/` y su `relay.mjs`, así que no necesita el repo
+al lado: cada vez que lo actualizás con `npm update`, arranca con el relay de esa
+versión.
 
 Después **reiniciá el servicio de opencode**, porque arrancó antes del plugin y
 tiene el estado viejo:
