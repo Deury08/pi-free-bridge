@@ -110,7 +110,7 @@ const seedPointer = (c, fields = {}) => {
 };
 
 const readPointerFile = (c) => JSON.parse(readFileSync(c.pointerPath, "utf8"));
-const slot = (c, version) => join(c.slots, `relay-${version}.mjs`);
+const slot = (c, version) => join(c.slots, `relay-${version}`, "relay.mjs");
 
 // ---------------------------------------------------------------------------
 // The module is host-neutral
@@ -212,9 +212,9 @@ test("T1 S3/S8: an absent slot is installed at relays/relay-<version>.mjs and po
 	assert.equal(result.status, "copied");
 	assert.equal(result.path, versioned);
 	assert.equal(readFileSync(versioned, "utf8"), relaySource("8.0.0"));
-	assert.equal(readPointerFile(c).relayScript, join("relays", "relay-8.0.0.mjs"));
+	assert.equal(readPointerFile(c).relayScript, join("relays", "relay-8.0.0", "relay.mjs"));
 	assert.equal(existsSync(c.shared), false, "the old fixed relay.mjs is never a write destination");
-	assert.deepEqual(readdirSync(c.slots), ["relay-8.0.0.mjs"], "nothing staged survives");
+	assert.deepEqual(readdirSync(c.slots), ["relay-8.0.0"], "nothing staged survives");
 });
 
 test("T1 S3: materialize creates the state slot and its relays directory on first use", async () => {
@@ -226,7 +226,7 @@ test("T1 S3: materialize creates the state slot and its relays directory on firs
 	const result = await install.materializeRelayScript({ source: c.packaged, pointerPath: c.pointerPath });
 
 	assert.equal(result.status, "copied");
-	assert.equal(readFileSync(join(absentState, "relays", "relay-8.0.0.mjs"), "utf8"), relaySource("8.0.0"));
+	assert.equal(readFileSync(join(absentState, "relays", "relay-8.0.0", "relay.mjs"), "utf8"), relaySource("8.0.0"));
 	assert.equal(readPointerFile(c).stateDir, absentState, "the pointer keeps its own stateDir");
 });
 
@@ -239,10 +239,10 @@ test("T1 S3: a machine with no pointer file is a fresh install, not a failure", 
 
 	assert.equal(result.status, "copied", "an absent pointer means a fresh machine");
 	// With no pointer there is no stateDir to honour, so the shared one applies.
-	const fresh = join(install.SHARED_STATE_DIR, "relays", "relay-8.0.0.mjs");
+	const fresh = join(install.SHARED_STATE_DIR, "relays", "relay-8.0.0", "relay.mjs");
 	assert.equal(readFileSync(fresh, "utf8"), relaySource("8.0.0"));
 	rmSync(join(install.SHARED_STATE_DIR, "relays"), { recursive: true, force: true });
-	assert.equal(readPointerFile(c).relayScript, join("relays", "relay-8.0.0.mjs"), "and the pointer is created");
+	assert.equal(readPointerFile(c).relayScript, join("relays", "relay-8.0.0", "relay.mjs"), "and the pointer is created");
 });
 
 test("T1 S3: the installed version is read from the versioned name when the file has no literal", async () => {
@@ -252,7 +252,7 @@ test("T1 S3: the installed version is read from the versioned name when the file
 	const installed = slot(c, "8.0.0");
 	mkdirSync(dirname(installed), { recursive: true });
 	writeFileSync(installed, "// real relay: RELAY_VERSION comes from package.json\n");
-	seedPointer(c, { relayScript: join("relays", "relay-8.0.0.mjs") });
+	seedPointer(c, { relayScript: join("relays", "relay-8.0.0", "relay.mjs") });
 	writeRelay(c.packaged, "8.0.0");
 	const before = readFileSync(c.pointerPath, "utf8");
 
@@ -266,7 +266,7 @@ test("T1 S3: the installed version is read from the versioned name when the file
 
 test("T1 S4: the versioned file is placed before the pointer is updated", async () => {
 	const c = caseDirs();
-	seedPointer(c, { relayScript: join("relays", "relay-7.5.0.mjs") });
+	seedPointer(c, { relayScript: join("relays", "relay-7.5.0", "relay.mjs") });
 	writeRelay(slot(c, "7.5.0"), "7.5.0");
 	writeRelay(c.packaged, "8.0.0");
 	const order = [];
@@ -282,14 +282,14 @@ test("T1 S4: the versioned file is placed before the pointer is updated", async 
 
 	assert.equal(result.status, "replaced");
 	assert.deepEqual(order, ["script", "pointer"], "file first, pointer second");
-	assert.equal(readPointerFile(c).relayScript, join("relays", "relay-8.0.0.mjs"));
+	assert.equal(readPointerFile(c).relayScript, join("relays", "relay-8.0.0", "relay.mjs"));
 });
 
 test("T1 S4: a failing pointer write leaves the previous pointer and running file valid", async () => {
 	const c = caseDirs();
 	const oldRelay = slot(c, "7.5.0");
 	writeRelay(oldRelay, "7.5.0");
-	const oldPointer = seedPointer(c, { relayScript: join("relays", "relay-7.5.0.mjs") });
+	const oldPointer = seedPointer(c, { relayScript: join("relays", "relay-7.5.0", "relay.mjs") });
 	const oldPointerBytes = readFileSync(c.pointerPath, "utf8");
 	writeRelay(c.packaged, "8.0.0");
 
@@ -322,7 +322,7 @@ test("T1 S5/S8: strictly greater semver decides, from the file text and never fr
 		const c = caseDirs();
 		const oldRelay = slot(c, item.installed);
 		writeRelay(oldRelay, item.installed);
-		const pointer = seedPointer(c, { relayScript: join("relays", `relay-${item.installed}.mjs`) });
+		const pointer = seedPointer(c, { relayScript: join("relays", `relay-${item.installed}`, "relay.mjs") });
 		// Give the packaged file an older clock so an mtime comparison would say no.
 		writeRelay(c.packaged, item.packaged);
 		utimesSync(c.packaged, 1_700_000_000, 1_700_000_000);
@@ -333,9 +333,9 @@ test("T1 S5/S8: strictly greater semver decides, from the file text and never fr
 		assert.equal(result.status, item.status, `${item.installed} <- ${item.packaged}`);
 		if (item.status === "unchanged") {
 			assert.equal(readFileSync(c.pointerPath, "utf8"), pointerBefore);
-			assert.equal(readdirSync(c.slots).join(","), `relay-${item.installed}.mjs`);
+			assert.equal(readdirSync(c.slots).join(","), `relay-${item.installed}`);
 		} else {
-			assert.equal(readPointerFile(c).relayScript, join("relays", `relay-${item.packaged}.mjs`));
+			assert.equal(readPointerFile(c).relayScript, join("relays", `relay-${item.packaged}`, "relay.mjs"));
 			assert.equal(readFileSync(slot(c, item.packaged), "utf8"), relaySource(item.packaged));
 		}
 		assert.equal(readPointerFile(c).version, pointer.version);
@@ -350,7 +350,7 @@ test("T1 S8: the version is read from the script text; the script is never execu
 	const result = await install.materializeRelayScript({ source: c.packaged, pointerPath: c.pointerPath });
 
 	assert.equal(result.status, "copied");
-	assert.equal(readPointerFile(c).relayScript, join("relays", "relay-8.0.0.mjs"));
+	assert.equal(readPointerFile(c).relayScript, join("relays", "relay-8.0.0", "relay.mjs"));
 });
 
 test("T1 S6: old versions are removed only when neither the pointer nor /health names them", async () => {
@@ -359,7 +359,7 @@ test("T1 S6: old versions are removed only when neither the pointer nor /health 
 	writeRelay(slot(c, "7.0.0"), "7.0.0");
 	writeRelay(slot(c, "7.5.0"), "7.5.0");
 	writeRelay(c.packaged, "8.0.0");
-	const pointer = seedPointer(c, { relayScript: join("relays", "relay-7.5.0.mjs") });
+	const pointer = seedPointer(c, { relayScript: join("relays", "relay-7.5.0", "relay.mjs") });
 
 	const result = await install.materializeRelayScript({
 		source: c.packaged,
@@ -368,9 +368,9 @@ test("T1 S6: old versions are removed only when neither the pointer nor /health 
 	});
 
 	assert.equal(result.status, "replaced");
-	assert.equal(readPointerFile(c).relayScript, join("relays", "relay-8.0.0.mjs"));
-	assert.deepEqual(readdirSync(c.slots).sort(), ["relay-7.0.0.mjs", "relay-8.0.0.mjs"], "6.0.0 and 7.5.0 go; the running 7.0.0 and new 8.0.0 stay");
-	assert.equal(pointer.relayScript, join("relays", "relay-7.5.0.mjs"));
+	assert.equal(readPointerFile(c).relayScript, join("relays", "relay-8.0.0", "relay.mjs"));
+	assert.deepEqual(readdirSync(c.slots).sort(), ["relay-7.0.0", "relay-8.0.0"], "6.0.0 and 7.5.0 go; the running 7.0.0 and new 8.0.0 stay");
+	assert.equal(pointer.relayScript, join("relays", "relay-7.5.0", "relay.mjs"));
 });
 
 test("T1 S6: with no /health version answering, old version files are left alone", async () => {
@@ -378,19 +378,19 @@ test("T1 S6: with no /health version answering, old version files are left alone
 	writeRelay(slot(c, "7.0.0"), "7.0.0");
 	writeRelay(slot(c, "7.5.0"), "7.5.0");
 	writeRelay(c.packaged, "8.0.0");
-	seedPointer(c, { relayScript: join("relays", "relay-7.5.0.mjs") });
+	seedPointer(c, { relayScript: join("relays", "relay-7.5.0", "relay.mjs") });
 
 	const result = await install.materializeRelayScript({ source: c.packaged, pointerPath: c.pointerPath });
 
 	assert.equal(result.status, "replaced");
-	assert.deepEqual(readdirSync(c.slots).sort(), ["relay-7.0.0.mjs", "relay-7.5.0.mjs", "relay-8.0.0.mjs"]);
+	assert.deepEqual(readdirSync(c.slots).sort(), ["relay-7.0.0", "relay-7.5.0", "relay-8.0.0"]);
 });
 
 test("T1 S3/S9: the previous versioned file is never mutated in place", async () => {
 	const c = caseDirs();
 	const oldRelay = slot(c, "7.5.0");
 	writeRelay(oldRelay, "7.5.0");
-	seedPointer(c, { relayScript: join("relays", "relay-7.5.0.mjs") });
+	seedPointer(c, { relayScript: join("relays", "relay-7.5.0", "relay.mjs") });
 	writeRelay(c.packaged, "8.0.0");
 	const held = openSync(oldRelay, "r");
 	try {
@@ -411,7 +411,7 @@ test("T1 S3/S9: the previous versioned file is never mutated in place", async ()
 test("T1 S9/S13: materialize never kills or restarts a relay process", async () => {
 	const c = caseDirs();
 	writeRelay(slot(c, "7.5.0"), "7.5.0");
-	seedPointer(c, { relayScript: join("relays", "relay-7.5.0.mjs") });
+	seedPointer(c, { relayScript: join("relays", "relay-7.5.0", "relay.mjs") });
 	writeRelay(c.packaged, "8.0.0");
 	const savedKill = process.kill;
 	const killed = [];

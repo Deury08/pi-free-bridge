@@ -749,17 +749,19 @@ export async function materializeRelayScript(deps = {}) {
 	}
 	const stateDir = typeof pointer.stateDir === "string" && pointer.stateDir ? pointer.stateDir : SHARED_STATE_DIR;
 	const relaysDir = join(stateDir, "relays");
-	const target = join(relaysDir, `relay-${packagedVersion}.mjs`);
+	const target = join(relaysDir, `relay-${packagedVersion}`, "relay.mjs");
 
 	// The installed version is the one the pointer names, read from its text; a
 	// pointer that names no file is an absent slot, not an error.
 	let installedVersion;
 	if (typeof pointer.relayScript === "string" && pointer.relayScript) {
 		const installedPath = join(stateDir, pointer.relayScript);
-		// The versioned file name already carries the version, and the real relay
-		// computes RELAY_VERSION from package.json instead of writing the literal:
-		// the name is the fallback that makes the semver guard work on real copies.
-		const named = /relay-([^/\\]+\.mjs)$/.exec(pointer.relayScript);
+		// The versioned name carries the version (either the directory form
+		// relays/relay-<version>/relay.mjs or a legacy relays/relay-<version>.mjs),
+		// and the real relay computes RELAY_VERSION from package.json instead of
+		// writing the literal: the name is the fallback that makes the semver
+		// guard work on real copies.
+		const named = /relay-([^/\\]+?)(?:\.mjs|\/relay\.mjs)$/.exec(pointer.relayScript);
 		installedVersion = named ? named[1].replace(/\.mjs$/, "") : undefined;
 		try {
 			installedVersion = parseRelayVersion(readFileSync(installedPath, "utf8")) ?? installedVersion;
@@ -774,8 +776,13 @@ export async function materializeRelayScript(deps = {}) {
 
 	const written = await installRelayScript(target, packaged, io);
 	if (!written.ok) return { status: "failed", path: target, reason: written.reason };
+	// relay.mjs imports ./core/relay.mjs, and Bun resolves that relative to the
+	// script file: the slot must carry the runtime closure or the copy exits 1
+	// before listening. Written before the pointer, so a partial slot is unnamed.
+	const closure = installRuntimeClosure(target, source);
+	if (!closure.ok) return { status: "failed", path: target, reason: closure.reason };
 
-	const nextPointer = { ...pointer, relayScript: join("relays", `relay-${packagedVersion}.mjs`) };
+	const nextPointer = { ...pointer, relayScript: join("relays", `relay-${packagedVersion}`, "relay.mjs") };
 	const pointerBytes = Buffer.from(`${JSON.stringify(nextPointer, null, 2)}\n`, "utf8");
 	const stagedPointer = `${pointerPath}.${process.pid}.tmp`;
 	try {
@@ -810,6 +817,26 @@ export async function materializeRelayScript(deps = {}) {
 	return { status: installedVersion ? "replaced" : "copied", path: target, version: packagedVersion };
 }
 
+/** Copy the packaged `core/` beside the materialized script (the closure it
+ *  imports). A packaged relay with no `core/` beside it (tests, hand-built
+ *  sources) has nothing to copy and succeeds. */
+function installRuntimeClosure(target, source) {
+	const from = join(dirname(source), "core");
+	if (!existsSync(from)) return { ok: true };
+	const to = join(dirname(target), "core");
+	try {
+		mkdirSync(to, { recursive: true });
+		for (const name of readdirSync(from)) {
+			const file = join(from, name);
+			if (!statSync(file).isFile()) continue;
+			writeFileSync(join(to, name), readFileSync(file));
+		}
+		return { ok: true };
+	} catch (err) {
+		return { ok: false, reason: `could not place the relay core beside ${target}: ${err.message ?? err}` };
+	}
+}
+
 /** A script built without the literal (the real relay computes it) still names
  *  its version in the package.json beside it. Read, never executed. */
 function readSiblingVersion(source) {
@@ -833,12 +860,16 @@ function pruneOldRelayScripts(relaysDir, currentVersion, runningVersion) {
 		return;
 	}
 	for (const name of names) {
-		const m = /^relay-(.+)\.mjs$/.exec(name);
-		if (!m) continue;
-		if (m[1] === currentVersion) continue;
-		if (m[1] === runningVersion) continue;
+		// Slots are directories (relays/relay-<version>/) or legacy single files
+		// (relays/relay-<version>.mjs). Staged temporaries are never slots.
+		let version;
+		if (/^relay-.+\.mjs$/.test(name)) version = name.slice("relay-".length, -".mjs".length);
+		else if (/^relay-[^/\\]+$/.test(name) && !name.includes(".tmp")) version = name.slice("relay-".length);
+		else continue;
+		if (version === currentVersion) continue;
+		if (version === runningVersion) continue;
 		try {
-			rmSync(join(relaysDir, name), { force: true });
+			rmSync(join(relaysDir, name), { force: true, recursive: true });
 		} catch {
 			/* leaving an orphan is cheaper than removing the one that runs */
 		}
