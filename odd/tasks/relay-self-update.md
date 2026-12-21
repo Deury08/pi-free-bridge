@@ -73,16 +73,16 @@ below is the brief's own words where quoted.
 
 ## Tasks
 
-- **T1** (S3-S8, S11) versioned relay script + pointer resolution + semver compare + two-step
+- **T1** (S3-S8, S11) [done: 25fc2fe, e3360a2] versioned relay script + pointer resolution + semver compare + two-step
   write + delete-old rule + never-kill; `core/relay-install.mjs`, `core/relay.mjs`,
   `core/state.mjs`; tests `test/core-relay-install.test.mjs`, `test/core-relay.test.mjs`.
-- **T2** (S1, S2, S8, S9, S12) adapters call materialize-or-download on start; relay copy in
+- **T2** (S1, S2, S8, S9, S12) [done: 160dd71] adapters call materialize-or-download on start; relay copy in
   package `files`; no second relay; `packages/opencode/**`, `packages/cpamc/**`; tests under
   `packages/*/test/`.
-- **T3** (S10) self-contained tarball: imports no longer escape; `npm pack` + temp install check.
-- **T4** (S11) warning visible: `/health` values + one panel line (`core/panel.mjs`,
+- **T3** (S10) [done: 160dd71] self-contained tarball: imports no longer escape; `npm pack` + temp install check.
+- **T4** (S11) [done: ca95aed] warning visible: `/health` values + one panel line (`core/panel.mjs`,
   `test/core-panel.test.mjs`), without editing `relay.mjs`.
-- **T5** (S13, S14) suite green: `node --test test/*.test.mjs`, `node --test packages/**`, and
+- **T5** (S13, S14) [done: test/ 698, packages/ 82 measured before 160dd71] suite green: `node --test test/*.test.mjs`, `node --test packages/**`, and
   the pack controls, measured by the parent before any commit.
 
 ## Log
@@ -95,3 +95,11 @@ below is the brief's own words where quoted.
   "relay.mjs")`, `PACKAGED_RELAY_SCRIPT = dirname(core)/../relay.mjs`. The brief says the slot is
   `~/.pi/agent/pi-free-bridge (SHARED_STATE_DIR)`; the code says otherwise. Resolve the slot via
   `resolveStateLayout()`/the existing helpers, never a hardcoded literal.
+
+- L2 Slice boundary for delivery (harness: 2337 authored lines, past ~400): the branch
+  `feat/relay-selfupdate-menu-parity` carries five work-unit commits; deliver as chained PRs:
+  (1) 25fc2fe+e3360a2 relay versioned slot + semver guards, (2) a5b377a opencode menu parity,
+  (3) ca95aed panel restart notice, (4) 160dd71 adapters materialize + self-contained pack.
+- L3 Native review `review-e6ea5722d950e575` closed approved (authority burned) after one
+  bounded correction of 98 diff lines; advisory R4-003 (pointer write is not compare-and-swap
+  under two concurrent extensions) recorded as later work.
