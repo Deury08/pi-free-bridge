@@ -302,6 +302,7 @@ export function resolveStateLayout(options = {}) {
 			pointerStatus: "ok",
 			stateDir: pointer.stateDir,
 			configPath: legacyConfigPath,
+			...(typeof pointer.pointer?.relayScript === "string" && pointer.pointer.relayScript ? { relayScript: pointer.pointer.relayScript } : {}),
 		};
 	}
 	return {
@@ -309,6 +310,7 @@ export function resolveStateLayout(options = {}) {
 		pointerStatus: "ok",
 		stateDir: pointer.stateDir,
 		configPath: join(pointer.stateDir, "config.json"),
+		...(typeof pointer.pointer?.relayScript === "string" && pointer.pointer.relayScript ? { relayScript: pointer.pointer.relayScript } : {}),
 	};
 }
 

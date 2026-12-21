@@ -49,10 +49,10 @@ test.after(() => {
 
 /** The pointer is the only input to the paths below. Every case writes its own, so
  *  no case depends on what another one left behind. */
-const writePointer = (stateDir) => {
+const writePointer = (stateDir, fields = {}) => {
 	const path = join(scratch, ".free-bridge", "config.json");
 	mkdirSync(dirname(path), { recursive: true });
-	writeFileSync(path, `${JSON.stringify({ version: 1, stateDir }, null, 2)}\n`, "utf8");
+	writeFileSync(path, `${JSON.stringify({ version: 1, stateDir, ...fields }, null, 2)}\n`, "utf8");
 	return path;
 };
 
@@ -813,4 +813,25 @@ test("T11 (S2): the once-per-process guard still logs a single line across two f
 		);
 	});
 	assert.deepEqual(secondMessages, [], "warpWarned still logs one line per process");
+});
+
+test("T1 S3: the pointer names relays/relay-<version>.mjs and wins over the legacy relay.mjs", () => {
+	const stateDir = join(scratch, "versioned-copy", "state");
+	mkdirSync(join(stateDir, "relays"), { recursive: true });
+	const legacy = join(stateDir, "relay.mjs");
+	const versioned = join(stateDir, "relays", "relay-8.0.0.mjs");
+	writeFileSync(legacy, "// legacy fixed name\n", "utf8");
+	writeFileSync(versioned, "// versioned script\n", "utf8");
+
+	// No pointer field yet: the legacy fixed name is what runs.
+	assert.equal(core.relayScriptPath({ stateDir }), legacy);
+
+	// A pointer relayScript names the versioned file and it wins over the legacy name.
+	writePointer(stateDir, { relayScript: join("relays", "relay-8.0.0.mjs") });
+	assert.equal(core.relayScriptPath(), versioned, "the versioned script the pointer names runs");
+
+	// A pointer naming a missing file falls back, never to a path that does not exist.
+	writePointer(stateDir, { relayScript: join("relays", "relay-9.9.9.mjs") });
+	assert.equal(core.relayScriptPath(), legacy, "a dangling pointer falls back to the copy that exists");
+	writePointer(join(scratch, ".pi", "agent", "pi-free-bridge"));
 });
