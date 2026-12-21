@@ -626,7 +626,7 @@ function parseRelayVersion(text) {
 }
 
 /** Compare two `x.y.z` versions numerically; `null` when either is not semver. */
-function compareRelayVersion(left, right) {
+export function compareRelayVersion(left, right) {
 	const parse = (value) => {
 		if (typeof value !== "string") return undefined;
 		const m = /^(\d+)\.(\d+)\.(\d+)$/.exec(value.trim());

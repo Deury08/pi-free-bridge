@@ -339,3 +339,29 @@ test("escapeHtml leaves text text", () => {
 	assert.equal(escapeHtml(`<b>"a"&'b'</b>`), "&lt;b&gt;&quot;a&quot;&amp;&#39;b&#39;&lt;/b&gt;");
 	assert.equal(escapeHtml(undefined), "");
 });
+
+test("a newer relay copy on disk is announced and never applied by the panel", async () => {
+	const { mkdirSync, writeFileSync } = await import("node:fs");
+	const { dirname, join } = await import("node:path");
+	const { relayUpdateNotice } = await import("../core/panel.mjs");
+	const { POINTER_PATH } = await import("../core/state.mjs");
+
+	rmSync(POINTER_PATH, { force: true });
+	assert.equal(relayUpdateNotice("0.7.5"), undefined, "no pointer, nothing to announce");
+
+	mkdirSync(dirname(POINTER_PATH), { recursive: true });
+	writeFileSync(
+		POINTER_PATH,
+		JSON.stringify({ version: 1, stateDir: join(scratch, "state"), relayScript: join("relays", "relay-9.9.9.mjs") }),
+	);
+
+	assert.equal(
+		relayUpdateNotice("0.7.5"),
+		"relay v9.9.9 disponible, se aplica al reiniciar",
+		"a strictly newer copy waits for a restart",
+	);
+	assert.match(renderPanel(state()), /relay v9\.9\.9 disponible, se aplica al reiniciar/, "the line is on the panel");
+	assert.equal(relayUpdateNotice("9.9.9"), undefined, "the same version is not news");
+	assert.equal(relayUpdateNotice("9.9.10"), undefined, "an older copy is never a downgrade");
+	rmSync(POINTER_PATH, { force: true });
+});
