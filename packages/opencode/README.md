@@ -29,7 +29,7 @@ Ese directorio es un paquete propio que depende del adaptador publicado. Su
   "type": "module",
   "main": "index.js",
   "dependencies": {
-    "pi-free-bridge-opencode": "^0.8.0"
+    "opencode-free-bridge": "^0.8.0"
   }
 }
 ```
@@ -37,7 +37,7 @@ Ese directorio es un paquete propio que depende del adaptador publicado. Su
 `index.js`:
 
 ```js
-export { default } from "pi-free-bridge-opencode";
+export { default } from "opencode-free-bridge";
 ```
 
 E instalá la dependencia ahí adentro:
