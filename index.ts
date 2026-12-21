@@ -627,7 +627,9 @@ function buildPiModels(raw: RegistryModel[]) {
 		const declaredInput = [
 			...new Set(
 				(modalities.input ?? ["text"])
-					.map((x) => (x === "text" ? "text" : x === "image" || x.startsWith("image/") ? "image" : undefined))
+					.map((x) =>
+						typeof x !== "string" ? undefined : x === "text" ? "text" : x === "image" || x.startsWith("image/") ? "image" : undefined,
+					)
 					.filter((x): x is "text" | "image" => x !== undefined),
 			),
 		];
@@ -1388,33 +1390,41 @@ function providerConfig(models: RegistryModel[]): ProviderRegistration {
  *  activation. Cheap on purpose: no relay, no state migration, no catalog read —
  *  the guarded setup below has already paid for all of it. */
 async function republishRegistration(target: ExtensionAPI, activation: ActivationState): Promise<void> {
+	// Commands first: they need no network, and an activation whose cached
+	// catalog came back empty must not hold its commands behind a live HTTP
+	// call. Baseline registered them synchronously.
+	for (const [name, options] of activation.commands) target.registerCommand(name, options);
 	if (activation.models && activation.models.length > 0) {
 		target.registerProvider(PROVIDER, providerConfig(activation.models));
-	} else {
-		// A first activation can cache an empty catalog — the relay answers while
-		// it is still warming up — and then this path would skip the provider on
-		// every later activation, leaving the picker blank until Pi is restarted
-		// from scratch. That is the reported "sometimes the models do not load
-		// and I have to refresh the session".
-		//
-		// A read that produced nothing is not a fact worth keeping: retry it here,
-		// where the cost is one HTTP call on an activation that has no models to
-		// publish anyway. opencode evicts a failed build for the same reason, so a
-		// bad first attempt never becomes the permanent answer
-		// (`packages/core/src/location-services.ts:41-51`).
-		try {
-			const models = (await fetchRelayCatalog()).models;
-			if (models.length > 0) {
-				activation.models = models;
-				target.registerProvider(PROVIDER, providerConfig(models));
-			}
-		} catch {
-			// Still nothing: leave the picker as it is and let the next activation
-			// try again. Silence is deliberate — this is a retry, not a report, and
-			// the doctor answers the question on demand.
-		}
+		return;
 	}
-	for (const [name, options] of activation.commands) target.registerCommand(name, options);
+	// A first activation can cache an empty catalog — the relay answers while
+	// it is still warming up — and then this path would skip the provider on
+	// every later activation, leaving the picker blank until Pi is restarted
+	// from scratch. That is the reported "sometimes the models do not load
+	// and I have to refresh the session".
+	//
+	// A read that produced nothing is not a fact worth keeping: retry it here,
+	// where the cost is one HTTP call on an activation that has no models to
+	// publish anyway. opencode evicts a failed build for the same reason, so a
+	// bad first attempt never becomes the permanent answer
+	// (`packages/core/src/location-services.ts:41-51`).
+	//
+	// Only the read may fail silently. `registerProvider` stays outside the
+	// catch: a registration failure must surface, not look like an empty catalog.
+	let models: RegistryModel[];
+	try {
+		models = (await fetchRelayCatalog()).models;
+	} catch {
+		// Still nothing: leave the picker as it is and let the next activation
+		// try again. Silence is deliberate — this is a retry, not a report, and
+		// the doctor answers the question on demand.
+		return;
+	}
+	if (models.length > 0) {
+		activation.models = models;
+		target.registerProvider(PROVIDER, providerConfig(models));
+	}
 }
 
 export default async function (pi: ExtensionAPI) {
