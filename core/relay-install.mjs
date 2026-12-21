@@ -779,7 +779,7 @@ export async function materializeRelayScript(deps = {}) {
 	// relay.mjs imports ./core/relay.mjs, and Bun resolves that relative to the
 	// script file: the slot must carry the runtime closure or the copy exits 1
 	// before listening. Written before the pointer, so a partial slot is unnamed.
-	const closure = installRuntimeClosure(target, source);
+	const closure = installRuntimeClosure(target, source, packagedVersion);
 	if (!closure.ok) return { status: "failed", path: target, reason: closure.reason };
 
 	const nextPointer = { ...pointer, relayScript: join("relays", `relay-${packagedVersion}`, "relay.mjs") };
@@ -820,10 +820,11 @@ export async function materializeRelayScript(deps = {}) {
 /** Copy the packaged `core/` beside the materialized script (the closure it
  *  imports). A packaged relay with no `core/` beside it (tests, hand-built
  *  sources) has nothing to copy and succeeds. */
-function installRuntimeClosure(target, source) {
+function installRuntimeClosure(target, source, version) {
 	const from = join(dirname(source), "core");
 	if (!existsSync(from)) return { ok: true };
-	const to = join(dirname(target), "core");
+	const slotDir = dirname(target);
+	const to = join(slotDir, "core");
 	try {
 		mkdirSync(to, { recursive: true });
 		for (const name of readdirSync(from)) {
@@ -831,6 +832,9 @@ function installRuntimeClosure(target, source) {
 			if (!statSync(file).isFile()) continue;
 			writeFileSync(join(to, name), readFileSync(file));
 		}
+		// relay.mjs reads its version from the package.json beside it; without it
+		// /health reports "unknown" and the prune guard can never fire.
+		writeFileSync(join(slotDir, "package.json"), `${JSON.stringify({ version }, null, 2)}\n`);
 		return { ok: true };
 	} catch (err) {
 		return { ok: false, reason: `could not place the relay core beside ${target}: ${err.message ?? err}` };

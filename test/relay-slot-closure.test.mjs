@@ -87,6 +87,7 @@ test("materializeRelayScript places core/ beside the versioned script", async (t
 	assert.ok(existsSync(join(target, "relay.mjs")));
 	assert.ok(existsSync(join(target, "core", "relay.mjs")), "the closure relay.mjs imports must exist beside it");
 	assert.ok(existsSync(join(target, "core", "state.mjs")));
+	assert.equal(JSON.parse(readFileSync(join(target, "package.json"), "utf8")).version, "9.0.0", "relay.mjs reads its version from the package.json beside it");
 	assert.equal(JSON.parse(readFileSync(pointerPath, "utf8")).relayScript, join("relays", "relay-9.0.0", "relay.mjs"));
 });
 
