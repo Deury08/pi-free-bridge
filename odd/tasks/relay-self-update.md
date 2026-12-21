@@ -103,3 +103,19 @@ below is the brief's own words where quoted.
 - L3 Native review `review-e6ea5722d950e575` closed approved (authority burned) after one
   bounded correction of 98 diff lines; advisory R4-003 (pointer write is not compare-and-swap
   under two concurrent extensions) recorded as later work.
+- L4 Delivery as three chained PRs, not the four slices of L2: the correction commit `e3360a2`
+  sits after `a5b377a` in history, so the opencode menu parity commit cannot be its own branch
+  on top of the relay slot. Chain: #82 (`feat/relay-selfupdate-slot`: 25fc2fe + a5b377a +
+  e3360a2), #83 (`feat/panel-relay-notice`: ca95aed), #84
+  (`feat/adapters-selfcontained-core`: 160dd71 + d731639). Each PR is based on the previous
+  branch and gets retargeted to master before merge.
+- L5 The whole-range review `review-cbde3e58d3f27fb0` (684 lines, 3 lenses) was blocked twice by
+  the same generation failure: the reliability reviewer exhausted its 32000-token output budget
+  on reasoning and emitted no verdict. The range was then reviewed in two smaller candidates:
+  `ca95aed` in `review-1d5c204191e8ff19` (risk + reliability) and `160dd71` in
+  `review-f60cdbdec72679fa` (risk + resilience + reliability). Both closed approved and their
+  authority is burned. The blocked lineage stays open until the owner authorizes abandoning it.
+- L6 Advisory findings kept as later work: `POINTER_PATH` mutated without restore in
+  `test/core-panel.test.mjs`; `renderPanel` reads the pointer twice per render;
+  `core/relay-install.mjs` writes the pointer after the swap and a failed write is never
+  retried; the no-Bun install path has no test.
