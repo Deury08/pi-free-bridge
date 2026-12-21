@@ -29,7 +29,7 @@ Ese directorio es un paquete propio que depende del adaptador publicado. Su
   "type": "module",
   "main": "index.js",
   "dependencies": {
-    "opencode-free-bridge": "^0.8.2"
+    "opencode-free-bridge": "^0.8.3"
   }
 }
 ```
