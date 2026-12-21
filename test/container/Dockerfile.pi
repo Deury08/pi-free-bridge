@@ -1,0 +1,20 @@
+# Clean-machine end-to-end for the Pi install path: Node + Bun + Pi CLI + the
+# package tarball unpacked at /opt/pfb. Nothing from the host is mounted.
+FROM node:24-bookworm
+
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends curl ca-certificates procps \
+ && rm -rf /var/lib/apt/lists/*
+
+RUN curl -fsSL https://bun.sh/install | bash
+ENV PATH="/root/.bun/bin:/root/.pi/agent/bin:${PATH}"
+RUN npm i -g @earendil-works/pi-coding-agent@1.10.0
+
+COPY pi-free-bridge-*.tgz /tmp/pkg.tgz
+RUN mkdir -p /opt/pfb \
+ && tar -xzf /tmp/pkg.tgz -C /opt/pfb --strip-components=1
+
+COPY pi-e2e.mjs /opt/e2e/pi-e2e.mjs
+COPY pi-e2e-run.sh /opt/e2e/pi-e2e-run.sh
+
+ENTRYPOINT ["bash", "/opt/e2e/pi-e2e-run.sh"]
