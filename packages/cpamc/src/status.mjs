@@ -6,9 +6,15 @@
 // exactly like Pi and opencode — including reporting an unreachable relay instead
 // of throwing.
 
-import { API_KEY, RELAY_PORT, UPSTREAM_URL, recycleWarp, relayBaseUrl, relayRecycleUrl, relayStatus } from "../../../core/control.mjs";
+import { control } from "./core.mjs";
 
-export { API_KEY, RELAY_PORT, UPSTREAM_URL, recycleWarp, relayRecycleUrl, relayStatus };
+export const API_KEY = control.API_KEY;
+export const RELAY_PORT = control.RELAY_PORT;
+export const UPSTREAM_URL = control.UPSTREAM_URL;
+export const recycleWarp = control.recycleWarp;
+export const relayBaseUrl = control.relayBaseUrl;
+export const relayRecycleUrl = control.relayRecycleUrl;
+export const relayStatus = control.relayStatus;
 
 /**
  * Everything a management screen needs in one answer: the address the adapter

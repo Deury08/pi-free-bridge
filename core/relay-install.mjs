@@ -32,7 +32,7 @@ import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { contentLengthFrom, readDownloadBody } from "./download.mjs";
-import { RELAY_ASSETS, readBridgeConfig, resolveRelayInstallDir, writeBridgeConfig } from "./relay.mjs";
+import { RELAY_ASSETS, readBridgeConfig, resolveBunPath, resolveRelayInstallDir, writeBridgeConfig } from "./relay.mjs";
 
 /** Where a relay binary lives under a directory. The name carries no version:
  *  `current` is what runs and `current.prev` is what ran before. */
@@ -842,5 +842,133 @@ function pruneOldRelayScripts(relaysDir, currentVersion, runningVersion) {
 		} catch {
 			/* leaving an orphan is cheaper than removing the one that runs */
 		}
+	}
+}
+
+/**
+ * Startup preparation shared by the host adapters (S1, S2, S8, S9, S12).
+ *
+ * With Bun available, the adapter's own packaged `relay.mjs` is materialized
+ * into the machine's canonical slot through `materializeRelayScript`: strictly
+ * greater semver advances it, equal or older changes nothing, and the script is
+ * read as data, never executed. Without Bun, the checksum-verified compiled
+ * relay binary is installed through the existing release helpers, and an
+ * already installed binary is left untouched.
+ *
+ * This never spawns, stops or signals a relay, and it never runs anything from
+ * `node_modules`: the adapter keeps talking HTTP to the machine's slot (S2).
+ * Every collaborator is injectable so startup can be exercised without a
+ * network, a process or a real home directory.
+ *
+ * @param {{
+ *   source?: string,
+ *   pointerPath?: string,
+ *   resolveBun?: () => string | undefined,
+ *   materialize?: typeof materializeRelayScript,
+ *   rename?: (from: string, to: string) => unknown,
+ *   sleep?: (ms: number) => Promise<void>,
+ *   runningVersion?: string,
+ *   relayDir?: string,
+ *   assetName?: () => string,
+ *   exists?: (path: string) => boolean,
+ *   resolveBin?: (dir: string, assetName: string) => string,
+ *   findRelease?: typeof findRelayRelease,
+ *   installBinary?: typeof installRelayBinary,
+ *   swapBinary?: typeof swapRelayBinary,
+ *   writeRelayBin?: (path: string) => unknown,
+ *   status?: (message: string) => void,
+ *   stopRelay?: () => Promise<boolean>,
+ *   startRelay?: () => Promise<boolean>,
+ *   askContinue?: () => Promise<"wait" | "rollback" | "none">,
+ *   timeoutMs?: number,
+ *   label?: string,
+ *   logPath?: string,
+ *   now?: () => Date,
+ * }} [deps]
+ * @returns {Promise<{ runtime: "bun" | "binary", bun?: string, status: "copied" | "replaced" | "unchanged" | "installed" | "failed", path?: string, version?: string, reason?: string }>}
+ */
+export async function prepareRelayRuntime(deps = {}) {
+	const bun = (deps.resolveBun ?? resolveBunPath)();
+	if (bun) {
+		const materialize = deps.materialize ?? materializeRelayScript;
+		const result = await materialize({
+			source: deps.source ?? PACKAGED_RELAY_SCRIPT,
+			pointerPath: deps.pointerPath,
+			rename: deps.rename,
+			sleep: deps.sleep,
+			runningVersion: deps.runningVersion,
+		});
+		return { runtime: "bun", bun, ...result };
+	}
+
+	try {
+		const dir = deps.relayDir ?? resolveRelayInstallDir();
+		const assetName = (deps.assetName ?? relayAssetName)();
+		const exists = deps.exists ?? existsSync;
+		const resolved = deps.resolveBin
+			? deps.resolveBin(dir, assetName)
+			: resolveRelayBin(dir, assetName);
+		if (resolved && exists(resolved)) {
+			return { runtime: "binary", status: "unchanged", path: resolved };
+		}
+
+		const release = await (deps.findRelease ?? findRelayRelease)();
+		if (!release) {
+			return {
+				runtime: "binary",
+				status: "failed",
+				reason: "no relay release is reachable for this machine",
+			};
+		}
+		const downloaded = await (deps.installBinary ?? installRelayBinary)(release, deps.status);
+		if (!downloaded) {
+			return {
+				runtime: "binary",
+				status: "failed",
+				reason: "the relay binary download did not complete",
+			};
+		}
+		const target = relayBinaryPath(dir, release.asset.name);
+		const swap = deps.swapBinary ?? swapRelayBinary;
+		const result = await swap({
+			dir,
+			name: release.asset.name,
+			downloaded,
+			version: String(release.tag ?? "").replace(/^v/, "") || "desconocida",
+			timeoutMs: deps.timeoutMs ?? RELAY_SWAP_TIMEOUT_MS,
+			previous: resolved,
+			// S2/S7: an adapter never kills a relay that answers and never starts
+			// a second one. The binary is installed only when none is present, and
+			// callers that manage a live process can still inject their callbacks.
+			stopRelay: deps.stopRelay ?? (async () => true),
+			startRelay: deps.startRelay ?? (async () => true),
+			askContinue: deps.askContinue ?? (async () => "none"),
+			label: deps.label,
+			logPath: deps.logPath,
+			now: deps.now,
+		});
+		if (!result.ok) {
+			return {
+				runtime: "binary",
+				status: "failed",
+				path: target,
+				reason: result.reason,
+				result,
+			};
+		}
+		(deps.writeRelayBin ?? ((path) => writeBridgeConfig({ relayBin: path })))(target);
+		return {
+			runtime: "binary",
+			status: "installed",
+			path: target,
+			version: release.tag,
+			result,
+		};
+	} catch (err) {
+		return {
+			runtime: "binary",
+			status: "failed",
+			reason: err?.message ?? String(err),
+		};
 	}
 }

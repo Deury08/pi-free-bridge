@@ -536,3 +536,66 @@ test("the extension materializes relay.mjs at startup, without a postinstall (S9
 		"the call belongs to startup, not to module load",
 	);
 });
+
+// ---------------------------------------------------------------------------
+// S1/S2/S8/S9: an adapter that must provide the slot without a second relay
+// ---------------------------------------------------------------------------
+
+test("prepareRelayRuntime materializes the caller's own copy when Bun exists", async () => {
+	const c = caseDirs();
+	seedPointer(c);
+	writeRelay(c.packaged, "8.0.0");
+	const seen = [];
+	const result = await install.prepareRelayRuntime({
+		resolveBun: () => "/usr/bin/bun",
+		source: c.packaged,
+		pointerPath: c.pointerPath,
+		materialize: async (options) => {
+			seen.push(options);
+			return install.materializeRelayScript(options);
+		},
+	});
+
+	assert.equal(result.runtime, "bun");
+	assert.equal(result.status, "copied", "the slot was written from this package's copy");
+	assert.equal(seen.length, 1);
+	assert.equal(seen[0].source, c.packaged, "it materializes the source it was handed, never another");
+	assert.equal(readFileSync(slot(c, "8.0.0"), "utf8"), relaySource("8.0.0"));
+});
+
+test("prepareRelayRuntime reuses an installed binary instead of downloading or restarting", async () => {
+	let downloaded = 0;
+	const result = await install.prepareRelayRuntime({
+		resolveBun: () => undefined,
+		relayDir: "/tmp/does-not-matter",
+		assetName: () => "relay-x",
+		resolveBin: () => "/tmp/relay-x",
+		exists: () => true,
+		findRelease: async () => {
+			throw new Error("a present binary must not reach the network");
+		},
+		installBinary: async () => {
+			downloaded += 1;
+			return "/tmp/downloaded";
+		},
+	});
+
+	assert.equal(result.runtime, "binary");
+	assert.equal(result.status, "unchanged");
+	assert.equal(downloaded, 0, "nothing is downloaded when a binary is already there");
+});
+
+test("prepareRelayRuntime says it failed when no Bun and no reachable release", async () => {
+	const result = await install.prepareRelayRuntime({
+		resolveBun: () => undefined,
+		relayDir: "/tmp/does-not-matter",
+		assetName: () => "relay-x",
+		resolveBin: () => undefined,
+		exists: () => false,
+		findRelease: async () => undefined,
+	});
+
+	assert.equal(result.runtime, "binary");
+	assert.equal(result.status, "failed");
+	assert.match(result.reason, /release/i, "the relay's own reason, not a silent success");
+});

@@ -21,10 +21,17 @@
 		".": "./src/plugin.mjs",
 		"./models": "./src/models.mjs",
 		"./control": "./src/control.mjs",
-		"./tui": "./src/tui.js"
+		"./tui": "./src/tui.js",
+		"./start": "./src/start.mjs"
+	},
+	"scripts": {
+		"prepack": "node scripts/vendor-core.mjs",
+		"postpack": "node scripts/vendor-core.mjs --clean"
 	},
 	"files": [
 		"src",
+		"core",
+		"relay.mjs",
 		"README.md"
 	]
 }
