@@ -5,13 +5,13 @@
 // so the adapter's own imports stay inside its package and there is exactly one
 // copy of the relay-management code (S1).
 
-export {
-	API_KEY,
-	RELAY_PORT,
-	UPSTREAM_URL,
-	ensureEnvironmentRelay,
-	recycleWarp,
-	relayBaseUrl,
-	relayRecycleUrl,
-	relayStatus,
-} from "../../../core/control.mjs";
+import { control } from "./core.mjs";
+
+export const API_KEY = control.API_KEY;
+export const RELAY_PORT = control.RELAY_PORT;
+export const UPSTREAM_URL = control.UPSTREAM_URL;
+export const ensureEnvironmentRelay = control.ensureEnvironmentRelay;
+export const recycleWarp = control.recycleWarp;
+export const relayBaseUrl = control.relayBaseUrl;
+export const relayRecycleUrl = control.relayRecycleUrl;
+export const relayStatus = control.relayStatus;

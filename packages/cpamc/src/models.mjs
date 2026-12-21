@@ -10,8 +10,9 @@
 // `alias` is the id a CPAMC client asks for; making them the same means a user
 // sees the real model id, and nothing is renamed behind their back.
 
-import { API_KEY } from "../../../core/control.mjs";
-import { relayBaseUrl } from "../../../core/control.mjs";
+import { control } from "./core.mjs";
+
+const { API_KEY, relayBaseUrl } = control;
 
 /** The provider name CPAMC shows and uses in its user agent. */
 export const PROVIDER_NAME = "free-bridge";

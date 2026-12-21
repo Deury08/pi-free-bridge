@@ -137,7 +137,8 @@ const health = await waitForRelay();
 if (!health) {
 	console.error(`pi-free-bridge: the relay did not answer on ${plan.relayPort}; CPAMC starts without a provider`);
 } else {
-	const { fetchRelayCatalog } = await import("../../core/relay.mjs");
+	const { relay } = await import("./src/core.mjs");
+	const { fetchRelayCatalog } = relay;
 	const { providerBlock } = await import("./src/models.mjs");
 	const catalog = await fetchRelayCatalog();
 	const written = applyProviderBlock(plan.cpamcConfig, providerBlock(catalog));

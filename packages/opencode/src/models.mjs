@@ -9,7 +9,9 @@
 // Nothing here touches the relay, the filesystem or a process: reading the
 // catalog is `control.mjs`, and the two jobs never mix (S4).
 
-import { API_KEY, RELAY_HOST, RELAY_PORT } from "../../../core/relay.mjs";
+import { relay } from "./core.mjs";
+
+const { API_KEY, RELAY_HOST, RELAY_PORT } = relay;
 
 /** The provider id every session, config and test refers to. Stable on purpose:
  *  changing it renames what a user already selected. */

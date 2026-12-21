@@ -12,10 +12,17 @@
     ".": "./src/status.mjs",
     "./models": "./src/models.mjs",
     "./config": "./src/config.mjs",
-    "./status": "./src/status.mjs"
+    "./status": "./src/status.mjs",
+    "./start": "./src/start.mjs"
+  },
+  "scripts": {
+    "prepack": "node scripts/vendor-core.mjs",
+    "postpack": "node scripts/vendor-core.mjs --clean"
   },
   "files": [
     "src",
+    "core",
+    "relay.mjs",
     "README.md"
   ]
 }

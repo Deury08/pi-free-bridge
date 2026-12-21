@@ -14,7 +14,9 @@
  * @see https://opencode.ai/docs/plugins
  */
 
-import { menuActions, menuAction, menuChoice, runMenuAction } from "../../../core/menu.mjs";
+import { menu } from "./core.mjs";
+
+const { menuActions, menuAction, menuChoice, runMenuAction } = menu;
 
 /** The slash command and palette entry, in one place so the test can pin it.
  *  The name matches Pi's `free-bridge` command: the same word opens the same

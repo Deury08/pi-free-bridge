@@ -18,7 +18,9 @@
 
 import { join } from "node:path";
 
-import { RELAY_PORT } from "../../../core/control.mjs";
+import { ADAPTER_RELAY_SCRIPT, control } from "./core.mjs";
+
+const { RELAY_PORT } = control;
 
 /** Default WARP proxy port. It is the core's default; spelled here only because
  *  the core keeps it inside `core/relay.mjs` for the host case. */
@@ -118,7 +120,10 @@ export function containerPlan(env = {}) {
 		warpMode: normalizeWarpMode(env.PI_FREE_BRIDGE_WARP_MODE) ?? "auto",
 		bridgeConfigPath: join(stateDir, "config.json"),
 		warpReadyTimeoutMs: WARP_READY_TIMEOUT_MS,
-		relayScript: new URL("../../../relay.mjs", import.meta.url).pathname,
+		// S12: the container keeps its own in-container relay. In the repository
+		// and the image that is the root package copy; in a packed tarball it is
+		// this package's vendored copy, so the path never escapes the package.
+		relayScript: ADAPTER_RELAY_SCRIPT,
 		cpamcConfig: env.CPAMC_CONFIG?.trim() || DEFAULT_CPAMC_CONFIG,
 		relayPort: portFrom(env, "FREE_BRIDGE_RELAY_PORT", RELAY_PORT),
 		warpPort: portFrom(env, "FREE_BRIDGE_WARP_PORT", DEFAULT_WARP_PORT),
