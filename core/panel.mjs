@@ -22,6 +22,8 @@
 // `warpExitMode` value is *which* WARP exit is named in each attempt; `mode`
 // above is *whether* WARP is used at all. Two keys, never confused.
 import { WARP_EXIT_MODES, normalizeWarpExitMode } from "./menu.mjs";
+import { compareRelayVersion } from "./relay-install.mjs";
+import { readPointer } from "./state.mjs";
 
 /** Where the panel answers, relative to the relay's own origin. */
 export const PANEL_PATH = "/panel";
@@ -114,6 +116,27 @@ function kv(rows) {
 
 /** The whole page. `state` is what the relay knows right now; nothing is invented
  *  and a missing value is shown as missing, never as zero. */
+/** The version the pointer names, read from the file name. Reading only: the
+ *  version check never executes the script it measures (S8). */
+export function availableRelayVersion(pointer) {
+	const script = pointer?.relayScript;
+	if (typeof script !== "string" || !script) return undefined;
+	const named = /relay-([^/\\]+\.mjs)$/.exec(script);
+	return named ? named[1].replace(/\.mjs$/, "") : undefined;
+}
+
+/** S7: a newer copy waits for a restart; nothing kills the relay that answers.
+ *  An unreadable pointer says nothing rather than inventing a warning. */
+export function relayUpdateNotice(runningVersion) {
+	const read = readPointer();
+	if (read.status !== "ok") return undefined;
+	const available = availableRelayVersion(read.pointer);
+	if (!available) return undefined;
+	const cmp = compareRelayVersion(available, runningVersion);
+	if (cmp === null || cmp <= 0) return undefined;
+	return `relay v${available} disponible, se aplica al reiniciar`;
+}
+
 export function renderPanel(state = {}) {
 	const relay = state.relay ?? {};
 	const warp = state.warp ?? {};
@@ -253,6 +276,7 @@ export function renderPanel(state = {}) {
 			<div class="pad" style="padding-top:8px">
 				${kv([
 					["version", relay.version ?? "—"],
+					...(relayUpdateNotice(relay.version) ? [["actualización", relayUpdateNotice(relay.version)]] : []),
 					["moneda de 429", warp.modeSource === "env" ? "fijada por entorno" : "desde config"],
 				])}
 			</div>
