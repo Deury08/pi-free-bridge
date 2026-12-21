@@ -618,23 +618,34 @@ export const PACKAGED_RELAY_SCRIPT = join(dirname(fileURLToPath(import.meta.url)
 const RELAY_SCRIPT_RENAME_ATTEMPTS = 3;
 const RELAY_SCRIPT_RENAME_BACKOFF_MS = 50;
 
-/** True when the packaged copy is strictly newer than the installed one. A
- *  timestamp that cannot be read counts as "not newer": leaving the installed
- *  copy alone is always the safe answer, because it is the one that works. */
-function packagedIsNewer(source, target) {
-	try {
-		return statSync(source).mtimeMs > statSync(target).mtimeMs;
-	} catch {
-		return false;
+/** The semver literal a relay script carries as data: read from the text, never
+ *  executed (S8). A script without it is refused rather than guessed at. */
+function parseRelayVersion(text) {
+	const m = /export\s+const\s+RELAY_VERSION\s*=\s*["']([^"']+)["']/.exec(text);
+	return m ? m[1] : undefined;
+}
+
+/** Compare two `x.y.z` versions numerically; `null` when either is not semver. */
+function compareRelayVersion(left, right) {
+	const parse = (value) => {
+		if (typeof value !== "string") return undefined;
+		const m = /^(\d+)\.(\d+)\.(\d+)$/.exec(value.trim());
+		return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : undefined;
+	};
+	const a = parse(left);
+	const b = parse(right);
+	if (!a || !b) return null;
+	for (let i = 0; i < 3; i += 1) {
+		if (a[i] !== b[i]) return a[i] > b[i] ? 1 : -1;
 	}
+	return 0;
 }
 
 /** Write the bytes beside the target and move them into place with one rename.
  *
- *  Never truncated and never written over in place: a script a running process
- *  is executing must keep its own bytes, so the new copy is staged as a sibling
- *  and swapped atomically (S9). The sibling is removed on every path, including
- *  the failing one, so a failed materialization leaves no file nobody owns.
+ *  Never truncated and never written over in place: a versioned name is a fresh
+ *  file, and the pointer is staged as a sibling and swapped atomically (S3/S4).
+ *  The sibling is removed on every path, including the failing one.
  *
  *  @param {string} target
  *  @param {Buffer} bytes
@@ -665,33 +676,44 @@ async function installRelayScript(target, bytes, io) {
 		// caller is a startup path: it gets a result, never an exception.
 		lastError = err;
 	} finally {
-		rmSync(stagedScript, { force: true });
+		try {
+			rmSync(stagedScript, { force: true });
+		} catch {
+			/* the staged file may be unreachable when the directory could not be made */
+		}
 	}
 	return { ok: false, reason: `could not place ${target}: ${lastError?.message ?? "rename failed"}` };
 }
 
+/** Read the pointer JSON that names the state dir and the relay script. */
+function readPointerFile(pointerPath) {
+	const parsed = JSON.parse(readFileSync(pointerPath, "utf8"));
+	if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("the pointer is not an object");
+	return parsed;
+}
+
 /**
- * Put the packaged `relay.mjs` in the shared home (S9).
+ * Bring the machine's slot up to the packaged `relay.mjs` (S3-S8).
  *
- *   absent                      → copied
- *   identical bytes             → unchanged, whatever the timestamps say
- *   packaged strictly newer     → replaced, atomically
- *   packaged equal or older     → unchanged
+ *   pointer names a relay, packaged strictly greater → the versioned file is
+ *     written first (`relays/relay-<version>.mjs`), then the pointer; replaced
+ *   no pointer relay                                  → the same, without compare; copied
+ *   packaged equal, older, or not semver              → unchanged, pointer untouched
+ *   unreadable/empty packaged, no semver              → failed
+ *   pointer write fails                               → failed (script may stay, unnamed)
  *
- *  Identical content wins over the clock on purpose: a fresh npm install rewrites
- *  every file and bumps its mtime, so comparing timestamps alone would rewrite an
- *  unchanged script on every upgrade and restart nothing.
+ *  Never kills, stops or restarts anything: a relay that answers keeps running
+ *  (S7). Old version files go only after the pointer moved, and only when the
+ *  running version is known and names neither of them (S6).
  *
- *  Nothing here throws: a host adapter calls this at startup, and a copy that
- *  could not be placed must never take the host down. The result says what
- *  happened so the caller can report it.
+ *  Nothing here throws: a host adapter calls this at startup.
  *
- *  @param {{ source?: string, target?: string, rename?: (from: string, to: string) => unknown, sleep?: (ms: number) => Promise<void> }} [deps]
- *  @returns {Promise<{ status: "copied" | "replaced" | "unchanged" | "failed", path: string, reason?: string }>}
+ *  @param {{ source?: string, pointerPath?: string, rename?: (from: string, to: string) => unknown, sleep?: (ms: number) => Promise<void>, runningVersion?: string }} [deps]
+ *  @returns {Promise<{ status: "copied" | "replaced" | "unchanged" | "failed", path: string, version?: string, reason?: string }>}
  */
 export async function materializeRelayScript(deps = {}) {
 	const source = deps.source ?? PACKAGED_RELAY_SCRIPT;
-	const target = deps.target ?? SHARED_RELAY_SCRIPT;
+	const pointerPath = deps.pointerPath ?? join(SHARED_STATE_DIR, "config.json");
 	const io = {
 		rename: deps.rename ?? renameSync,
 		sleep: deps.sleep ?? ((ms) => new Promise((done) => setTimeout(done, ms))),
@@ -701,30 +723,124 @@ export async function materializeRelayScript(deps = {}) {
 	try {
 		packaged = readFileSync(source);
 	} catch (err) {
-		return { status: "failed", path: target, reason: `the packaged relay.mjs is unreadable at ${source}: ${err.message}` };
+		return { status: "failed", path: pointerPath, reason: `the packaged relay.mjs is unreadable at ${source}: ${err.message}` };
 	}
-	// An empty payload is never installed: it would replace a working script with
-	// a file that cannot run, and every start after it would fail.
 	if (packaged.length === 0) {
-		return { status: "failed", path: target, reason: `the packaged relay.mjs at ${source} is empty` };
+		return { status: "failed", path: pointerPath, reason: `the packaged relay.mjs at ${source} is empty` };
+	}
+	const packagedText = packaged.toString("utf8");
+	const packagedVersion = parseRelayVersion(packagedText) ?? readSiblingVersion(source);
+	if (compareRelayVersion(packagedVersion, packagedVersion) === null) {
+		return {
+			status: "failed",
+			path: pointerPath,
+			reason: `the packaged relay.mjs at ${source} is empty of a semver version`,
+		};
 	}
 
-	let installed;
+	// A machine nobody installed on yet has no pointer file: that is a fresh
+	// machine, not a failure. Anything else unreadable is a failure.
+	let pointer;
 	try {
-		installed = readFileSync(target);
+		pointer = readPointerFile(pointerPath);
 	} catch (err) {
-		if (err.code !== "ENOENT") {
-			return { status: "failed", path: target, reason: `the installed relay.mjs is unreadable at ${target}: ${err.message}` };
-		}
-		installed = undefined;
+		if (err?.code === "ENOENT") pointer = {};
+		else return { status: "failed", path: pointerPath, reason: `the pointer at ${pointerPath} is unreadable: ${err.message}` };
 	}
+	const stateDir = typeof pointer.stateDir === "string" && pointer.stateDir ? pointer.stateDir : SHARED_STATE_DIR;
+	const relaysDir = join(stateDir, "relays");
+	const target = join(relaysDir, `relay-${packagedVersion}.mjs`);
 
-	if (installed) {
-		if (installed.equals(packaged)) return { status: "unchanged", path: target };
-		if (!packagedIsNewer(source, target)) return { status: "unchanged", path: target };
+	// The installed version is the one the pointer names, read from its text; a
+	// pointer that names no file is an absent slot, not an error.
+	let installedVersion;
+	if (typeof pointer.relayScript === "string" && pointer.relayScript) {
+		const installedPath = join(stateDir, pointer.relayScript);
+		// The versioned file name already carries the version, and the real relay
+		// computes RELAY_VERSION from package.json instead of writing the literal:
+		// the name is the fallback that makes the semver guard work on real copies.
+		const named = /relay-([^/\\]+\.mjs)$/.exec(pointer.relayScript);
+		installedVersion = named ? named[1].replace(/\.mjs$/, "") : undefined;
+		try {
+			installedVersion = parseRelayVersion(readFileSync(installedPath, "utf8")) ?? installedVersion;
+		} catch {
+			/* keep the name-derived version */
+		}
+		if (installedVersion) {
+			const cmp = compareRelayVersion(packagedVersion, installedVersion);
+			if (cmp === null || cmp <= 0) return { status: "unchanged", path: installedPath, version: installedVersion };
+		}
 	}
 
 	const written = await installRelayScript(target, packaged, io);
 	if (!written.ok) return { status: "failed", path: target, reason: written.reason };
-	return { status: installed ? "replaced" : "copied", path: target };
+
+	const nextPointer = { ...pointer, relayScript: join("relays", `relay-${packagedVersion}.mjs`) };
+	const pointerBytes = Buffer.from(`${JSON.stringify(nextPointer, null, 2)}\n`, "utf8");
+	const stagedPointer = `${pointerPath}.${process.pid}.tmp`;
+	try {
+		mkdirSync(dirname(pointerPath), { recursive: true });
+		writeFileSync(stagedPointer, pointerBytes);
+		let lastError;
+		for (let attempt = 0; attempt < RELAY_SCRIPT_RENAME_ATTEMPTS; attempt += 1) {
+			try {
+				await io.rename(stagedPointer, pointerPath);
+				lastError = undefined;
+				break;
+			} catch (err) {
+				lastError = err;
+				if (attempt + 1 < RELAY_SCRIPT_RENAME_ATTEMPTS) await io.sleep(RELAY_SCRIPT_RENAME_BACKOFF_MS * (attempt + 1));
+			}
+		}
+		if (lastError) {
+			return {
+				status: "failed",
+				path: target,
+				version: packagedVersion,
+				reason: `could not write the pointer at ${pointerPath}: ${lastError.message ?? "rename failed"}`,
+			};
+		}
+	} catch (err) {
+		return { status: "failed", path: target, version: packagedVersion, reason: `could not write the pointer at ${pointerPath}: ${err.message ?? err}` };
+	} finally {
+		rmSync(stagedPointer, { force: true });
+	}
+
+	pruneOldRelayScripts(relaysDir, packagedVersion, deps.runningVersion);
+	return { status: installedVersion ? "replaced" : "copied", path: target, version: packagedVersion };
+}
+
+/** A script built without the literal (the real relay computes it) still names
+ *  its version in the package.json beside it. Read, never executed. */
+function readSiblingVersion(source) {
+	try {
+		const pkg = JSON.parse(readFileSync(join(dirname(source), "package.json"), "utf8"));
+		return typeof pkg.version === "string" ? pkg.version : undefined;
+	} catch {
+		return undefined;
+	}
+}
+
+/** Remove an old version file only when nothing names it: not the pointer we
+ *  just moved, and not the version `/health` reports. Unknown running version
+ *  means leave everything (S6). */
+function pruneOldRelayScripts(relaysDir, currentVersion, runningVersion) {
+	if (typeof runningVersion !== "string" || !runningVersion) return;
+	let names;
+	try {
+		names = readdirSync(relaysDir);
+	} catch {
+		return;
+	}
+	for (const name of names) {
+		const m = /^relay-(.+)\.mjs$/.exec(name);
+		if (!m) continue;
+		if (m[1] === currentVersion) continue;
+		if (m[1] === runningVersion) continue;
+		try {
+			rmSync(join(relaysDir, name), { force: true });
+		} catch {
+			/* leaving an orphan is cheaper than removing the one that runs */
+		}
+	}
 }

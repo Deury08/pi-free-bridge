@@ -23,7 +23,8 @@ import { menuActions, menuAction, menuChoice, runMenuAction } from "../../../cor
 export const COMMAND = {
 	id: "pi-free-bridge.relay",
 	title: "Puente",
-	description: "Estado del relay, reciclar WARP, modo de WARP, reparto de salidas y diagnóstico",
+	description:
+		"Instalar y actualizar relay y WARP, estado, modos de WARP y reparto de salidas, protocolo, reciclar WARP, modelos, refrescar sesión y diagnóstico",
 	group: "Pi Free Bridge",
 	slash: { name: "free-bridge", aliases: ["relay"] },
 };
@@ -109,19 +110,27 @@ export async function openMenu(ui, run = runMenuAction, deps = undefined) {
 		const choice = await menuChoice(id, { deps });
 		value = await ui.dialog.select({
 			title: choice?.title ?? plan.title,
-			placeholder: "Elegí un modo",
+			placeholder: "Elegí un valor",
 			options: choice ? choiceOptions(choice.choices) : plan.choices,
 		});
 		if (value === undefined) return;
 	}
 
-	ui.toast.show(toastFor(await run(id, { value })));
+	// The same `deps` reach the read above and the action below, so a host (and a
+	// test) hands its collaborators over once and the value it chose and the write
+	// it causes go through the same door.
+	ui.toast.show(toastFor(await run(id, { value, deps })));
 }
 
 export const plugin = {
-	id: "pi-free-bridge.relay-menu",
+	id: "pfb.relay-menu",
 	async setup(context) {
 		context.keymap.layer(() => ({
+			// S: opencode 2.5.1 keeps the prompt out of the default ("base") mode, so a
+			// layer without an explicit mode registers (keymap.commands() lists it) while
+			// slash completion and the palette ignore it. Measured: mode "global" makes
+			// the command reachable from the prompt.
+			mode: "global",
 			commands: [
 				{
 					id: COMMAND.id,

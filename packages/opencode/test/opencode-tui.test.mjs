@@ -54,10 +54,18 @@ function fakeContext() {
 test("opencode gets one command, in the palette and on the slash menu", async () => {
 	const { context, layers } = fakeContext();
 	assert.equal(typeof plugin.setup, "function", "the entrypoint is a plugin definition");
-	assert.equal(plugin.id.startsWith("pi-free-bridge"), true, "and it names itself");
+	// The id must NOT be the directory/package name or start with it: measured on
+	// opencode 2.5.1, a TUI plugin in plugins/pi-free-bridge/ whose id is
+	// "pi-free-bridge" or "pi-free-bridge.relay-menu" is imported and its setup()
+	// is never called. A distinct id like this one is loaded and registered.
+	assert.equal(plugin.id, "pfb.relay-menu", "a distinct id, not the plugin directory name");
 
 	await plugin.setup(context);
 	assert.equal(layers.length, 1, "exactly one keymap layer is owned");
+	// opencode 2.5.1 leaves its prompt outside the default ("base") mode: a layer
+	// without an explicit global mode registers but slash completion and the palette
+	// ignore it, so /free-bridge answers "No matching commands".
+	assert.equal(layers[0].mode, "global", "the layer must be global or the prompt never sees it");
 
 	const commands = layers[0].commands;
 	assert.equal(commands.length, 1, "and it carries exactly one command");
@@ -209,4 +217,133 @@ test("with nothing stored, opencode marks default as the current exit mode", asy
 		["default"],
 		"never an empty selection",
 	);
+});
+
+// ---------------------------------------------------------------------------
+// Parity with Pi's eight entries (S2, S3, S4, S6)
+// ---------------------------------------------------------------------------
+
+/** The eight rows Pi's `MENU_ITEMS` carries, with the affordance each declares. */
+const PI_ACTIONS = [
+	{ id: "install-relay", kind: "action" },
+	{ id: "status", kind: "info" },
+	{ id: "set-warp-mode", kind: "choice" },
+	{ id: "recycle-warp", kind: "action" },
+	{ id: "set-wire-mode", kind: "choice" },
+	{ id: "models", kind: "info" },
+	{ id: "refresh-session", kind: "action" },
+	{ id: "install-warp", kind: "action" },
+];
+
+test("opencode offers every action Pi's menu has, with its own affordance", () => {
+	const offered = actionOptions();
+	const ids = offered.map((option) => option.value);
+	for (const { id, kind } of PI_ACTIONS) {
+		assert.ok(ids.includes(id), `${id} reaches the opencode dialog`);
+		assert.equal(menuAction(id).kind, kind, `${id} has the affordance the dialog renders`);
+		const option = offered.find((candidate) => candidate.value === id);
+		assert.ok(option.title.length > 0, `${id} has a readable label`);
+		assert.ok(option.description.length > 0, `${id} explains itself in the dialog`);
+	}
+	assert.deepEqual(
+		menuAction("set-wire-mode").choices.map((choice) => choice.value),
+		["v1", "v2"],
+		"the protocol offers the two values Pi offers",
+	);
+});
+
+test("the protocol is chosen in the dialog and reaches the action", async () => {
+	const plan = planFor("set-wire-mode");
+	assert.equal(plan.kind, "choose");
+	assert.deepEqual(
+		plan.choices.map((choice) => choice.value),
+		["v1", "v2"],
+		"both protocols, in the model's order",
+	);
+	for (const choice of plan.choices) assert.ok(choice.title.length > 0, "each value has a readable label");
+
+	const { context, dialogs, selectAnswers, toasts } = fakeContext();
+	const writes = [];
+	selectAnswers.push("set-wire-mode", "v2");
+	await openMenu(context.ui, undefined, {
+		config: { write: async (patch) => (writes.push(patch), true) },
+	});
+
+	assert.equal(dialogs.length, 2, "one dialog to pick the action, one to pick the protocol");
+	assert.deepEqual(
+		dialogs[1].options.map((option) => option.value),
+		["v1", "v2"],
+		"the dialog lists the model's values",
+	);
+	assert.deepEqual(writes, [{ wireMode: "v2" }], "the chosen protocol reaches the injected writer");
+	assert.equal(toasts.length, 1);
+	assert.equal(toasts[0].title, "Protocolo: v2");
+	assert.equal(toasts[0].variant, "info");
+});
+
+test("the install actions ask with their own words, and a no installs nothing", async () => {
+	for (const id of ["install-relay", "install-warp"]) {
+		const plan = planFor(id);
+		assert.equal(plan.kind, "confirm", `${id} asks before touching anything`);
+		assert.equal(plan.text, menuAction(id).confirm, "the text is the model's, not ours");
+	}
+
+	const { context, toasts, selectAnswers, confirmAnswers } = fakeContext();
+	let installed = 0;
+	selectAnswers.push("install-relay");
+	confirmAnswers.push(false);
+	await openMenu(context.ui, undefined, {
+		materialize: async () => (installed++, { status: "copied", path: "/tmp/x/relay.mjs" }),
+		runtime: async () => ({ bunReady: true, binaryPresent: false }),
+	});
+	assert.equal(installed, 0, "declining installs nothing");
+	assert.equal(toasts.length, 0, "and reports no outcome");
+});
+
+test("installing the relay from the dialog reaches the injected installer", async () => {
+	const { context, selectAnswers, confirmAnswers, toasts } = fakeContext();
+	const seen = [];
+	selectAnswers.push("install-relay");
+	confirmAnswers.push(true);
+	await openMenu(context.ui, undefined, {
+		materialize: async () => {
+			seen.push("materialize");
+			return { status: "replaced", path: "/tmp/x/relay.mjs" };
+		},
+		runtime: async () => ({ bunReady: true, binaryPresent: false }),
+	});
+	assert.deepEqual(seen, ["materialize"], "the confirmation is what lets the install run");
+	assert.equal(toasts.length, 1);
+	assert.equal(toasts[0].variant, "info");
+	assert.equal(toasts[0].title, "Relay actualizado");
+});
+
+test("models and refreshing the session report what the relay answered", async () => {
+	const listed = fakeContext();
+	listed.selectAnswers.push("models");
+	await openMenu(listed.context.ui, undefined, {
+		catalog: async () => ({ models: [{ id: "modelo-a" }], source: "relay /models" }),
+	});
+	assert.equal(listed.toasts[0].title, "Modelos (1)");
+	assert.equal(listed.toasts[0].message, "modelo-a");
+
+	const refreshed = fakeContext();
+	refreshed.selectAnswers.push("refresh-session");
+	await openMenu(refreshed.context.ui, undefined, {
+		refresh: async () => ({ models: [{ id: "modelo-a" }, { id: "modelo-b" }], source: "relay /models" }),
+		publish: async () => 2,
+	});
+	assert.match(refreshed.toasts[0].title, /2 modelos/);
+	assert.equal(refreshed.toasts[0].message, "modelo-a, modelo-b", "verbatim, the ids the relay published");
+});
+
+test("an action whose dependency is absent shows a refusal toast, never an exception", async () => {
+	const { context, selectAnswers, confirmAnswers, toasts } = fakeContext();
+	selectAnswers.push("install-warp");
+	confirmAnswers.push(true);
+	await openMenu(context.ui, undefined, {});
+	assert.equal(toasts.length, 1);
+	assert.equal(toasts[0].variant, "error", "a refusal is not dressed as success");
+	assert.equal(toasts[0].title, "Acción no disponible");
+	assert.match(toasts[0].message, /warpInstall/);
 });

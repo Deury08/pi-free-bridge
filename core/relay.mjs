@@ -203,14 +203,26 @@ const RELAY_SCRIPT = join(dirname(fileURLToPath(import.meta.url)), "..", "relay.
  */
 export function relayScriptPath(options = {}) {
 	const packaged = options.packaged ?? RELAY_SCRIPT;
-	const stateDir = options.stateDir ?? resolveStateLayout(options).stateDir;
+	const layout = options.stateDir ? undefined : resolveStateLayout(options);
+	const stateDir = options.stateDir ?? layout?.stateDir;
 	if (!stateDir) return packaged;
-	const shared = options.shared ?? join(stateDir, "relay.mjs");
-	try {
-		return (options.exists ?? existsSync)(shared) ? shared : packaged;
-	} catch {
-		return packaged;
+	const exists = options.exists ?? existsSync;
+	const candidates = [];
+	if (options.shared) candidates.push(options.shared);
+	else {
+		// S3: the pointer names the versioned script; a legacy fixed name is still
+		// read so an installation that predates the pointer keeps working.
+		if (typeof layout?.relayScript === "string" && layout.relayScript) candidates.push(join(stateDir, layout.relayScript));
+		candidates.push(join(stateDir, "relay.mjs"));
 	}
+	for (const candidate of candidates) {
+		try {
+			if (exists(candidate)) return candidate;
+		} catch {
+			/* fall through to the packaged script */
+		}
+	}
+	return packaged;
 }
 
 /** How long the relay may take to print its listening line. */
