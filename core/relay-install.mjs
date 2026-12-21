@@ -738,11 +738,14 @@ export async function materializeRelayScript(deps = {}) {
 		};
 	}
 
+	// A machine nobody installed on yet has no pointer file: that is a fresh
+	// machine, not a failure. Anything else unreadable is a failure.
 	let pointer;
 	try {
 		pointer = readPointerFile(pointerPath);
 	} catch (err) {
-		return { status: "failed", path: pointerPath, reason: `the pointer at ${pointerPath} is unreadable: ${err.message}` };
+		if (err?.code === "ENOENT") pointer = {};
+		else return { status: "failed", path: pointerPath, reason: `the pointer at ${pointerPath} is unreadable: ${err.message}` };
 	}
 	const stateDir = typeof pointer.stateDir === "string" && pointer.stateDir ? pointer.stateDir : SHARED_STATE_DIR;
 	const relaysDir = join(stateDir, "relays");
@@ -753,10 +756,15 @@ export async function materializeRelayScript(deps = {}) {
 	let installedVersion;
 	if (typeof pointer.relayScript === "string" && pointer.relayScript) {
 		const installedPath = join(stateDir, pointer.relayScript);
+		// The versioned file name already carries the version, and the real relay
+		// computes RELAY_VERSION from package.json instead of writing the literal:
+		// the name is the fallback that makes the semver guard work on real copies.
+		const named = /relay-([^/\\]+\.mjs)$/.exec(pointer.relayScript);
+		installedVersion = named ? named[1].replace(/\.mjs$/, "") : undefined;
 		try {
-			installedVersion = parseRelayVersion(readFileSync(installedPath, "utf8"));
+			installedVersion = parseRelayVersion(readFileSync(installedPath, "utf8")) ?? installedVersion;
 		} catch {
-			installedVersion = undefined;
+			/* keep the name-derived version */
 		}
 		if (installedVersion) {
 			const cmp = compareRelayVersion(packagedVersion, installedVersion);

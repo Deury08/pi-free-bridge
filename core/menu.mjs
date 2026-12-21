@@ -301,6 +301,8 @@ export async function runMenuAction(id, options = {}) {
 	const config = collaborator("config", defaultConfigDeps());
 	const catalog = collaborator("catalog", defaultCatalog);
 	const refresh = collaborator("refresh", defaultRefresh);
+	// No real default: only a host knows where to republish the catalog.
+	const publish = collaborator("publish", undefined);
 	const materialize = collaborator("materialize", defaultMaterializeRelay);
 	const runtime = collaborator("runtime", defaultRelayRuntime);
 	const warpInstall = collaborator("warpInstall", defaultWarpInstall);
@@ -337,7 +339,13 @@ export async function runMenuAction(id, options = {}) {
 		}
 		if (id === "refresh-session") {
 			if (typeof refresh !== "function") return missingDependency(id, "refresh");
-			return describeRefresh(await refresh());
+			// Re-reading the catalog is not refreshing the session: without a
+			// publisher that puts it back into the host session, say so instead of
+			// reporting success for work nobody did.
+			if (typeof publish !== "function") return missingDependency(id, "publish");
+			const list = await refresh();
+			const published = await publish(list);
+			return describeRefresh(list, published);
 		}
 		if (id === "install-relay") {
 			if (typeof materialize !== "function") return missingDependency(id, "materialize");
@@ -484,7 +492,7 @@ function describeModels(catalog) {
 
 /** Re-reads the catalog for the session. A failure keeps the list that is in
  *  force and says so; it never claims a refresh that did not happen. */
-function describeRefresh(catalog) {
+function describeRefresh(catalog, published) {
 	if (!catalog || typeof catalog !== "object") {
 		return {
 			ok: false,
@@ -509,10 +517,19 @@ function describeRefresh(catalog) {
 			],
 		};
 	}
+	const lines = [models.map((model) => String(model?.id ?? model)).join(", ")];
+	// Reading the catalog is only half of it: the list has to reach the session.
+	if (published === undefined || published === null || published === false) {
+		return {
+			ok: false,
+			title: "No se pudo refrescar",
+			lines: [...lines, "El catálogo se leyó, pero no se pudo republicar en la sesión; se mantiene la lista actual."],
+		};
+	}
 	return {
 		ok: true,
 		title: `Sesión refrescada: ${models.length} modelos`,
-		lines: [models.map((model) => String(model?.id ?? model)).join(", ")],
+		lines,
 	};
 }
 
@@ -664,8 +681,10 @@ async function defaultRelayRuntime() {
 	const relay = await import("./relay.mjs");
 	const configured = relay.readBridgeConfig().relayBin?.trim();
 	const relayDir = relay.resolveRelayInstallDir();
+	// A configured relayBin may be a versioned compiled binary (the normal shape
+	// after an install): it counts as present when the file is there.
 	const binaryPresent =
-		(Boolean(configured) && !relay.isVersionedRelayBinName(configured) && existsSync(configured)) ||
+		(Boolean(configured) && existsSync(configured)) ||
 		Object.values(relay.RELAY_ASSETS).some((name) => existsSync(join(relayDir, name)));
 	return { bunReady: relay.resolveBunPath() !== undefined, binaryPresent };
 }

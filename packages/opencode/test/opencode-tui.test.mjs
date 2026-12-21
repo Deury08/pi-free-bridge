@@ -331,6 +331,7 @@ test("models and refreshing the session report what the relay answered", async (
 	refreshed.selectAnswers.push("refresh-session");
 	await openMenu(refreshed.context.ui, undefined, {
 		refresh: async () => ({ models: [{ id: "modelo-a" }, { id: "modelo-b" }], source: "relay /models" }),
+		publish: async () => 2,
 	});
 	assert.match(refreshed.toasts[0].title, /2 modelos/);
 	assert.equal(refreshed.toasts[0].message, "modelo-a, modelo-b", "verbatim, the ids the relay published");

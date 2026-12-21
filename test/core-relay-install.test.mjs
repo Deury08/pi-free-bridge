@@ -230,6 +230,40 @@ test("T1 S3: materialize creates the state slot and its relays directory on firs
 	assert.equal(readPointerFile(c).stateDir, absentState, "the pointer keeps its own stateDir");
 });
 
+test("T1 S3: a machine with no pointer file is a fresh install, not a failure", async () => {
+	const c = caseDirs();
+	writeRelay(c.packaged, "8.0.0");
+	assert.equal(existsSync(c.pointerPath), false, "nothing was ever installed here");
+
+	const result = await install.materializeRelayScript({ source: c.packaged, pointerPath: c.pointerPath });
+
+	assert.equal(result.status, "copied", "an absent pointer means a fresh machine");
+	// With no pointer there is no stateDir to honour, so the shared one applies.
+	const fresh = join(install.SHARED_STATE_DIR, "relays", "relay-8.0.0.mjs");
+	assert.equal(readFileSync(fresh, "utf8"), relaySource("8.0.0"));
+	rmSync(join(install.SHARED_STATE_DIR, "relays"), { recursive: true, force: true });
+	assert.equal(readPointerFile(c).relayScript, join("relays", "relay-8.0.0.mjs"), "and the pointer is created");
+});
+
+test("T1 S3: the installed version is read from the versioned name when the file has no literal", async () => {
+	const c = caseDirs();
+	// The real relay computes its version from package.json; the copy in relays/
+	// has no sibling metadata, so the name is the only version left to compare.
+	const installed = slot(c, "8.0.0");
+	mkdirSync(dirname(installed), { recursive: true });
+	writeFileSync(installed, "// real relay: RELAY_VERSION comes from package.json\n");
+	seedPointer(c, { relayScript: join("relays", "relay-8.0.0.mjs") });
+	writeRelay(c.packaged, "8.0.0");
+	const before = readFileSync(c.pointerPath, "utf8");
+
+	const result = await install.materializeRelayScript({ source: c.packaged, pointerPath: c.pointerPath });
+
+	assert.equal(result.status, "unchanged", "an equal version is never rewritten");
+	assert.equal(result.version, "8.0.0");
+	assert.equal(readFileSync(installed, "utf8"), "// real relay: RELAY_VERSION comes from package.json\n");
+	assert.equal(readFileSync(c.pointerPath, "utf8"), before, "and the pointer is untouched");
+});
+
 test("T1 S4: the versioned file is placed before the pointer is updated", async () => {
 	const c = caseDirs();
 	seedPointer(c, { relayScript: join("relays", "relay-7.5.0.mjs") });

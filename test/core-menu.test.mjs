@@ -63,6 +63,7 @@ test("every action the menu offers can actually be run", async () => {
 				config: { write: async () => true, where: async () => ({}) },
 				catalog: async () => ({ models: [{ id: "modelo-a" }], source: "relay /models" }),
 				refresh: async () => ({ models: [{ id: "modelo-a" }], source: "relay /models" }),
+				publish: async () => 1,
 				materialize: async () => ({ status: "unchanged", path: "/tmp/x/relay.mjs" }),
 				runtime: async () => ({ bunReady: true, binaryPresent: false }),
 				warpInstall: async () => ({ status: "unchanged" }),
@@ -451,6 +452,7 @@ test("models lists what the relay publishes, and repeats its refusal verbatim", 
 				source: "relay /models",
 				unavailable: "relay /models -> HTTP 503",
 			}),
+			publish: async () => 0,
 		},
 	});
 	assert.equal(refused.ok, false);
@@ -464,6 +466,7 @@ test("refreshing the session re-reads the catalog and never claims a refresh tha
 	const refreshed = await runMenuAction("refresh-session", {
 		deps: {
 			refresh: async () => ({ models: [{ id: "modelo-a" }, { id: "modelo-b" }], source: "relay /models" }),
+			publish: async () => 2,
 		},
 	});
 	assert.equal(refreshed.ok, true);
@@ -477,6 +480,7 @@ test("refreshing the session re-reads the catalog and never claims a refresh tha
 				source: "relay /models",
 				unavailable: "relay /models -> HTTP 503",
 			}),
+			publish: async () => 0,
 		},
 	});
 	assert.equal(unavailable.ok, false);
@@ -484,9 +488,19 @@ test("refreshing the session re-reads the catalog and never claims a refresh tha
 	assert.match(unavailable.lines.join("\n"), /se mantiene la lista actual/i, "and what stayed in force");
 
 	const empty = await runMenuAction("refresh-session", {
-		deps: { refresh: async () => ({ models: [], source: "relay /models" }) },
+		deps: { refresh: async () => ({ models: [], source: "relay /models" }), publish: async () => 0 },
 	});
 	assert.equal(empty.ok, false, "an empty catalog is not a successful refresh");
+
+	// Reading the catalog without republishing it is not a refreshed session.
+	const unread = await runMenuAction("refresh-session", {
+		deps: {
+			refresh: async () => ({ models: [{ id: "modelo-a" }], source: "relay /models" }),
+			publish: async () => false,
+		},
+	});
+	assert.equal(unread.ok, false, "a catalog that never reached the session is not a refresh");
+	assert.match(unread.lines.join("\n"), /republicar/i, "and it says what failed");
 });
 
 test("install/update relay materializes the script and says what it did", async () => {
@@ -578,6 +592,12 @@ test("each new action refuses cleanly when its dependency is absent", async () =
 		assert.equal(result.title, "Acción no disponible");
 		assert.match(result.lines.join("\n"), new RegExp(dependency), `${id} names the collaborator it lacks`);
 	}
+	// The publisher is the second collaborator refresh-session cannot invent.
+	const noPublisher = await runMenuAction("refresh-session", {
+		deps: { refresh: async () => ({ models: [{ id: "modelo-a" }], source: "relay /models" }) },
+	});
+	assert.equal(noPublisher.ok, false);
+	assert.match(noPublisher.lines.join("\n"), /publish/, "it names the publisher it lacks");
 
 	const noRuntime = await runMenuAction("install-relay", {
 		deps: { materialize: async () => ({ status: "copied", path: "/tmp/x/relay.mjs" }) },
