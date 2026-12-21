@@ -207,6 +207,25 @@ export function relayScriptPath(options = {}) {
 	const stateDir = options.stateDir ?? layout?.stateDir;
 	if (!stateDir) return packaged;
 	const exists = options.exists ?? existsSync;
+	const readScript = options.readScript ?? ((path) => readFileSync(path, "utf8"));
+	// A slot copy is only usable when its runtime closure sits beside it: the
+	// real relay.mjs imports `./core/relay.mjs`, and Bun resolves that relative
+	// to the script file. A copy whose sibling is missing exits with code 1
+	// before listening (0.8.0 did exactly that), so the packaged copy — which
+	// carries its own `core/` — is the floor, as the docblock above promises.
+	const loadable = (candidate) => {
+		try {
+			if (!exists(candidate)) return false;
+			const text = String(readScript(candidate) ?? "");
+			const dir = dirname(candidate);
+			for (const match of text.matchAll(/from\s+["'](\.\/[^"']+)["']/g)) {
+				if (!exists(join(dir, match[1]))) return false;
+			}
+			return true;
+		} catch {
+			return false;
+		}
+	};
 	const candidates = [];
 	if (options.shared) candidates.push(options.shared);
 	else {
@@ -216,11 +235,7 @@ export function relayScriptPath(options = {}) {
 		candidates.push(join(stateDir, "relay.mjs"));
 	}
 	for (const candidate of candidates) {
-		try {
-			if (exists(candidate)) return candidate;
-		} catch {
-			/* fall through to the packaged script */
-		}
+		if (loadable(candidate)) return candidate;
 	}
 	return packaged;
 }
