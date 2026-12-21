@@ -38,7 +38,8 @@ files. What they *can* do is make a clean merge conflict, which is why files hav
 
 ## Shared files, split by region
 
-Two files are edited by both sides. Ownership is per **region**, not per file, and every
+Three files are edited by both sides: `relay.mjs` and `core/relay.mjs` by **region**, and
+`AGENTS.md` as shared (edit with care). Ownership is per region, not per file, and every
 region below was measured with `git diff -U0`, not guessed.
 
 ### `relay.mjs`
@@ -82,7 +83,7 @@ Measured overlap: **none**.
 commits, so most of those belong to the other side.
 
 The slice that belongs here is eight commits over `361f6fb` — **1,107 insertions and 49
-deletions in 11 files**:
+deletions in 11 files** (1,156 changed lines):
 
 | Commit | Unit |
 | --- | --- |
@@ -96,9 +97,10 @@ deletions in 11 files**:
 | `1791525` | the runner and the session environment the review caught |
 
 Natively reviewed as `review-cd157cb6418c9996`: **approved, acknowledged, authority
-burned** over `361f6fb..edaa48e` — eleven files, 1,147 changed lines, tier medium, four
-lenses. The last commit is thirteen lines of tests and comments; `assess` put it under
-budget, so it carries no review of its own.
+burned** over `361f6fb..edaa48e` — the first seven commits, eleven files, 1,098 insertions
+and 49 deletions (1,147 changed lines), tier medium, four lenses. The last commit,
+`1791525`, is 11 insertions and 2 deletions over 3 files (13 changed lines of tests and
+comments); `assess` put it under budget, so it carries no review of its own.
 
 Whether that ships as one branch, as eight commits, or as a chained PR is the repository
 owner's decision at publishing time.

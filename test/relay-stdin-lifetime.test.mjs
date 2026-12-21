@@ -53,10 +53,24 @@ test("the socket Node makes for stdio pipe is a live lease", () => {
 	assert.equal(stdinIsLiveLease({ isTTY: false, fstat: stats({ isSocket: true }) }), true);
 });
 
-test("a character device such as /dev/null is a hole, not a lease", () => {
-	// The real /dev/null, not a stub: this is the container's stdin.
-	const devNull = statSync("/dev/null");
-	assert.equal(stdinIsLiveLease({ isTTY: false, fstat: () => devNull }), false);
+test(
+	"a character device such as /dev/null is a hole, not a lease",
+	{ skip: process.platform === "win32" ? "/dev/null does not exist on Windows; the stub below covers the same shape" : false },
+	() => {
+		// The real /dev/null, not a stub: this is the container's stdin.
+		const devNull = statSync("/dev/null");
+		assert.equal(stdinIsLiveLease({ isTTY: false, fstat: () => devNull }), false);
+	},
+);
+
+test("a character device is a hole, not a lease (portable stub)", () => {
+	const charDevice = {
+		isFIFO: () => false,
+		isSocket: () => false,
+		isCharacterDevice: () => true,
+		isFile: () => false,
+	};
+	assert.equal(stdinIsLiveLease({ isTTY: false, fstat: () => charDevice }), false);
 });
 
 test("an unreadable fd 0 is a hole, not a lease", () => {
@@ -101,12 +115,12 @@ test("end still ends the relay when a real lease closes", () => {
 	assert.deepEqual(exits, [0], "a crashed editor must still take its relay with it");
 });
 
-test("close and error end it too when the lease is live, and only once", () => {
+test("close and error end it too when the lease is live, but only once", () => {
 	const stdin = fakeStdin();
 	const exits = [];
 	armStdinLifetime(stdin, true, (code) => exits.push(code));
 
 	stdin.emit("close");
 	stdin.emit("error");
-	assert.deepEqual(exits, [0, 0], "each of the three handlers fires the same exit");
+	assert.deepEqual(exits, [0], "end, close and error are the same ending: the exit is a one-shot latch, not one call per event");
 });

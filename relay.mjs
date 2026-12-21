@@ -5711,8 +5711,13 @@ export function stdinIsLiveLease({ isTTY = false, fstat = fstatSync } = {}) {
  *  reading back at it, so it must not end the relay. `exit` is injectable so
  *  this can be tested without killing the test runner. */
 export function armStdinLifetime(stdin, isLive, exit = (code) => process.exit(code)) {
+	// One-shot latch: end, close and error are three spellings of the same
+	// ending, and exit() must run once, not once per event.
+	let fired = false;
 	const onEnd = () => {
-		if (isLive) exit(0);
+		if (!isLive || fired) return;
+		fired = true;
+		exit(0);
 	};
 	stdin.on("end", onEnd);
 	stdin.on("close", onEnd);

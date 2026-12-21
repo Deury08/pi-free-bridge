@@ -83,3 +83,47 @@ test("a non-200 stays not ready", async () => {
 	stubFetch([{ body: JSON.stringify({ active: 1 }), status: 503 }]);
 	assert.equal(await probeWarp("http://warp.test/health", 1), false);
 });
+
+/* ------------------------------------------------------------------ */
+/* Row 7 review findings 3 and 4 — the three-state decision.           */
+/* ------------------------------------------------------------------ */
+
+test("a non-numeric active value is NO VERDICT, not a refusal", async () => {
+	for (const value of ["unknown", true, null]) {
+		stubFetch([{ body: JSON.stringify({ active: value }) }]);
+		assert.equal(
+			await probeWarp("http://warp.test/health", 1),
+			true,
+			`active:${JSON.stringify(value)} is not a numeric verdict, so it must not turn a compatible proxy into WARP-down`,
+		);
+	}
+});
+
+test("a truncated or unparseable health body is NO VERDICT", async () => {
+	stubFetch([{ body: '{"active": 0' }]);
+	assert.equal(await probeWarp("http://warp.test/health", 1), true);
+});
+
+test("a numeric zero, even spelled as a string, stays NOT ready", async () => {
+	stubFetch([{ body: JSON.stringify({ active: "0" }) }]);
+	assert.equal(await probeWarp("http://warp.test/health", 1), false);
+});
+
+test("a hung health endpoint is bounded by the total deadline, not by attempts", async () => {
+	// A socket that accepts and never answers: it only rejects when the signal
+	// aborts, like a real fetch. 15 attempts without a deadline would hold
+	// startup for ~11 s.
+	globalThis.fetch = (_url, opts) =>
+		new Promise((_resolve, reject) => {
+			opts?.signal?.addEventListener("abort", () => reject(new Error("aborted")));
+		});
+	try {
+		const started = Date.now();
+		const ready = await probeWarp("http://warp.test/health", 15, 700);
+		const elapsed = Date.now() - started;
+		assert.equal(ready, false);
+		assert.ok(elapsed < 2500, `the deadline must bound a hung endpoint (took ${elapsed}ms)`);
+	} finally {
+		globalThis.fetch = realFetch;
+	}
+});

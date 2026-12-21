@@ -16,7 +16,7 @@ import { EventEmitter } from "node:events";
 import { Readable } from "node:stream";
 import test from "node:test";
 
-import { forward, relayCatalog, warpStateForTests } from "../relay.mjs";
+import { forward, handle, relayCatalog, warpStateForTests } from "../relay.mjs";
 
 // ---------------------------------------------------------------------------
 // Harness
@@ -460,22 +460,21 @@ test("forward: a catalog that settles after the deadline changes nothing (S4)", 
 // ---------------------------------------------------------------------------
 
 /** A catalog read that never answers on its own, and records the signal it was
- *  handed plus the abort it observed. A stub that settles on abort is closer to
- *  a real `fetch`, which rejects the abandoned request with an AbortError.
- *
- *  It answers with the REAL catalog on abort on purpose: if an aborted read
- *  could ever be applied, this gif would be refused and the fail-open assertion
- *  below would say so. */
+ *  handed plus the abort it observed. A stub that REJECTS on abort is closer to
+ *  a real `fetch`, which rejects the abandoned request with an AbortError —
+ *  resolving here would leave the AbortError path never exercised. */
 function stalledCatalog() {
 	const reads = [];
 	const read = (call) => {
 		const entry = { signal: call.signal, aborts: 0, abortedAt: undefined };
 		reads.push(entry);
-		return new Promise((resolve) => {
+		return new Promise((_resolve, reject) => {
 			call.signal?.addEventListener("abort", () => {
 				entry.aborts += 1;
 				entry.abortedAt = Date.now();
-				resolve(sseJson(upstreamCatalog()));
+				const err = new Error("The operation was aborted.");
+				err.name = "AbortError";
+				reject(err);
 			});
 		});
 	};
@@ -623,6 +622,17 @@ test("forward: an expired catalog check increments the counter by exactly one (S
 			expiredChecks(),
 			before + 1,
 			"one request that outlived the deadline is one expired check, counted in relay state",
+		);
+
+		// Advisory: the counter is a claim about /health, so prove it through a
+		// real /health request, not only through the test helper.
+		const health = fakeRelayRes();
+		await handle({ method: "GET", url: "/health", headers: {}, on() {} }, health, CONFIG);
+		assert.equal(health.status, 200, "the diagnostic endpoint answers 200");
+		assert.equal(
+			health.json().imageMimeChecksExpired,
+			before + 1,
+			"the expiry counter is published on a real /health response, not only to a test helper",
 		);
 	} finally {
 		upstream.restore();
