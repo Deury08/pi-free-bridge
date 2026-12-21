@@ -460,22 +460,21 @@ test("forward: a catalog that settles after the deadline changes nothing (S4)", 
 // ---------------------------------------------------------------------------
 
 /** A catalog read that never answers on its own, and records the signal it was
- *  handed plus the abort it observed. A stub that settles on abort is closer to
- *  a real `fetch`, which rejects the abandoned request with an AbortError.
- *
- *  It answers with the REAL catalog on abort on purpose: if an aborted read
- *  could ever be applied, this gif would be refused and the fail-open assertion
- *  below would say so. */
+ *  handed plus the abort it observed. A stub that REJECTS on abort is closer to
+ *  a real `fetch`, which rejects the abandoned request with an AbortError —
+ *  resolving here would leave the AbortError path never exercised. */
 function stalledCatalog() {
 	const reads = [];
 	const read = (call) => {
 		const entry = { signal: call.signal, aborts: 0, abortedAt: undefined };
 		reads.push(entry);
-		return new Promise((resolve) => {
+		return new Promise((_resolve, reject) => {
 			call.signal?.addEventListener("abort", () => {
 				entry.aborts += 1;
 				entry.abortedAt = Date.now();
-				resolve(sseJson(upstreamCatalog()));
+				const err = new Error("The operation was aborted.");
+				err.name = "AbortError";
+				reject(err);
 			});
 		});
 	};

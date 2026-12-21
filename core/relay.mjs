@@ -1156,29 +1156,55 @@ export function resolveWarpTarget(configPath = warpConfigPath()) {
  *
  *  A body that does not declare it is evidence of nothing: a response is then
  *  all there is to go on, and demanding the field would turn a compatible proxy
- *  into "WARP is down" and move every user to local egress. */
+ *  into "WARP is down" and move every user to local egress.
+ *
+ *  Three states, and the third one is the point:
+ *   - a recognisable numeric 0  -> NOT ready (false)
+ *   - a numeric > 0             -> ready (true)
+ *   - anything else             -> NO VERDICT (true): a missing field, a
+ *     non-numeric value ("unknown", true, null) or a body that is truncated or
+ *     unparseable. Failing toward silence is survivable — traffic tries the
+ *     route; failing toward refusal is an outage — a compatible proxy becomes
+ *     "WARP is down" and every user moves to local egress. */
 async function warpAdmitsTraffic(res) {
 	try {
 		const body = await res.json();
-		if (body && typeof body === "object" && "active" in body) return Number(body.active) > 0;
+		if (body && typeof body === "object" && "active" in body) {
+			const raw = body.active;
+			const numeric = typeof raw === "number" ? raw : typeof raw === "string" && raw.trim() !== "" ? Number(raw) : NaN;
+			if (Number.isFinite(numeric)) return numeric > 0;
+			// Non-numeric: no numeric verdict, same as an absent field.
+		}
 	} catch {
-		// Not JSON, or no body to read: no readiness field, no verdict.
+		// Not JSON, or no body to read (truncated/unparseable): no readiness field, no verdict.
 	}
 	return true;
 }
 
+/** Total wall-clock budget for the readiness probe. Attempts count retries;
+ *  without a deadline a hung `/health` (a socket that accepts and never
+ *  answers) holds startup for attempts × (timeout + pause) ≈ 11 s. */
+export const WARP_READY_TOTAL_MS = 5000;
+
 /** Probe a WARP health endpoint. Never throws.
  *  Ready means the endpoint answers AND its tunnel admits traffic.
  *  @returns {Promise<boolean>} */
-export async function probeWarp(healthUrl, attempts) {
+export async function probeWarp(healthUrl, attempts, totalMs = WARP_READY_TOTAL_MS) {
+	const deadline = Date.now() + totalMs;
 	for (let i = 0; i < attempts; i++) {
+		const remaining = deadline - Date.now();
+		if (remaining <= 0) break;
 		try {
-			const res = await fetch(healthUrl, { signal: AbortSignal.timeout(750) });
+			const res = await fetch(healthUrl, { signal: AbortSignal.timeout(Math.max(1, Math.min(750, remaining))) });
 			if (res.ok && (await warpAdmitsTraffic(res))) return true;
 		} catch {
 			// not up yet
 		}
-		if (i + 1 < attempts) await new Promise((r) => setTimeout(r, 300));
+		if (i + 1 < attempts) {
+			const wait = Math.min(300, deadline - Date.now());
+			if (wait <= 0) break;
+			await new Promise((r) => setTimeout(r, wait));
+		}
 	}
 	return false;
 }
