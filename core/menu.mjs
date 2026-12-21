@@ -6,16 +6,33 @@
 // actions exist, what they are called, and what each one reports; it does not
 // know how a host draws a list.
 //
-// What is deliberately absent: installing or updating binaries. In a container
-// the binary is the image, and on a host that is Pi's job — the only surface
-// that asks before touching a running proxy. Everything here is read-only except
-// recycling WARP and choosing a mode, and both answer with what the relay said.
+// The install/update rows carry the same confirmation discipline Pi's menu has:
+// nothing is downloaded, materialized or replaced until the owner picks the
+// action, and every outcome — including "no Bun and no binary to run it" — comes
+// back as a result, never an exception. Everything else is read-only or writes
+// one key of the shared configuration, and both answer with what the relay said.
 import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { API_KEY, RELAY_PORT, recycleWarp, relayBaseUrl, relayStatus } from "./control.mjs";
 import { WARP_MODES, normalizeWarpMode } from "./relay.mjs";
 
-/** The actions any host may offer, in the order they make sense to a human. */
-export const ACTION_IDS = ["status", "recycle-warp", "set-warp-mode", "set-warp-exit-mode", "diagnose"];
+/** The actions any host may offer, in the order they make sense to a human.
+ *  The eight Pi rows are all here (`install-relay`, `status`, `set-warp-mode`,
+ *  `install-warp`, `recycle-warp`, `set-wire-mode`, `models`, `refresh-session`),
+ *  plus the two this model already had that Pi does not: `set-warp-exit-mode`
+ *  and `diagnose`. */
+export const ACTION_IDS = [
+	"install-relay",
+	"status",
+	"diagnose",
+	"set-warp-mode",
+	"set-warp-exit-mode",
+	"install-warp",
+	"recycle-warp",
+	"set-wire-mode",
+	"models",
+	"refresh-session",
+];
 
 /** Which WARP exit serves a request (exit-selection-modes). Two different keys,
  *  and confusing them is a defect: `warpMode` is *whether* WARP is used
@@ -41,6 +58,22 @@ export function normalizeWarpExitMode(value) {
 	return WARP_EXIT_MODES.includes(mode) ? mode : undefined;
 }
 
+/** The two upstream wire protocols. `v1` is the header set every shipped
+ *  install already sends; `v2` adds the session-affinity and client headers. */
+export const WIRE_MODES = ["v1", "v2"];
+
+/** @returns {string | undefined} the normalized value, or undefined. */
+export function normalizeWireMode(value) {
+	const mode = String(value ?? "").trim().toLowerCase();
+	return WIRE_MODES.includes(mode) ? mode : undefined;
+}
+
+/** What each wire protocol means, in the words Pi's own menu uses. */
+const WIRE_MODE_LABELS = {
+	v1: "v1 — los cinco headers de siempre (por defecto)",
+	v2: "v2 — agrega x-session-affinity, X-Session-Id, x-opencode-client",
+};
+
 /** What the configuration selects, and whether it selected anything at all.
  *  "Never chose" and "chose default" both render `default`, and a reader is
  *  still entitled to tell them apart. */
@@ -61,17 +94,24 @@ export function resolveWarpExitMode(config) {
 export function menuActions() {
 	return [
 		{
+			id: "install-relay",
+			label: "Instalar / actualizar relay",
+			description: "Deja el relay.mjs de este paquete en el directorio compartido",
+			kind: "action",
+			confirm:
+				"¿Instalar o actualizar el relay ahora? Se reemplaza el relay.mjs compartido; el relay que ya corre sigue con el suyo hasta el próximo arranque.",
+		},
+		{
 			id: "status",
 			label: "Estado del puente",
 			description: "Relay, WARP y egress, ahora mismo",
 			kind: "info",
 		},
 		{
-			id: "recycle-warp",
-			label: "Reciclar WARP",
-			description: "Pedir una dirección nueva cuando algo se traba",
-			kind: "action",
-			confirm: "¿Reciclar WARP ahora? Las llamadas en curso pueden cortarse.",
+			id: "diagnose",
+			label: "Diagnóstico",
+			description: "Todo lo necesario para pegar en un issue",
+			kind: "info",
 		},
 		{
 			id: "set-warp-mode",
@@ -102,17 +142,62 @@ export function menuActions() {
 			currentValue: storedWarpExitMode,
 		},
 		{
-			id: "diagnose",
-			label: "Diagnóstico",
-			description: "Todo lo necesario para pegar en un issue",
+			id: "install-warp",
+			label: "Instalar / actualizar WARP",
+			description: "Descarga y verifica la última versión de warp-minimal",
+			kind: "action",
+			confirm:
+				"¿Instalar o actualizar WARP ahora? Se descarga warp-minimal desde su última release y se verifica su sha256.",
+		},
+		{
+			id: "recycle-warp",
+			label: "Reciclar WARP",
+			description: "Pedir una dirección nueva cuando algo se traba",
+			kind: "action",
+			confirm: "¿Reciclar WARP ahora? Las llamadas en curso pueden cortarse.",
+		},
+		{
+			id: "set-wire-mode",
+			label: "Protocolo",
+			description: "v1 o v2; qué headers viajan al upstream. Se aplica en la próxima petición",
+			kind: "choice",
+			field: "wireMode",
+			choices: WIRE_MODES.map((mode) => ({ value: mode, label: WIRE_MODE_LABELS[mode] })),
+			// Same reason as `set-warp-mode`: a RELAY_WIRE_MODE env override outranks
+			// the file, so reading only the file would lie about the mode in force.
+		},
+		{
+			id: "models",
+			label: "Modelos",
+			description: "Los modelos gratis que publica el catálogo del relay",
 			kind: "info",
+		},
+		{
+			id: "refresh-session",
+			label: "Refrescar sesión",
+			description: "Vuelve a leer el catálogo del relay y lo republica en la sesión",
+			kind: "action",
 		},
 	];
 }
 
-/** Sections, so a host with sectors can show them the way Pi does. */
+/** Sections, so a host with sectors can show them the way Pi does: the two
+ *  binaries first, the wire protocol on its own, and everything about models is
+ *  the session's business. Every action appears in exactly one sector, in the
+ *  same order as `ACTION_IDS`. */
 export function menuSections() {
-	return [{ id: "bridge", label: "Puente", items: menuActions() }];
+	const byId = new Map(menuActions().map((action) => [action.id, action]));
+	const items = (ids) => ids.map((id) => byId.get(id)).filter(Boolean);
+	return [
+		{ id: "relay", label: "Relay", items: items(["install-relay", "status", "diagnose"]) },
+		{
+			id: "warp",
+			label: "WARP",
+			items: items(["set-warp-mode", "set-warp-exit-mode", "install-warp", "recycle-warp"]),
+		},
+		{ id: "red", label: "Red", items: items(["set-wire-mode"]) },
+		{ id: "sesion", label: "Sesión", items: items(["models", "refresh-session"]) },
+	];
 }
 
 /** The action with that id, or undefined. A host asking for an id it did not get
@@ -173,21 +258,101 @@ async function readCurrentValue(action, deps) {
  * talk to the outside: `status` (relay health), `recycle` (the relay's recycle
  * route) and `config` (`{ read, write }` over the bridge configuration).
  */
+/** A refusal for an action whose injected collaborator was not handed over.
+ *  Silence toward the outside and a sentence toward the human: nothing ran. */
+function missingDependency(id, name) {
+	return {
+		ok: false,
+		title: "Acción no disponible",
+		lines: [`Falta la dependencia «${name}» para «${id}»; nada cambió.`],
+	};
+}
+
+/**
+ * Run one action and return `{ ok, title, lines, value? }`.
+ *
+ * `deps` exists so a host — and the tests — can substitute the things that talk
+ * to the outside: `status` (relay health), `recycle` (the relay's recycle route),
+ * `config` (`{ read, write }` over the bridge configuration), `catalog` (the
+ * relay's model list), `refresh` (re-reading that list for the session),
+ * `materialize` (`core/relay-install.mjs`'s script materialization), `runtime`
+ * (whether Bun or a compiled binary can run the relay) and `warpInstall` (the
+ * warp-minimal install).
+ *
+ * A host that passes `deps` is saying which collaborators it has: a missing one
+ * is refused with a sentence instead of being replaced by a real one, so a test
+ * never touches the network and a host never installs something by accident. A
+ * host that passes no `deps` at all is the real one and gets the real ones.
+ * Nothing here throws: every failure comes back as an object a toast can show.
+ */
 export async function runMenuAction(id, options = {}) {
 	const action = menuAction(id);
 	if (!action) return { ok: false, title: "Acción desconocida", lines: [`No existe «${id}».`] };
 
-	const deps = {
-		status: options.deps?.status ?? (async () => relayStatus()),
-		recycle: options.deps?.recycle ?? (async () => recycleWarp()),
-		config: options.deps?.config ?? defaultConfigDeps(),
+	const injected = options.deps !== undefined && options.deps !== null;
+	const collaborator = (name, fallback) => {
+		if (!injected) return fallback;
+		const value = options.deps[name];
+		return value === undefined || value === null ? undefined : value;
 	};
 
-	if (id === "status") return describeStatus(await deps.status());
-	if (id === "diagnose") return describeDiagnosis(await deps.status(), deps.config);
-	if (id === "recycle-warp") return describeRecycle(await deps.recycle());
-	if (id === "set-warp-mode") return applyWarpMode(options.value, deps.config);
-	if (id === "set-warp-exit-mode") return applyWarpExitMode(options.value, deps.config);
+	const status = collaborator("status", async () => relayStatus());
+	const recycle = collaborator("recycle", async () => recycleWarp());
+	const config = collaborator("config", defaultConfigDeps());
+	const catalog = collaborator("catalog", defaultCatalog);
+	const refresh = collaborator("refresh", defaultRefresh);
+	const materialize = collaborator("materialize", defaultMaterializeRelay);
+	const runtime = collaborator("runtime", defaultRelayRuntime);
+	const warpInstall = collaborator("warpInstall", defaultWarpInstall);
+
+	try {
+		if (id === "status") {
+			if (typeof status !== "function") return missingDependency(id, "status");
+			return describeStatus(await status());
+		}
+		if (id === "diagnose") {
+			if (typeof status !== "function") return missingDependency(id, "status");
+			if (!config || typeof config.where !== "function") return missingDependency(id, "config");
+			return await describeDiagnosis(await status(), config);
+		}
+		if (id === "recycle-warp") {
+			if (typeof recycle !== "function") return missingDependency(id, "recycle");
+			return describeRecycle(await recycle());
+		}
+		if (id === "set-warp-mode") {
+			if (!config || typeof config.write !== "function") return missingDependency(id, "config");
+			return await applyWarpMode(options.value, config);
+		}
+		if (id === "set-warp-exit-mode") {
+			if (!config || typeof config.write !== "function") return missingDependency(id, "config");
+			return await applyWarpExitMode(options.value, config);
+		}
+		if (id === "set-wire-mode") {
+			if (!config || typeof config.write !== "function") return missingDependency(id, "config");
+			return await applyWireMode(options.value, config);
+		}
+		if (id === "models") {
+			if (typeof catalog !== "function") return missingDependency(id, "catalog");
+			return describeModels(await catalog());
+		}
+		if (id === "refresh-session") {
+			if (typeof refresh !== "function") return missingDependency(id, "refresh");
+			return describeRefresh(await refresh());
+		}
+		if (id === "install-relay") {
+			if (typeof materialize !== "function") return missingDependency(id, "materialize");
+			if (typeof runtime !== "function") return missingDependency(id, "runtime");
+			return await installRelay(materialize, runtime);
+		}
+		if (id === "install-warp") {
+			if (typeof warpInstall !== "function") return missingDependency(id, "warpInstall");
+			return await installWarp(warpInstall);
+		}
+	} catch (err) {
+		// A collaborator that threw is reported, never propagated: a host must
+		// still be able to draw its toast.
+		return { ok: false, title: "La acción falló", lines: [err?.message ?? String(err)] };
+	}
 
 	return { ok: false, title: "Acción sin implementar", lines: [`«${id}» no tiene implementación.`] };
 }
@@ -271,6 +436,158 @@ async function applyWarpExitMode(value, config) {
 	};
 }
 
+/** Writes the one key the relay reads, through the one writer. The relay
+ *  re-reads the wire mode on every request, so this needs no restart. */
+async function applyWireMode(value, config) {
+	const mode = normalizeWireMode(value);
+	if (!mode) {
+		return {
+			ok: false,
+			title: "Protocolo inválido",
+			lines: [`«${value}» no es un protocolo. Los válidos son ${WIRE_MODES.join(", ")}. Nada cambió.`],
+		};
+	}
+	const written = await config.write({ wireMode: mode });
+	if (!written) {
+		return { ok: false, title: "No se pudo guardar", lines: ["La configuración no se pudo escribir."] };
+	}
+	return {
+		ok: true,
+		title: `Protocolo: ${mode}`,
+		lines: ["Guardado. Se aplica en la próxima petición, sin reiniciar el relay."],
+	};
+}
+
+/** The catalog the relay publishes, listed one model per line. An unavailable
+ *  catalog repeats what the relay (or the route) said, verbatim. */
+function describeModels(catalog) {
+	if (!catalog || typeof catalog !== "object") {
+		return { ok: false, title: "Catálogo no disponible", lines: ["El relay no devolvió un catálogo."] };
+	}
+	if (catalog.unavailable) {
+		return { ok: false, title: "Catálogo no disponible", lines: [String(catalog.unavailable)] };
+	}
+	const models = Array.isArray(catalog.models) ? catalog.models : [];
+	if (models.length === 0) {
+		return {
+			ok: true,
+			title: "Modelos",
+			lines: [`El relay respondió sin modelos gratis (${catalog.source ?? "sin origen"}).`],
+		};
+	}
+	return {
+		ok: true,
+		title: `Modelos (${models.length})`,
+		lines: models.map((model) => String(model?.id ?? model)),
+	};
+}
+
+/** Re-reads the catalog for the session. A failure keeps the list that is in
+ *  force and says so; it never claims a refresh that did not happen. */
+function describeRefresh(catalog) {
+	if (!catalog || typeof catalog !== "object") {
+		return {
+			ok: false,
+			title: "No se pudo refrescar",
+			lines: ["El relay no devolvió un catálogo; se mantiene la lista actual."],
+		};
+	}
+	if (catalog.unavailable) {
+		return {
+			ok: false,
+			title: "No se pudo refrescar",
+			lines: [`Catálogo no disponible: ${catalog.unavailable}. Se mantiene la lista actual.`],
+		};
+	}
+	const models = Array.isArray(catalog.models) ? catalog.models : [];
+	if (models.length === 0) {
+		return {
+			ok: false,
+			title: "No se pudo refrescar",
+			lines: [
+				`El servicio respondió sin modelos gratis (${catalog.source ?? "sin origen"}). Se mantiene la lista actual.`,
+			],
+		};
+	}
+	return {
+		ok: true,
+		title: `Sesión refrescada: ${models.length} modelos`,
+		lines: [models.map((model) => String(model?.id ?? model)).join(", ")],
+	};
+}
+
+/** Materializes the packaged relay.mjs and reports what the installer said.
+ *  A machine with neither Bun nor a compiled binary gets the honest sentence:
+ *  the script is in place, but there is nothing to run it with yet. */
+async function installRelay(materialize, runtime) {
+	const outcome = await materialize();
+	if (!outcome || typeof outcome !== "object") {
+		return { ok: false, title: "No se pudo instalar el relay", lines: ["La instalación no devolvió resultado; nada cambió."] };
+	}
+	const path = outcome.path ?? "el directorio compartido";
+	if (outcome.status === "failed") {
+		return {
+			ok: false,
+			title: "No se pudo instalar el relay",
+			lines: [String(outcome.reason ?? "la instalación no informó un motivo")],
+		};
+	}
+	const lines = [
+		outcome.status === "copied"
+			? `Relay instalado en ${path}.`
+			: outcome.status === "replaced"
+				? `Relay actualizado en ${path}.`
+				: outcome.status === "unchanged"
+					? `El relay de ${path} ya estaba al día; nada cambió.`
+					: `El relay quedó en ${path}.`,
+	];
+
+	const where = await runtime();
+	const bunReady = Boolean(where?.bunReady);
+	const binaryPresent = Boolean(where?.binaryPresent);
+	if (!bunReady && !binaryPresent) {
+		lines.push("No hay Bun ni un binario del relay: el script está, pero no hay con qué ejecutarlo.");
+		return { ok: false, title: "Relay instalado, pero no se puede ejecutar", lines };
+	}
+	lines.push(bunReady ? "Se ejecuta con Bun." : "Se ejecuta con el binario publicado.");
+	return {
+		ok: true,
+		title: outcome.status === "replaced" ? "Relay actualizado" : "Relay instalado",
+		lines,
+	};
+}
+
+/** Installs or updates warp-minimal through the injected installer and repeats
+ *  its own words on failure. */
+async function installWarp(warpInstall) {
+	const result = await warpInstall();
+	if (!result || typeof result !== "object") {
+		return { ok: false, title: "No se pudo instalar WARP", lines: ["La instalación no devolvió resultado; nada cambió."] };
+	}
+	if (result.status === "installed" || result.status === "updated") {
+		return {
+			ok: true,
+			title: "WARP instalado",
+			lines: [
+				result.path ? `warp-minimal quedó en ${result.path}.` : "warp-minimal quedó instalado.",
+				...(result.tag ? [`Versión: ${result.tag}.`] : []),
+			],
+		};
+	}
+	if (result.status === "unchanged" || result.status === "up-to-date" || result.status === "same-build") {
+		return {
+			ok: true,
+			title: "WARP al día",
+			lines: [String(result.reason ?? "El binario instalado ya es el publicado; nada cambió.")],
+		};
+	}
+	return {
+		ok: false,
+		title: "No se pudo instalar WARP",
+		lines: [String(result.reason ?? "la instalación no informó un motivo")],
+	};
+}
+
 async function describeDiagnosis(status, config) {
 	const where = await config.where();
 	const lines = [
@@ -321,4 +638,48 @@ function defaultConfigDeps() {
 			}
 		},
 	};
+}
+
+/** The real catalog read, imported lazily so `core/panel.mjs` (which imports this
+ *  module from inside the relay) does not drag a network call into its load. */
+async function defaultCatalog() {
+	const relay = await import("./relay.mjs");
+	return relay.fetchRelayCatalog(AbortSignal.timeout(8000));
+}
+
+/** Refreshing the session re-reads the same catalog: one door to the relay. */
+async function defaultRefresh() {
+	return defaultCatalog();
+}
+
+/** The packaged relay.mjs into the shared home, through the one installer. */
+async function defaultMaterializeRelay() {
+	const install = await import("./relay-install.mjs");
+	return install.materializeRelayScript();
+}
+
+/** Is there something that can run the relay: Bun or a compiled binary? Same
+ *  order the relay spawn applies, so the menu reports what start would see. */
+async function defaultRelayRuntime() {
+	const relay = await import("./relay.mjs");
+	const configured = relay.readBridgeConfig().relayBin?.trim();
+	const relayDir = relay.resolveRelayInstallDir();
+	const binaryPresent =
+		(Boolean(configured) && !relay.isVersionedRelayBinName(configured) && existsSync(configured)) ||
+		Object.values(relay.RELAY_ASSETS).some((name) => existsSync(join(relayDir, name)));
+	return { bunReady: relay.resolveBunPath() !== undefined, binaryPresent };
+}
+
+/** Download, verify and place warp-minimal, using the core's own installer. */
+async function defaultWarpInstall() {
+	const warp = await import("./warp.mjs");
+	const asset = await warp.findWarpAsset();
+	if (!asset) {
+		return { status: "failed", reason: "no se pudo leer la última release de warp-minimal; nada cambió" };
+	}
+	const installed = await warp.installWarpBinary(asset, undefined);
+	if (!installed) {
+		return { status: "failed", reason: `la descarga o la verificación de ${asset.tag} falló; nada cambió` };
+	}
+	return { status: "installed", path: installed, tag: asset.tag };
 }

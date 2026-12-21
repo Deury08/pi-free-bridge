@@ -52,16 +52,26 @@ test("every action the menu offers can actually be run", async () => {
 		assert.deepEqual(menuAction(action.id), action, `${action.id} is findable by id`);
 	}
 	// A host that offers a list must not offer an action that answers "unknown".
+	// Every action in the model is wired here, with one value for each choice.
+	const chosenValues = { "set-warp-mode": "auto", "set-warp-exit-mode": "fifo", "set-wire-mode": "v2" };
 	for (const id of ACTION_IDS) {
 		const result = await runMenuAction(id, {
-			value: "auto",
+			value: chosenValues[id],
 			deps: {
 				status: async () => healthy,
 				recycle: async () => ({ state: "recycled" }),
 				config: { write: async () => true, where: async () => ({}) },
+				catalog: async () => ({ models: [{ id: "modelo-a" }], source: "relay /models" }),
+				refresh: async () => ({ models: [{ id: "modelo-a" }], source: "relay /models" }),
+				materialize: async () => ({ status: "unchanged", path: "/tmp/x/relay.mjs" }),
+				runtime: async () => ({ bunReady: true, binaryPresent: false }),
+				warpInstall: async () => ({ status: "unchanged" }),
 			},
 		});
 		assert.notEqual(result.title, "Acción desconocida", `${id} is implemented`);
+		assert.notEqual(result.title, "Acción sin implementar", `${id} has a handler`);
+		assert.notEqual(result.title, "Acción no disponible", `${id} found its collaborators`);
+		assert.notEqual(result.title, "La acción falló", `${id} ran without throwing`);
 	}
 });
 
@@ -169,7 +179,7 @@ test("sections expose the same actions, so a sector-based host sees none missing
 });
 
 test("an unknown id is refused instead of guessed", async () => {
-	const result = await runMenuAction("install-relay");
+	const result = await runMenuAction("accion-que-no-existe");
 	assert.equal(result.ok, false);
 	assert.equal(result.title, "Acción desconocida");
 });
@@ -320,4 +330,271 @@ test("the exit mode lives in the bridge configuration and round-trips through it
 		assert.equal(shown.value, value, `the menu renders ${value} as the current one`);
 		assert.equal(shown.chosen, true, `a stored ${value} was chosen`);
 	}
+});
+
+// ---------------------------------------------------------------------------
+// Parity with Pi's menu: protocol, models, session refresh and the two installs
+// (S2, S3, S4, S6)
+// ---------------------------------------------------------------------------
+
+/** The eight rows Pi's `MENU_ITEMS` carries, verbatim from the owner's order. */
+const PI_ACTION_IDS = [
+	"install-relay",
+	"status",
+	"set-warp-mode",
+	"recycle-warp",
+	"set-wire-mode",
+	"models",
+	"refresh-session",
+	"install-warp",
+];
+
+test("every action Pi's menu has is offered here, grouped in four sectors", () => {
+	const offered = menuActions().map((action) => action.id);
+	for (const id of PI_ACTION_IDS) {
+		assert.ok(offered.includes(id), `${id} is in the shared model`);
+	}
+	const sections = menuSections();
+	assert.deepEqual(
+		sections.map((section) => section.label),
+		["Relay", "WARP", "Red", "Sesión"],
+		"the four sectors Pi shows, in the owner's order",
+	);
+	for (const section of sections) {
+		assert.ok(section.items.length > 0, `${section.label} is never an empty dead end`);
+	}
+	assert.deepEqual(
+		sections.flatMap((section) => section.items.map((item) => item.id)),
+		ACTION_IDS,
+		"every action lives in exactly one sector, in the model's order",
+	);
+});
+
+test("the protocol is a choice between v1 and v2 in the shared model", () => {
+	const action = menuAction("set-wire-mode");
+	assert.ok(action, "the protocol is offered where every other action is");
+	assert.equal(action.kind, "choice");
+	assert.equal(action.field, "wireMode", "the key the relay reads");
+	assert.deepEqual(action.choices.map((choice) => choice.value), ["v1", "v2"]);
+	const labels = action.choices.map((choice) => choice.label);
+	assert.equal(new Set(labels).size, labels.length, "no two values read the same");
+	for (const choice of action.choices) {
+		assert.ok(choice.label.length > choice.value.length, `${choice.value} is explained, not just named`);
+	}
+});
+
+test("a valid protocol is written under wireMode and applies on the next request", async () => {
+	for (const value of ["v1", "v2"]) {
+		const writes = [];
+		const result = await runMenuAction("set-wire-mode", {
+			value,
+			deps: { config: { write: async (patch) => (writes.push(patch), true) } },
+		});
+		assert.equal(result.ok, true, `${value} is a value a human can choose`);
+		assert.deepEqual(writes, [{ wireMode: value }], `${value} goes to the shared key and nowhere else`);
+		assert.match(result.lines.join("\n"), /sin reiniciar/, "and it takes effect without a restart");
+	}
+});
+
+test("an invented protocol is refused and nothing is written", async () => {
+	const writes = [];
+	const result = await runMenuAction("set-wire-mode", {
+		value: "v3",
+		deps: { config: { write: async (patch) => (writes.push(patch), true) } },
+	});
+	assert.equal(result.ok, false);
+	assert.equal(writes.length, 0, "an invalid value must not reach the configuration");
+	assert.match(result.lines.join("\n"), /v1, v2/, "and the answer lists what is valid");
+});
+
+test("a failed protocol write is reported as a failure", async () => {
+	const result = await runMenuAction("set-wire-mode", {
+		value: "v2",
+		deps: { config: { write: async () => false } },
+	});
+	assert.equal(result.ok, false);
+	assert.match(result.lines.join("\n"), /no se pudo escribir/i);
+});
+
+test("the protocol lives in the bridge configuration and round-trips through it", async () => {
+	mkdirSync(dirname(relay.BRIDGE_CONFIG_PATH()), { recursive: true });
+	assert.equal(relay.writeBridgeConfig({ warpExitMode: "fifo" }), true, "a neighbour key is stored");
+	for (const value of ["v2", "v1"]) {
+		const result = await runMenuAction("set-wire-mode", { value });
+		assert.equal(result.ok, true, `${value} is stored`);
+		const stored = relay.readBridgeConfig();
+		assert.equal(stored.wireMode, value, `${value} round-trips through the configuration`);
+		assert.equal(stored.warpExitMode, "fifo", "and a neighbour key is not clobbered");
+	}
+});
+
+test("models lists what the relay publishes, and repeats its refusal verbatim", async () => {
+	const action = menuAction("models");
+	assert.equal(action.kind, "info", "listing models asks nothing and changes nothing");
+
+	const listed = await runMenuAction("models", {
+		deps: {
+			catalog: async () => ({
+				models: [{ id: "modelo-a", name: "Modelo A" }, { id: "modelo-b" }],
+				source: "relay /models",
+			}),
+		},
+	});
+	assert.equal(listed.ok, true);
+	assert.match(listed.title, /2/, "the answer says how many there are");
+	assert.deepEqual(listed.lines, ["modelo-a", "modelo-b"]);
+
+	const refused = await runMenuAction("models", {
+		deps: {
+			catalog: async () => ({
+				models: [],
+				source: "relay /models",
+				unavailable: "relay /models -> HTTP 503",
+			}),
+		},
+	});
+	assert.equal(refused.ok, false);
+	assert.deepEqual(refused.lines, ["relay /models -> HTTP 503"], "the relay's own words");
+});
+
+test("refreshing the session re-reads the catalog and never claims a refresh that failed", async () => {
+	const action = menuAction("refresh-session");
+	assert.equal(action.kind, "action");
+
+	const refreshed = await runMenuAction("refresh-session", {
+		deps: {
+			refresh: async () => ({ models: [{ id: "modelo-a" }, { id: "modelo-b" }], source: "relay /models" }),
+		},
+	});
+	assert.equal(refreshed.ok, true);
+	assert.match(refreshed.title, /2/, "the session now has two models");
+	assert.match(refreshed.lines.join("\n"), /modelo-a/, "and names them");
+
+	const unavailable = await runMenuAction("refresh-session", {
+		deps: {
+			refresh: async () => ({
+				models: [],
+				source: "relay /models",
+				unavailable: "relay /models -> HTTP 503",
+			}),
+		},
+	});
+	assert.equal(unavailable.ok, false);
+	assert.match(unavailable.lines.join("\n"), /relay \/models -> HTTP 503/, "the relay's own reason");
+	assert.match(unavailable.lines.join("\n"), /se mantiene la lista actual/i, "and what stayed in force");
+
+	const empty = await runMenuAction("refresh-session", {
+		deps: { refresh: async () => ({ models: [], source: "relay /models" }) },
+	});
+	assert.equal(empty.ok, false, "an empty catalog is not a successful refresh");
+});
+
+test("install/update relay materializes the script and says what it did", async () => {
+	const action = menuAction("install-relay");
+	assert.equal(action.kind, "action");
+	assert.ok(action.confirm, "replacing the shared relay.mjs asks first");
+
+	const cases = [
+		["copied", /instalado/i],
+		["replaced", /actualizado/i],
+		["unchanged", /al día/i],
+	];
+	for (const [status, wording] of cases) {
+		const result = await runMenuAction("install-relay", {
+			deps: {
+				materialize: async () => ({ status, path: "/tmp/x/relay.mjs" }),
+				runtime: async () => ({ bunReady: true, binaryPresent: false }),
+			},
+		});
+		assert.equal(result.ok, true, `${status} is a clean outcome`);
+		assert.match(result.lines.join("\n"), /\/tmp\/x\/relay\.mjs/, "it names the file");
+		assert.match(result.lines.join("\n"), wording, `${status} is worded honestly`);
+	}
+
+	const failed = await runMenuAction("install-relay", {
+		deps: {
+			materialize: async () => ({
+				status: "failed",
+				path: "/tmp/x/relay.mjs",
+				reason: "the packaged relay.mjs is empty",
+			}),
+			runtime: async () => ({ bunReady: true, binaryPresent: false }),
+		},
+	});
+	assert.equal(failed.ok, false);
+	assert.deepEqual(failed.lines, ["the packaged relay.mjs is empty"], "the installer's own reason");
+});
+
+test("install/update relay reports cleanly when there is neither Bun nor a binary", async () => {
+	const result = await runMenuAction("install-relay", {
+		deps: {
+			materialize: async () => ({ status: "copied", path: "/tmp/x/relay.mjs" }),
+			runtime: async () => ({ bunReady: false, binaryPresent: false }),
+		},
+	});
+	assert.equal(result.ok, false, "a script nothing can run is not dressed as success");
+	assert.match(result.lines.join("\n"), /Bun/, "and it says what is missing");
+	assert.match(result.lines.join("\n"), /no hay con qué ejecutarlo/, "and what it left behind");
+});
+
+test("install/update WARP reports the install or repeats the failure verbatim", async () => {
+	const action = menuAction("install-warp");
+	assert.equal(action.kind, "action");
+	assert.ok(action.confirm, "replacing the proxy binary asks first");
+
+	const installed = await runMenuAction("install-warp", {
+		deps: {
+			warpInstall: async () => ({ status: "installed", path: "/tmp/x/warp-minimal", tag: "v0.4.0" }),
+		},
+	});
+	assert.equal(installed.ok, true);
+	assert.match(installed.lines.join("\n"), /\/tmp\/x\/warp-minimal/);
+	assert.match(installed.lines.join("\n"), /v0\.4\.0/);
+
+	const same = await runMenuAction("install-warp", {
+		deps: { warpInstall: async () => ({ status: "same-build", tag: "v0.4.0" }) },
+	});
+	assert.equal(same.ok, true, "the published build is already installed");
+	assert.match(same.title, /al día/i);
+
+	const failed = await runMenuAction("install-warp", {
+		deps: { warpInstall: async () => ({ status: "failed", reason: "warp-minimal checksum mismatch" }) },
+	});
+	assert.equal(failed.ok, false);
+	assert.deepEqual(failed.lines, ["warp-minimal checksum mismatch"], "the installer's own words");
+});
+
+test("each new action refuses cleanly when its dependency is absent", async () => {
+	const cases = [
+		["set-wire-mode", "config"],
+		["models", "catalog"],
+		["refresh-session", "refresh"],
+		["install-relay", "materialize"],
+		["install-warp", "warpInstall"],
+	];
+	for (const [id, dependency] of cases) {
+		const result = await runMenuAction(id, { value: "v2", deps: {} });
+		assert.equal(result.ok, false, `${id} fails toward silence`);
+		assert.equal(result.title, "Acción no disponible");
+		assert.match(result.lines.join("\n"), new RegExp(dependency), `${id} names the collaborator it lacks`);
+	}
+
+	const noRuntime = await runMenuAction("install-relay", {
+		deps: { materialize: async () => ({ status: "copied", path: "/tmp/x/relay.mjs" }) },
+	});
+	assert.equal(noRuntime.ok, false, "a materialized script nobody can run is still refused honestly");
+	assert.equal(noRuntime.title, "Acción no disponible");
+	assert.match(noRuntime.lines.join("\n"), /runtime/);
+});
+
+test("a dependency that throws is reported, never propagated", async () => {
+	const result = await runMenuAction("models", {
+		deps: {
+			catalog: async () => {
+				throw new Error("socket hang up");
+			},
+		},
+	});
+	assert.equal(result.ok, false);
+	assert.deepEqual(result.lines, ["socket hang up"]);
 });
