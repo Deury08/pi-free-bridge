@@ -16,7 +16,7 @@ import { EventEmitter } from "node:events";
 import { Readable } from "node:stream";
 import test from "node:test";
 
-import { forward, relayCatalog, warpStateForTests } from "../relay.mjs";
+import { forward, handle, relayCatalog, warpStateForTests } from "../relay.mjs";
 
 // ---------------------------------------------------------------------------
 // Harness
@@ -622,6 +622,17 @@ test("forward: an expired catalog check increments the counter by exactly one (S
 			expiredChecks(),
 			before + 1,
 			"one request that outlived the deadline is one expired check, counted in relay state",
+		);
+
+		// Advisory: the counter is a claim about /health, so prove it through a
+		// real /health request, not only through the test helper.
+		const health = fakeRelayRes();
+		await handle({ method: "GET", url: "/health", headers: {}, on() {} }, health, CONFIG);
+		assert.equal(health.status, 200, "the diagnostic endpoint answers 200");
+		assert.equal(
+			health.json().imageMimeChecksExpired,
+			before + 1,
+			"the expiry counter is published on a real /health response, not only to a test helper",
 		);
 	} finally {
 		upstream.restore();
