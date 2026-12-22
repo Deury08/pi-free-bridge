@@ -832,6 +832,11 @@ function refreshWarpExitMode(config) {
 	config.warpExitMode = fileMode;
 }
 
+/** Largest count the panel accepts for the exit cap or the proxy pool: a typo
+ *  must not turn into thousands of tunnels. Reads of a file value are not
+ *  clamped — a value outside the bound simply fails the write that set it. */
+export const MAX_WARP_TUNING_VALUE = 64;
+
 /** S2 (panel-vivo): how many exits of the proxy pool the relay may use. A whole
  *  count of at least one, or undefined meaning "no cap" (today's rule). */
 export function normalizeWarpMaxExits(value) {
@@ -882,8 +887,12 @@ export function readWarpPoolSize(path = warpConfigPath()) {
  *  starts or restarts. Atomic temp + rename. */
 export function writeWarpPoolSize(size, path = warpConfigPath()) {
 	const chosen = normalizeWarpMaxExits(size);
-	if (!chosen) {
-		return { ok: false, title: "Tamaño de pool inválido", lines: ["Tiene que ser un entero mayor o igual a 1."] };
+	if (!chosen || chosen > MAX_WARP_TUNING_VALUE) {
+		return {
+			ok: false,
+			title: "Tamaño de pool inválido",
+			lines: [`Tiene que ser un entero entre 1 y ${MAX_WARP_TUNING_VALUE}. Nada cambió.`],
+		};
 	}
 	let current = {};
 	try {
@@ -897,7 +906,7 @@ export function writeWarpPoolSize(size, path = warpConfigPath()) {
 	}
 	try {
 		mkdirSync(dirname(path), { recursive: true });
-		const temp = `${path}.panel-${process.pid}`;
+		const temp = `${path}.panel-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
 		writeFileSync(temp, `${JSON.stringify({ ...current, pool_size: chosen }, null, 2)}\n`);
 		renameSync(temp, path);
 		return { ok: true, title: `Pool del proxy WARP en ${chosen}`, lines: ["Se aplica cuando el proxy WARP reinicie (o arranque)."] };
@@ -5387,7 +5396,7 @@ export function panelDeps(config) {
 				const raw = readFileSync(config.warpConfigPath, "utf8");
 				const parsed = JSON.parse(raw.startsWith("\ufeff") ? raw.slice(1) : raw);
 				const next = { ...(parsed && typeof parsed === "object" ? parsed : {}), warpEnabled: mode };
-				const temp = `${config.warpConfigPath}.panel-${process.pid}`;
+				const temp = `${config.warpConfigPath}.panel-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
 				writeFileSync(temp, JSON.stringify(next, null, 2));
 				renameSync(temp, config.warpConfigPath);
 				refreshWarpMode(config);
@@ -5466,8 +5475,12 @@ export function panelDeps(config) {
 		// writeBridgeConfig, otherwise a direct atomic merge of the target file.
 		setMaxExits: async (value) => {
 			const chosen = normalizeWarpMaxExits(value);
-			if (!chosen) {
-				return { ok: false, title: "Límite de salidas inválido", lines: ["Tiene que ser un entero mayor o igual a 1."] };
+			if (!chosen || chosen > MAX_WARP_TUNING_VALUE) {
+				return {
+					ok: false,
+					title: "Límite de salidas inválido",
+					lines: [`Tiene que ser un entero entre 1 y ${MAX_WARP_TUNING_VALUE}. Nada cambió.`],
+				};
 			}
 			if (!config.warpConfigPath) {
 				return { ok: false, title: "No hay configuración que escribir", lines: ["El relay no recibió RELAY_CONFIG_PATH."] };

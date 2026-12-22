@@ -90,3 +90,53 @@ test("S2: POST /panel/pool-size validates before writing and reports the restart
 	const unwired = await panel.handlePanel({ method: "POST", pathname: "/panel/pool-size", body: { size: "4" } }, {});
 	assert.equal(unwired.status, 503);
 });
+
+test("S2: concurrent pool writes never lose the file or collide on the temp name", async () => {
+	const dir = scratch();
+	try {
+		const file = join(dir, "config.json");
+		writeFileSync(file, JSON.stringify({ listen: "127.0.0.1:8789", pool_size: 2 }));
+		const results = await Promise.all(
+			Array.from({ length: 20 }, (_, i) => relay.writeWarpPoolSize((i % 4) + 1, file)),
+		);
+		assert.equal(
+			results.filter((r) => r.ok).length,
+			20,
+			`every concurrent write succeeds: ${JSON.stringify(results.filter((r) => !r.ok))}`,
+		);
+		const parsed = JSON.parse(readFileSync(file, "utf8"));
+		assert.equal(parsed.listen, "127.0.0.1:8789", "other keys survive concurrent writes");
+		assert.ok(parsed.pool_size >= 1 && parsed.pool_size <= 4, "pool_size is one of the written values");
+		const { readdirSync } = await import("node:fs");
+		assert.deepEqual(
+			readdirSync(dir).filter((name) => name.includes(".panel-")),
+			[],
+			"no temp file is left behind",
+		);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("S2: pool size and exit cap refuse an absurd count instead of accepting anything positive", async () => {
+	const dir = scratch();
+	try {
+		const file = join(dir, "config.json");
+		writeFileSync(file, JSON.stringify({ listen: "127.0.0.1:8789", pool_size: 2 }));
+		const result = await relay.writeWarpPoolSize(10_000, file);
+		assert.equal(result.ok, false, "an unbounded pool is refused");
+		const res = await panel.handlePanel(
+			{ method: "POST", pathname: "/panel/pool-size", body: { size: "10000" } },
+			{ setPoolSize: async () => ({ ok: true, title: "ok", lines: [] }) },
+		);
+		assert.equal(res.status, 400, "the route refuses it before any writer");
+		const resMax = await panel.handlePanel(
+			{ method: "POST", pathname: "/panel/max-exits", body: { max: "10000" } },
+			{ setMaxExits: async () => ({ ok: true, title: "ok", lines: [] }) },
+		);
+		assert.equal(resMax.status, 400, "same bound for the exit cap");
+		assert.equal(relay.writeWarpPoolSize(64, file).ok, true, "a sane pool size is accepted");
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
