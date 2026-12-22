@@ -1,6 +1,6 @@
 {
 	"name": "opencode-free-bridge",
-	"version": "0.8.3",
+	"version": "0.8.4",
 	"private": false,
 	"type": "module",
 	"description": "opencode adapter for pi-free-bridge: registers the shared relay's free models and manages the relay.",
