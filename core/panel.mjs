@@ -80,6 +80,8 @@ th{color:var(--dim);font-weight:400;font-size:10px;letter-spacing:.9px;text-tran
 td.r{text-align:right}tr:last-child td{border-bottom:0}
 .t{font-size:10.5px;padding:1px 6px;border:1px solid var(--line);border-radius:3px;color:var(--muted)}
 .t.ok{color:#86efac;border-color:#1c6b3f}.t.w{color:#f3d67a;border-color:#4a3a08}.t.b{color:#fca5a5;border-color:#4a1a1a}
+.sub{border-top:1px solid var(--line2);padding-top:9px;display:grid;gap:6px}
+.sub h3{margin:0;font-size:10px;letter-spacing:.9px;text-transform:uppercase;color:var(--dim);font-weight:500}
 .status{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
 @media(max-width:1180px){.cols{grid-template-columns:1fr 1fr}}
 @media(max-width:760px){.cols{grid-template-columns:1fr}.bar>div{flex:1 1 45%}}
@@ -151,9 +153,59 @@ export function renderPanel(state = {}) {
 	// and a default is never shown as if the configuration had chosen it.
 	const exitModePublished = typeof warp.warpExitMode === "string" && warp.warpExitMode.trim() !== "";
 	const exitMode = normalizeWarpExitMode(warp.warpExitMode);
+	// S3/S4 (panel-vivo): the pool as the relay judges it, the ledger's live
+	// parks and the current egress. A relay that does not publish them says
+	// "sin datos"; it is never rendered as zero.
+	const exitRows = Array.isArray(state.exits) ? state.exits : null;
+	const parkedRows = Array.isArray(state.parked) ? state.parked : null;
+	const egress = state.egress && typeof state.egress === "object" ? state.egress : null;
+	const egressNow = egress && egress.now && typeof egress.now === "object" ? egress.now : null;
+	const egressNowBlock = egressNow
+		? `<div id="egress-now-body">${kv(
+				egressNow.kind === "warp"
+					? [
+							["salida actual", egressNow.exitId ?? "—"],
+							["IP", egressNow.ip ?? "—"],
+							["estado", egressNow.parked ? `parkeada ${humanWindow(egressNow.parkedForMs)}` : "disponible", egressNow.parked ? "warn" : "ok"],
+						]
+					: [
+							["egress actual", "local (IP de la máquina)"],
+							["estado", egressNow.parked ? `parkeada ${humanWindow(egressNow.parkedForMs)}` : "disponible", egressNow.parked ? "warn" : "ok"],
+						],
+			)}</div>`
+		: `<div id="egress-now-body"><p class="hint">sin datos</p></div>`;
+	const exitsBlock =
+		exitRows === null
+			? `<div id="exits-body"><p class="hint">sin datos</p></div>`
+			: exitRows.length === 0
+				? `<div id="exits-body"><p class="hint">sin datos</p></div>`
+				: `<div id="exits-body"><table>
+			<thead><tr><th scope="col">salida</th><th scope="col">estado</th><th scope="col">ip</th><th scope="col">usable</th><th scope="col">parqueada</th></tr></thead>
+			<tbody>${exitRows
+				.map((entry) => {
+					const parks = Array.isArray(entry?.parkedByModel) ? entry.parkedByModel : [];
+					const parkedText = Number(entry?.parkedForMs ?? 0) > 0 ? `sí · ${humanWindow(entry.parkedForMs)}` : "no";
+					const modelText = parks.length > 0 ? ` (${parks.map((m) => `${m.model} ${humanWindow(m.remainingMs)}`).join(" · ")})` : "";
+					return `<tr><td>${escapeHtml(entry?.id ?? "—")}</td><td>${escapeHtml(entry?.state ?? "—")}</td><td>${escapeHtml(entry?.ip ?? "—")}</td><td>${entry?.usable ? "sí" : "no"}</td><td>${escapeHtml(parkedText + modelText)}</td></tr>`;
+				})
+				.join("")}</tbody></table></div>`;
+	const parkedBlock =
+		parkedRows === null
+			? `<div id="parked-body"><p class="hint">sin datos</p></div>`
+			: parkedRows.length === 0
+				? `<div id="parked-body"><p class="hint">nada parqueado</p></div>`
+				: `<div id="parked-body"><table>
+			<thead><tr><th scope="col">egress</th><th scope="col">motivo</th><th scope="col">hits</th><th scope="col">ventana</th><th scope="col">por modelo</th></tr></thead>
+			<tbody>${parkedRows
+				.map((entry) => {
+					const models = Array.isArray(entry?.models) ? entry.models : [];
+					const modelText = models.length > 0 ? models.map((m) => `${m.model} (${humanWindow(m.remainingMs)})`).join(" · ") : "—";
+					return `<tr><td>${escapeHtml(entry?.egress ?? "—")}</td><td>${escapeHtml(entry?.reason ?? "—")}</td><td class="r">${escapeHtml(entry?.hits ?? "—")}</td><td class="r">${escapeHtml(humanWindow(entry?.remainingMs))}</td><td>${escapeHtml(modelText)}</td></tr>`;
+				})
+				.join("")}</tbody></table></div>`;
 
-	const instrument = (label, value, tone) =>
-		`<div><span class="k">${escapeHtml(label)}</span><span class="v${tone ? ` ${tone}` : ""}">${escapeHtml(value)}</span></div>`;
+	const instrument = (label, value, tone, id) =>
+		`<div><span class="k">${escapeHtml(label)}</span><span class="v${tone ? ` ${tone}` : ""}"${id ? ` id="${id}"` : ""}>${escapeHtml(value)}</span></div>`;
 
 	const gateNote = gate
 		? `<div class="note"><b>El egress local se quedó sin cuota.</b>
@@ -205,12 +257,12 @@ export function renderPanel(state = {}) {
 <p class="status" role="status" aria-live="polite" id="announcer"></p>
 
 <div class="bar" role="group" aria-label="Estado al instante">
-	${instrument("relay", `${relay.port ?? "—"} ${relay.ok ? "up" : "caído"}`, relay.ok ? "ok" : "bad")}
-	${instrument("warp", `${warp.port ?? "—"} · ${exits} ${exits === 1 ? "exit" : "exits"}`, exits > 0 ? "ok" : "bad")}
-	${instrument("modo", mode, "")}
-	${instrument("egress local", gate ? `parkeado ${humanWindow(parked)}` : "libre", gate ? "warn" : "ok")}
-	${instrument("modelos", String(models.length || "—"), "")}
-	${instrument("429", `${Number(warp.terminal429s ?? 0)} terminal${Number(warp.terminal429s ?? 0) === 1 ? "" : "es"}`, Number(warp.terminal429s ?? 0) > 0 ? "bad" : "ok")}
+	${instrument("relay", `${relay.port ?? "—"} ${relay.ok ? "up" : "caído"}`, relay.ok ? "ok" : "bad", "i-relay")}
+	${instrument("warp", `${warp.port ?? "—"} · ${exits} ${exits === 1 ? "exit" : "exits"}`, exits > 0 ? "ok" : "bad", "i-warp")}
+	${instrument("modo", mode, "", "i-mode")}
+	${instrument("egress local", gate ? `parkeado ${humanWindow(parked)}` : "libre", gate ? "warn" : "ok", "i-egress")}
+	${instrument("modelos", String(models.length || "—"), "", "i-models")}
+	${instrument("429", `${Number(warp.terminal429s ?? 0)} terminal${Number(warp.terminal429s ?? 0) === 1 ? "" : "es"}`, Number(warp.terminal429s ?? 0) > 0 ? "bad" : "ok", "i-429")}
 	<div class="grow"><span class="k">actualizado</span><span class="clock" id="clock">ahora</span></div>
 </div>
 
@@ -239,6 +291,18 @@ export function renderPanel(state = {}) {
 					<button class="bad" type="button" id="recycle">Reciclar WARP</button>
 				</div>
 				<p class="hint">Reciclar rota los exits y puede cortar llamadas en curso. Pide confirmación.</p>
+				<div class="sub">
+					<h3>Egress actual</h3>
+					${egressNowBlock}
+				</div>
+				<div class="sub">
+					<h3>Salidas</h3>
+					${exitsBlock}
+				</div>
+				<div class="sub">
+					<h3>Parqueadas</h3>
+					${parkedBlock}
+				</div>
 			</div>
 		</section>
 
@@ -331,7 +395,7 @@ export function renderPanel(state = {}) {
 		if (!chosen) return announce("Elegí un modo primero.");
 		const result = await post("${PANEL_PATH}/mode", { mode: chosen });
 		announce((result.title ?? "") + " " + (result.lines ?? []).join(" "));
-		if (result.ok) setTimeout(() => location.reload(), 900);
+		if (result.ok) setTimeout(refresh, 400);
 	});
 
 	let chosenExit = null;
@@ -351,7 +415,7 @@ export function renderPanel(state = {}) {
 		if (!chosenExit) return announce("Elegí un reparto de salidas primero.");
 		const result = await post("${PANEL_PATH}/exit-mode", { mode: chosenExit });
 		announce((result.title ?? "") + " " + (result.lines ?? []).join(" "));
-		if (result.ok) setTimeout(() => location.reload(), 900);
+		if (result.ok) setTimeout(refresh, 400);
 	});
 
 	document.getElementById("recycle").addEventListener("click", async (event) => {
@@ -365,22 +429,85 @@ export function renderPanel(state = {}) {
 		button.textContent = "Reciclando…";
 		const result = await post("${PANEL_PATH}/recycle");
 		announce((result.title ?? "") + " " + (result.lines ?? []).join(" "));
-		setTimeout(() => location.reload(), 900);
+		setTimeout(refresh, 400);
 	});
 
+	const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+	function winText(ms) {
+		const s = Math.max(0, Math.round(Number(ms ?? 0) / 1000));
+		if (s === 0) return "libre";
+		if (s < 60) return s + " s";
+		const h = Math.floor(s / 3600);
+		const m = Math.round((s % 3600) / 60);
+		return h > 0 ? h + " h " + m + " min" : m + " min";
+	}
+	function setVal(id, text, tone) {
+		const el = document.getElementById(id);
+		if (!el) return;
+		el.textContent = text;
+		el.className = "v" + (tone ? " " + tone : "");
+	}
+	function renderLive(state) {
+		const relay = state.relay ?? {};
+		const warp = state.warp ?? {};
+		const models = Array.isArray(state.models) ? state.models : [];
+		setVal("i-relay", (relay.port ?? "—") + " " + (relay.ok ? "up" : "caído"), relay.ok ? "ok" : "bad");
+		const exits = Number(warp.exitsUsable ?? 0);
+		setVal("i-warp", (warp.port ?? "—") + " · " + exits + (exits === 1 ? " exit" : " exits"), exits > 0 ? "ok" : "bad");
+		setVal("i-mode", warp.mode ?? "off", "");
+		const gate = relay.gate429 ?? null;
+		setVal("i-egress", gate ? "parkeado " + winText(relay.localParkedForMs ?? 0) : "libre", gate ? "warn" : "ok");
+		setVal("i-models", String(models.length || "—"), "");
+		const total = Number(warp.terminal429s ?? 0);
+		setVal("i-429", total + " terminal" + (total === 1 ? "" : "es"), total > 0 ? "bad" : "ok");
+		const now = state.egress && state.egress.now;
+		const nowBody = document.getElementById("egress-now-body");
+		if (nowBody) {
+			if (!now) nowBody.innerHTML = '<p class="hint">sin datos</p>';
+			else {
+				const parkedText = now.parked ? "parkeada " + winText(now.parkedForMs) : "disponible";
+				const rows = now.kind === "warp"
+					? [["salida actual", now.exitId ?? "—"], ["IP", now.ip ?? "—"], ["estado", parkedText]]
+					: [["egress actual", "local (IP de la máquina)"], ["estado", parkedText]];
+				nowBody.innerHTML = '<dl class="kv">' + rows.map(([k, v]) => "<dt>" + esc(k) + "</dt><dd>" + esc(v) + "</dd>").join("") + "</dl>";
+			}
+		}
+		const exitsBody = document.getElementById("exits-body");
+		if (exitsBody) {
+			if (!Array.isArray(state.exits) || state.exits.length === 0) exitsBody.innerHTML = '<p class="hint">sin datos</p>';
+			else exitsBody.innerHTML = "<table><thead><tr><th>salida</th><th>estado</th><th>ip</th><th>usable</th><th>parqueada</th></tr></thead><tbody>" + state.exits.map((entry) => {
+				const parks = Array.isArray(entry?.parkedByModel) ? entry.parkedByModel : [];
+				const parkedText = Number(entry?.parkedForMs ?? 0) > 0 ? "sí · " + winText(entry.parkedForMs) : "no";
+				const modelText = parks.length ? " (" + parks.map((m) => m.model + " " + winText(m.remainingMs)).join(" · ") + ")" : "";
+				return "<tr><td>" + esc(entry?.id ?? "—") + "</td><td>" + esc(entry?.state ?? "—") + "</td><td>" + esc(entry?.ip ?? "—") + "</td><td>" + (entry?.usable ? "sí" : "no") + "</td><td>" + esc(parkedText + modelText) + "</td></tr>";
+			}).join("") + "</tbody></table>";
+		}
+		const parkedBody = document.getElementById("parked-body");
+		if (parkedBody) {
+			if (!Array.isArray(state.parked)) parkedBody.innerHTML = '<p class="hint">sin datos</p>';
+			else if (state.parked.length === 0) parkedBody.innerHTML = '<p class="hint">nada parqueado</p>';
+			else parkedBody.innerHTML = "<table><thead><tr><th>egress</th><th>motivo</th><th>hits</th><th>ventana</th><th>por modelo</th></tr></thead><tbody>" + state.parked.map((entry) => {
+				const ms = Array.isArray(entry?.models) ? entry.models : [];
+				const modelText = ms.length ? ms.map((m) => m.model + " (" + winText(m.remainingMs) + ")").join(" · ") : "—";
+				return "<tr><td>" + esc(entry?.egress ?? "—") + "</td><td>" + esc(entry?.reason ?? "—") + "</td><td>" + esc(entry?.hits ?? "—") + "</td><td>" + esc(winText(entry?.remainingMs)) + "</td><td>" + esc(modelText) + "</td></tr>";
+			}).join("") + "</tbody></table>";
+		}
+	}
 	async function refresh() {
 		try {
 			const res = await fetch("${PANEL_PATH}/state", { headers: { accept: "application/json" } });
 			if (!res.ok) return;
 			const state = await res.json();
 			clock.textContent = new Date().toLocaleTimeString();
+			renderLive(state);
 			announce("Estado actualizado.");
 			return state;
 		} catch {
 			clock.textContent = "sin respuesta";
 		}
 	}
-	setInterval(refresh, 10000);
+	setInterval(refresh, 2000);
+	refresh();
 </script>
 </body>
 </html>`;
