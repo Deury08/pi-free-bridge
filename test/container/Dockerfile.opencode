@@ -1,0 +1,17 @@
+# Clean-machine end-to-end for the opencode install path: Node + Bun + opencode
+# CLI + the adapter tarball at /tmp/oc.tgz. Nothing from the host is mounted.
+FROM node:24-bookworm
+
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends curl ca-certificates procps \
+ && rm -rf /var/lib/apt/lists/*
+
+RUN curl -fsSL https://bun.sh/install | bash
+ENV PATH="/root/.bun/bin:${PATH}"
+# The plugin's peer is @opencode/plugin >=2.0.4; the CLI ships it in the host.
+RUN npm i -g @opencode/cli@2.5.1
+
+COPY opencode-free-bridge-*.tgz /tmp/oc.tgz
+COPY opencode-e2e-run.sh /opt/e2e/opencode-e2e-run.sh
+
+ENTRYPOINT ["bash", "/opt/e2e/opencode-e2e-run.sh"]
