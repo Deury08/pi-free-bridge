@@ -5070,21 +5070,150 @@ async function readPanelJson(req) {
 	}
 }
 
+/** The model-scoped parks in one ledger entry that are still live, sorted by the
+ *  longest window first (S3 of panel-vivo). Pure: the ledger entry is read,
+ *  never rewritten. */
+function panelModelParks(entry, now) {
+	const byModel =
+		entry && entry.parked_by_model && typeof entry.parked_by_model === "object" ? entry.parked_by_model : {};
+	const parks = [];
+	for (const [model, until] of Object.entries(byModel)) {
+		if (typeof until !== "number" || !Number.isFinite(until) || until <= now) continue;
+		parks.push({ model, untilMs: until, remainingMs: Math.max(0, until - now) });
+	}
+	parks.sort((a, b) => b.remainingMs - a.remainingMs);
+	return parks;
+}
+
+/** One egress's live park: the global deadline and any model-scoped parks, with
+ *  the remaining window a human reads. Never invents a deadline. */
+function panelParkDetails(entry, now) {
+	const models = panelModelParks(entry, now);
+	const globalUntil =
+		entry && typeof entry.parked_until === "number" && Number.isFinite(entry.parked_until) && entry.parked_until > now
+			? entry.parked_until
+			: 0;
+	let until = globalUntil;
+	for (const park of models) if (park.untilMs > until) until = park.untilMs;
+	return {
+		globalUntil,
+		parkedUntil: until > 0 ? until : 0,
+		parkedForMs: until > now ? until - now : 0,
+		models,
+	};
+}
+
+function panelParkInfoForIp(ip, ledger, now) {
+	const key = ledgerKeyFor(ip);
+	const entry = key && ledger && ledger.egresses ? ledger.egresses[key] : undefined;
+	return { entry, ...panelParkDetails(entry, now) };
+}
+
+/** The ledger file the panel reads: an explicit config path, then the operator's
+ *  own override, then the path the relay's startup already resolved. */
+function panelQuotaLedgerPath(config) {
+	const configured = typeof config?.quotaLedgerPath === "string" ? config.quotaLedgerPath.trim() : "";
+	if (configured) return configured;
+	const envPath = String(process.env.RELAY_QUOTA_PATH ?? "").trim();
+	if (envPath) return envPath;
+	if (quotaLedgerFile) return quotaLedgerFile;
+	return quotaLedgerPath();
+}
+
 /** Everything the console shows, read from the relay's own live state. */
 export function panelDeps(config) {
 	return {
 		loadState: async () => {
-			const parkedForMs = Math.max(0, localParkedUntil - Date.now());
+			const now = Date.now();
+			const parkedForMs = Math.max(0, localParkedUntil - now);
 			const mode = normalizeWarpMode(config.warpMode) ?? "off";
-			let exits = 0;
+			const exitMode = normalizeWarpExitMode(config.warpExitMode) ?? DEFAULT_WARP_EXIT_MODE;
+			// Read-only: the ledger is a cache the relay writes on its own path, and
+			// the console only observes it (no pruning, no rewrite, no mutation).
+			const ledger = readQuotaLedger(panelQuotaLedgerPath(config));
+			const ledgerEgresses =
+				ledger && ledger.egresses && typeof ledger.egresses === "object" ? ledger.egresses : {};
+			let detailEntries = [];
 			try {
-				const detail = await readWarpExitsDetail(config);
-				// The reader answers with one entry per exit, so "usable" is a count
-				// over the list, never a field the proxy may or may not publish.
-				exits = Array.isArray(detail) ? detail.filter((entry) => entry?.usable !== false).length : 0;
+				const detail = await readWarpExitsDetail(config, now);
+				detailEntries = Array.isArray(detail) ? detail : [];
 			} catch {
-				exits = 0;
+				detailEntries = [];
 			}
+			// The real eligibility: the same state/freshness gate and the same park
+			// rule the relay uses when it picks an exit, never a field the proxy omits.
+			const exits = detailEntries.map((entry) => {
+				const park = panelParkInfoForIp(entry?.ip, ledger, now);
+				const usable =
+					isWarpExitChoosable(entry, now) && cleanWarpExits([entry], ledger, now).length > 0;
+				return {
+					id: entry?.id,
+					state: entry?.state ?? null,
+					ip: entry?.ip ?? null,
+					usable,
+					parkedForMs: park.parkedForMs,
+					parkedByModel: park.models,
+				};
+			});
+			const exitsUsable = exits.filter((entry) => entry.usable).length;
+			const parked = [];
+			for (const [egress, entry] of Object.entries(ledgerEgresses)) {
+				if (!entry || typeof entry !== "object") continue;
+				const details = panelParkDetails(entry, now);
+				if (details.parkedForMs <= 0) continue;
+				parked.push({
+					egress,
+					exitId: entry.exit_id ?? null,
+					reason: entry.reason ?? null,
+					hits: Number.isInteger(entry.hits) && entry.hits > 0 ? entry.hits : 1,
+					parkedUntil: details.parkedUntil,
+					remainingMs: details.parkedForMs,
+					models: details.models,
+				});
+			}
+			parked.sort((a, b) => b.remainingMs - a.remainingMs);
+			const localDetails = panelParkDetails(ledgerEgresses[LOCAL_EGRESS_KEY], now);
+			const localParkedForMs = Math.max(parkedForMs, localDetails.parkedForMs);
+			const localEgress = {
+				key: LOCAL_EGRESS_KEY,
+				parkedForMs: localParkedForMs,
+				parkedByModel: localDetails.models,
+			};
+			// The exit the next attempt would prefer, computed with the relay's own
+			// pure selector (never advancing the parallel turn). When every candidate
+			// is parked the terminal attempt still names the last ordered candidate,
+			// which is the one the panel must flag as parked.
+			let chosenExit;
+			if (mode !== "off" && detailEntries.length > 0) {
+				chosenExit = preferredWarpExit(detailEntries, ledger, now, exitMode, warpExitLastId);
+				if (!chosenExit) {
+					const ordered = orderedWarpExits(detailEntries, now);
+					chosenExit = ordered.length > 0 ? ordered[ordered.length - 1] : undefined;
+				}
+			}
+			let egressNow;
+			if (chosenExit) {
+				const park = panelParkInfoForIp(chosenExit.ip, ledger, now);
+				egressNow = {
+					kind: "warp",
+					exitId: chosenExit.id,
+					ip: chosenExit.ip ?? null,
+					parked: park.parkedForMs > 0,
+					parkedForMs: park.parkedForMs,
+				};
+			} else {
+				egressNow = {
+					kind: "local",
+					parked: localParkedForMs > 0,
+					parkedForMs: localParkedForMs,
+				};
+			}
+			const wireMode =
+				normalizeWireMode(config.wireMode) ??
+				resolveWireModeHot(
+					process.env.RELAY_WIRE_MODE,
+					config.wireConfigPath ? readFileWireMode(config.wireConfigPath) : undefined,
+				);
 			let models = [];
 			let catalogOk = false;
 			try {
@@ -5127,16 +5256,22 @@ export function panelDeps(config) {
 					// What the relay actually routes with, published as a string so the
 					// console can show the current choice instead of a blank row. Same
 					// expression as `/health`, so the two surfaces cannot disagree.
-					warpExitMode: normalizeWarpExitMode(config.warpExitMode) ?? DEFAULT_WARP_EXIT_MODE,
-					exitsUsable: exits,
+					warpExitMode: exitMode,
+					exitsUsable,
 					recycles: warpRecycles,
 					crossExitAttempts: warpCrossExitAttempts,
 					terminal429s: warpTerminal429s,
 				},
+				// T1 (panel-vivo S3-S4): the pool as the relay judges it, the ledger's
+				// live parks, the current egress and the effective mode triple.
+				exits,
+				parked,
+				egress: { local: localEgress, now: egressNow },
+				settings: { warpMode: mode, warpExitMode: exitMode, wireMode },
 				models,
 				activity: [
 					`relay listening 127.0.0.1:${config.port} · v${RELAY_VERSION}`,
-					`warp ${mode} · origen ${config.warpModeSource ?? "config"} · ${exits} exit(s) usable(s)`,
+					`warp ${mode} · origen ${config.warpModeSource ?? "config"} · ${exitsUsable} exit(s) usable(s)`,
 					parkedForMs > 0
 						? `egress local parkeado ${Math.ceil(parkedForMs / 1000)} s`
 						: "egress local disponible",
