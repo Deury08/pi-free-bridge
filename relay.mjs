@@ -29,7 +29,7 @@ import { createServer } from "node:http";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { writeBridgeConfig, BRIDGE_CONFIG_PATH } from "./core/relay.mjs";
+import { writeBridgeConfig, BRIDGE_CONFIG_PATH, warpConfigPath } from "./core/relay.mjs";
 
 // ---------------------------------------------------------------------------
 // Gate helpers (pure, exported for tests)
@@ -830,6 +830,86 @@ function refreshWarpExitMode(config) {
 	if (!config.warpConfigPath) return;
 	const fileMode = readFileWarpExitMode(config.warpConfigPath);
 	config.warpExitMode = fileMode;
+}
+
+/** S2 (panel-vivo): how many exits of the proxy pool the relay may use. A whole
+ *  count of at least one, or undefined meaning "no cap" (today's rule). */
+export function normalizeWarpMaxExits(value) {
+	const n =
+		typeof value === "number"
+			? value
+			: typeof value === "string" && value.trim() !== ""
+				? Number(value.trim())
+				: NaN;
+	if (!Number.isInteger(n) || n < 1) return undefined;
+	return n;
+}
+
+/** Pure: the first N exits of the pool, or the pool itself with no cap. */
+export function capWarpExits(entries, max) {
+	const limit = normalizeWarpMaxExits(max);
+	if (!limit || !Array.isArray(entries)) return entries;
+	return entries.slice(0, limit);
+}
+
+/** Read the exit cap from the bridge config file. Never throws: a missing or
+ *  malformed file means "no cap". */
+export function readFileWarpMaxExits(path) {
+	try {
+		const raw = readFileSync(path, "utf8");
+		const parsed = JSON.parse(raw.startsWith("\uFEFF") ? raw.slice(1) : raw);
+		return normalizeWarpMaxExits(parsed && typeof parsed === "object" ? parsed.warpMaxExits : undefined);
+	} catch {
+		return undefined;
+	}
+}
+
+/** S2 (panel-vivo): the proxy's own pool size, read from warp-minimal's config
+ *  file. The bridge only reads it here; it never treats it as its own store. */
+export function readWarpPoolSize(path = warpConfigPath()) {
+	try {
+		const raw = readFileSync(path, "utf8");
+		const parsed = JSON.parse(raw.startsWith("\uFEFF") ? raw.slice(1) : raw);
+		return normalizeWarpMaxExits(parsed && typeof parsed === "object" ? parsed.pool_size : undefined);
+	} catch {
+		return undefined;
+	}
+}
+
+/** Write pool_size into the proxy config, preserving every other key (listen,
+ *  health_path, stack, log_path). Only the panel's explicit action does this:
+ *  the file belongs to warp-minimal and the change applies when the proxy
+ *  starts or restarts. Atomic temp + rename. */
+export function writeWarpPoolSize(size, path = warpConfigPath()) {
+	const chosen = normalizeWarpMaxExits(size);
+	if (!chosen) {
+		return { ok: false, title: "Tamaño de pool inválido", lines: ["Tiene que ser un entero mayor o igual a 1."] };
+	}
+	let current = {};
+	try {
+		if (existsSync(path)) {
+			const raw = readFileSync(path, "utf8");
+			const parsed = JSON.parse(raw.startsWith("\uFEFF") ? raw.slice(1) : raw);
+			if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) current = parsed;
+		}
+	} catch (error) {
+		return { ok: false, title: "No se pudo leer la configuración del proxy WARP", lines: [String(error?.message ?? error)] };
+	}
+	try {
+		mkdirSync(dirname(path), { recursive: true });
+		const temp = `${path}.panel-${process.pid}`;
+		writeFileSync(temp, `${JSON.stringify({ ...current, pool_size: chosen }, null, 2)}\n`);
+		renameSync(temp, path);
+		return { ok: true, title: `Pool del proxy WARP en ${chosen}`, lines: ["Se aplica cuando el proxy WARP reinicie (o arranque)."] };
+	} catch (error) {
+		return { ok: false, title: "No se pudo escribir la configuración del proxy WARP", lines: [String(error?.message ?? error)] };
+	}
+}
+
+/** Hot reload, same one-read-per-request cost as the other switches. */
+function refreshWarpMaxExits(config) {
+	if (!config.warpConfigPath) return;
+	config.warpMaxExits = readFileWarpMaxExits(config.warpConfigPath);
 }
 
 export { refreshWireMode };
@@ -2892,7 +2972,8 @@ export async function readWarpExitsDetail(config, now = Date.now(), { fresh = fa
 	const proxy = String(config?.warpProxy ?? "").trim().replace(/\/+$/, "");
 	if (!proxy) return undefined;
 	const cached = warpExitsDetailCache;
-	if (!fresh && cached && cached.proxy === proxy && now - cached.at < WARP_EXITS_DETAIL_TTL_MS) return cached.entries;
+	if (!fresh && cached && cached.proxy === proxy && now - cached.at < WARP_EXITS_DETAIL_TTL_MS)
+		return capWarpExits(cached.entries, config?.warpMaxExits);
 
 	let entries;
 	try {
@@ -2911,7 +2992,7 @@ export async function readWarpExitsDetail(config, now = Date.now(), { fresh = fa
 		entries = undefined;
 	}
 	warpExitsDetailCache = { proxy, at: now, entries };
-	return entries;
+	return capWarpExits(entries, config?.warpMaxExits);
 }
 
 /** The exit this attempt prefers, or `undefined` to keep today's request. An
@@ -5267,7 +5348,13 @@ export function panelDeps(config) {
 				exits,
 				parked,
 				egress: { local: localEgress, now: egressNow },
-				settings: { warpMode: mode, warpExitMode: exitMode, wireMode },
+				settings: {
+					warpMode: mode,
+					warpExitMode: exitMode,
+					warpMaxExits: normalizeWarpMaxExits(config.warpMaxExits) ?? null,
+					warpPoolSize: readWarpPoolSize(config.warpPoolConfigPath) ?? null,
+					wireMode,
+				},
 				models,
 				activity: [
 					`relay listening 127.0.0.1:${config.port} · v${RELAY_VERSION}`,
@@ -5374,6 +5461,41 @@ export function panelDeps(config) {
 				};
 			}
 		},
+		// S2 (panel-vivo): how many exits of the pool the relay may use. Same
+		// two-step write discipline as the exit mode: canonical pointer through
+		// writeBridgeConfig, otherwise a direct atomic merge of the target file.
+		setMaxExits: async (value) => {
+			const chosen = normalizeWarpMaxExits(value);
+			if (!chosen) {
+				return { ok: false, title: "Límite de salidas inválido", lines: ["Tiene que ser un entero mayor o igual a 1."] };
+			}
+			if (!config.warpConfigPath) {
+				return { ok: false, title: "No hay configuración que escribir", lines: ["El relay no recibió RELAY_CONFIG_PATH."] };
+			}
+			if (config.warpConfigPath === BRIDGE_CONFIG_PATH()) {
+				const written = writeBridgeConfig({ warpMaxExits: chosen });
+				if (written) {
+					refreshWarpMaxExits(config);
+					return { ok: true, title: `Límite de ${chosen} ${chosen === 1 ? "salida" : "salidas"} escrito`, lines: ["El relay lo toma en la próxima petición."] };
+				}
+				return { ok: false, title: "No se pudo escribir el límite de salidas", lines: ["writeBridgeConfig refused to write the config file."] };
+			}
+			try {
+				const raw = readFileSync(config.warpConfigPath, "utf8");
+				const parsed = JSON.parse(raw.startsWith("\ufeff") ? raw.slice(1) : raw);
+				const next = { ...(parsed && typeof parsed === "object" ? parsed : {}), warpMaxExits: chosen };
+				const temp = `${config.warpConfigPath}.panel-${process.pid}`;
+				writeFileSync(temp, JSON.stringify(next, null, 2));
+				renameSync(temp, config.warpConfigPath);
+				refreshWarpMaxExits(config);
+				return { ok: true, title: `Límite de ${chosen} ${chosen === 1 ? "salida" : "salidas"} escrito`, lines: ["El relay lo toma en la próxima petición."] };
+			} catch (error) {
+				return { ok: false, title: "No se pudo escribir el límite de salidas", lines: [String(error?.message ?? error)] };
+			}
+		},
+		// S2 (panel-vivo): warp-minimal's pool size, written into its own config
+		// file with every other key preserved.
+		setPoolSize: async (size) => writeWarpPoolSize(size, config.warpPoolConfigPath),
 		recycle: async () => manualWarpRecycle(config),
 	};
 }
@@ -5570,6 +5692,7 @@ export async function handle(req, res, config) {
 	// drives both /health and /v1.
 	refreshWarpMode(config);
 	refreshWarpExitMode(config);
+	refreshWarpMaxExits(config);
 	refreshWireMode(config);
 
 	const { pathname } = new URL(req.url ?? "/", "http://127.0.0.1");
@@ -5619,6 +5742,7 @@ export async function handle(req, res, config) {
 			// S1 (exit-selection-modes): which mode names the exit. The panel reads
 			// this and only this — one read path, per the peer contract.
 			warpExitMode: normalizeWarpExitMode(config.warpExitMode) ?? DEFAULT_WARP_EXIT_MODE,
+			warpMaxExits: normalizeWarpMaxExits(config.warpMaxExits) ?? null,
 			wireMode: config.wireMode,
 			warpProxy: config.warpProxy,
 			warp429Streak: warp429Streak,
@@ -5768,6 +5892,7 @@ async function startServer() {
 		// S1 (exit-selection-modes): `warpExitMode` in the bridge config JSON, the
 		// file the relay re-reads per request below. Absent means today's rule.
 		warpExitMode: readFileWarpExitMode(process.env.RELAY_CONFIG_PATH || "") ?? DEFAULT_WARP_EXIT_MODE,
+		warpMaxExits: readFileWarpMaxExits(process.env.RELAY_CONFIG_PATH || ""),
 		warpConfigPath: process.env.RELAY_CONFIG_PATH || "",
 		wireConfigPath: process.env.RELAY_CONFIG_PATH || "",
 		wireModeSource: normalizeWireMode(process.env.RELAY_WIRE_MODE) ? "env" : "config",
