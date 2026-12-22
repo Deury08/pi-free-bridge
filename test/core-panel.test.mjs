@@ -365,3 +365,108 @@ test("a newer relay copy on disk is announced and never applied by the panel", a
 	assert.equal(relayUpdateNotice("9.9.10"), undefined, "an older copy is never a downgrade");
 	rmSync(POINTER_PATH, { force: true });
 });
+
+test("S1: the console refreshes itself from /panel/state in place, never by reloading", () => {
+	const html = renderPanel(state());
+	assert.doesNotMatch(html, /location\.reload/, "normal refresh never reloads the page");
+	assert.doesNotMatch(html, /http-equiv=["']refresh/i, "and there is no meta refresh");
+	assert.match(html, /setInterval\(refresh,\s*2000\)/, "the poll runs every two seconds");
+	assert.match(html, /fetch\([^)]*\/panel\/state/, "against the relay's own state route");
+	assert.match(html, /aria-live="polite"/, "while keeping a live announcer");
+});
+
+test("S3/S4: the console renders the exits, parked entries and current egress", () => {
+	const html = renderPanel({
+		...state(),
+		exits: [
+			{
+				id: "warp-a",
+				state: "healthy",
+				ip: "2a09:bac5:3057:aa::11:1eb",
+				usable: true,
+				parkedForMs: 0,
+				parkedByModel: [],
+			},
+			{
+				id: "warp-b",
+				state: "in_use",
+				ip: "2a09:bac1:2040:10::4",
+				usable: false,
+				parkedForMs: 540_000,
+				parkedByModel: [{ model: "flint-v1.1-free", untilMs: Date.now() + 540_000, remainingMs: 540_000 }],
+			},
+		],
+		parked: [
+			{
+				egress: "2a09:bac1:2040:10::4",
+				exitId: "warp-b",
+				reason: "gate_429",
+				hits: 2,
+				parkedUntil: Date.now() + 540_000,
+				remainingMs: 540_000,
+				models: [{ model: "flint-v1.1-free", untilMs: Date.now() + 540_000, remainingMs: 540_000 }],
+			},
+		],
+		egress: {
+			local: { key: "local", parkedForMs: 0, parkedByModel: [] },
+			now: { kind: "warp", exitId: "warp-b", ip: "2a09:bac1:2040:10::4", parked: true, parkedForMs: 540_000 },
+		},
+	});
+
+	assert.match(html, /Salidas/, "the exit list has its own section");
+	assert.match(html, /warp-a/);
+	assert.match(html, /2a09:bac5:3057:aa::11:1eb/);
+	assert.match(html, /Parqueadas/);
+	assert.match(html, /gate_429/, "the parked entry keeps the relay's reason");
+	assert.match(html, /9 min/, "and states the remaining window in words");
+	assert.match(html, /flint-v1\.1-free/, "including the per-model park");
+	assert.match(html, /Egress actual/);
+	assert.match(html, /warp-b/);
+	assert.match(html, /parkead[ao]/, "the current IP's parked state is explicit");
+});
+
+test("S3/S4: an older relay's missing fields say sin datos and an empty ledger says nada parqueado", () => {
+	const older = renderPanel({ relay: {}, warp: {}, models: [], activity: [] });
+	assert.match(older, /Salidas/);
+	assert.match(older, /Parqueadas/);
+	assert.match(older, /Egress actual/);
+	assert.ok((older.match(/sin datos/g) ?? []).length >= 3, "missing fields are reported as missing, not as zero");
+
+	const emptyParked = renderPanel({ ...state(), exits: [], parked: [], egress: { local: { key: "local", parkedForMs: 0, parkedByModel: [] }, now: { kind: "local", parked: false, parkedForMs: 0 } } });
+	assert.match(emptyParked, /nada parqueado/);
+});
+
+test("S3/S4: the new views escape every value that came from the relay or ledger", () => {
+	const hostile = renderPanel({
+		...state(),
+		exits: [
+			{
+				id: '"><img src=x onerror=alert(1)>',
+				state: "<b>healthy</b>",
+				ip: "<script>alert(2)</script>",
+				usable: true,
+				parkedForMs: 0,
+				parkedByModel: [],
+			},
+		],
+		parked: [
+			{
+				egress: "<script>alert(3)</script>",
+				exitId: "<i>x</i>",
+				reason: '"><svg onload=alert(4)>',
+				hits: 1,
+				parkedUntil: Date.now() + 1000,
+				remainingMs: 1000,
+				models: [{ model: "<script>alert(5)</script>", untilMs: Date.now() + 1000, remainingMs: 1000 }],
+			},
+		],
+		egress: {
+			local: { key: "local", parkedForMs: 0, parkedByModel: [] },
+			now: { kind: "warp", exitId: "<script>alert(6)</script>", ip: "<img src=y>", parked: true, parkedForMs: 1000 },
+		},
+	});
+	assert.doesNotMatch(hostile, /<img src=x/);
+	assert.doesNotMatch(hostile, /<script>alert\([2-6]\)<\/script>/);
+	assert.doesNotMatch(hostile, /<svg onload/);
+	assert.match(hostile, /&lt;script&gt;alert\(3\)&lt;\/script&gt;/, "hostile ledger text is shown as text");
+});
