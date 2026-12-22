@@ -35,67 +35,98 @@ export const PANEL_PATH = "/panel";
 export const PANEL_MODES = ["off", "auto", "on"];
 
 /** The page's stylesheet, kept next to its markup so the pair can be read as one
- *  thing. Tokens are the artboard's: a dark console, monospace for numbers. */
+ *  thing. Tokens are the mockup's: a dark console, monospace for numbers. */
 const STYLE = `
-:root{--bg:#07090c;--panel:#0d1117;--line:#1b232e;--line2:#111823;--text:#dbe4ee;--muted:#7d8b9a;--dim:#4d5a68;--ok:#22c55e;--warn:#eab308;--bad:#f87171;--mono:ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,monospace}
+:root{--bg:#06080b;--surface:#0c1016;--surface2:#111720;--line:#1e2836;--line2:#151d28;--text:#e2e8f0;--muted:#94a3b8;--dim:#64748b;--ok:#34d399;--warn:#fbbf24;--bad:#fb7185;--mono:ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,monospace;--sans:Inter,system-ui,-apple-system,"Segoe UI",sans-serif}
 *{box-sizing:border-box}
-body{margin:0;background:var(--bg);color:var(--text);font:13px/1.55 var(--mono)}
+body{margin:0;background:var(--bg);color:var(--text);font:13px/1.55 var(--sans);-webkit-font-smoothing:antialiased}
+h1,h2,h3,p,dl,dd,dt{margin:0}
 :focus-visible{outline:2px solid var(--ok);outline-offset:2px}
-.bar{position:sticky;top:0;z-index:5;display:flex;flex-wrap:wrap;background:#05070a;border-bottom:1px solid var(--line)}
-.bar>div{padding:9px 15px;border-right:1px solid var(--line2);display:flex;flex-direction:column;justify-content:center;gap:1px}
-.bar .k{color:var(--dim);font-size:10px;letter-spacing:.9px;text-transform:uppercase}
-.bar .v{font-size:13.5px;font-weight:600}
-.bar .v.ok{color:var(--ok)}.bar .v.warn{color:var(--warn)}.bar .v.bad{color:var(--bad)}
-.bar .grow{margin-left:auto;border-right:0;align-items:flex-end}
-.bar .clock{color:var(--dim);font-size:11px}
-main{display:grid;gap:1px;background:var(--line2);padding:1px}
-.cols{display:grid;grid-template-columns:1fr 1fr 1fr;gap:1px;background:var(--line2)}
-section.panel{background:var(--panel);min-width:0}
-section.panel>h2{margin:0;padding:8px 12px;font-size:10.5px;font-weight:500;letter-spacing:1.1px;text-transform:uppercase;color:var(--muted);border-bottom:1px solid var(--line2);display:flex;justify-content:space-between;gap:10px;align-items:center}
-section.panel>h2 span{color:var(--dim);letter-spacing:0;text-transform:none}
-.pad{padding:12px;display:grid;gap:10px}
-.kv{display:grid;grid-template-columns:1fr auto;gap:3px 12px;font-size:12.5px;margin:0}
-.kv dt{color:var(--muted)}.kv dd{margin:0;text-align:right}
-.kv dd.ok{color:var(--ok)}.kv dd.warn{color:var(--warn)}.kv dd.bad{color:var(--bad)}
-.gauge{display:grid;gap:4px}
-.gauge .label{display:flex;justify-content:space-between;font-size:11.5px;color:var(--muted)}
-.gauge .track{height:6px;background:#131b26;border-radius:2px;overflow:hidden}
-.gauge .fill{height:100%;background:var(--ok);transition:width .6s ease}.gauge .fill.warn{background:var(--warn)}.gauge .fill.bad{background:var(--bad)}
-.note{border-left:2px solid var(--warn);background:#12100a;padding:9px 11px;color:#e3cd7f;font-size:12px;line-height:1.55}
-.note b{color:#f6e2a0}.note code{color:#d8c07a}
-.note.calm{border-left-color:var(--ok);background:#0a1410;color:#9fd8b5}
-button{font:12px var(--mono);cursor:pointer;background:#131b26;color:var(--text);border:1px solid var(--line);border-radius:4px;padding:6px 11px}
-button:hover{background:#1a2431}
-button.bad{border-color:#4a1a1a;color:#fca5a5;background:#150d0d}
-button[aria-pressed=true]{background:#0d2a1a;border-color:#1c6b3f;color:#86efac}
-.row{display:flex;flex-wrap:wrap;gap:7px;align-items:center}
-.hint{color:var(--dim);font-size:11px;margin:0}
-.modes{display:grid;grid-template-columns:repeat(3,1fr);gap:1px;background:var(--line2);border:1px solid var(--line2)}
-.modes button{border:0;border-radius:0;background:var(--panel);display:grid;gap:3px;text-align:left;padding:9px 11px}
-.modes button[aria-pressed=true]{background:#0b2417;box-shadow:inset 0 -2px 0 var(--ok)}
-.modes .m{font-weight:600}
-.modes .d{color:var(--dim);font-size:10.5px;line-height:1.4}
-pre.log{margin:0;padding:10px 12px;background:#05070a;border-top:1px solid var(--line2);font:11.5px/1.75 var(--mono);color:#8b9cad;max-height:178px;overflow:auto;white-space:pre-wrap}
-pre.log .t{color:var(--dim)}pre.log .ok{color:var(--ok)}pre.log .w{color:var(--warn)}pre.log .b{color:var(--bad)}
-table{width:100%;border-collapse:collapse;font-size:12px}
-th,td{padding:6px 12px;text-align:left;border-bottom:1px solid var(--line2)}
-th{color:var(--dim);font-weight:400;font-size:10px;letter-spacing:.9px;text-transform:uppercase}
-td.r{text-align:right}tr:last-child td{border-bottom:0}
-.t{font-size:10.5px;padding:1px 6px;border:1px solid var(--line);border-radius:3px;color:var(--muted)}
-.t.ok{color:#86efac;border-color:#1c6b3f}.t.w{color:#f3d67a;border-color:#4a3a08}.t.b{color:#fca5a5;border-color:#4a1a1a}
-.sub{border-top:1px solid var(--line2);padding-top:9px;display:grid;gap:6px}
-.sub h3{margin:0;font-size:10px;letter-spacing:.9px;text-transform:uppercase;color:var(--dim);font-weight:500}
-input[type=number]{font:12.5px var(--mono);background:#0b1119;color:var(--text);border:1px solid var(--line);border-radius:4px;padding:6px 8px;width:9ch}
-input[type=number]::placeholder{color:var(--dim)}
-.row label{flex:1 1 100%;color:var(--muted);font-size:11.5px}
-.live{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--ok);margin-right:6px;vertical-align:middle}
-@keyframes beat{0%{box-shadow:0 0 0 0 rgba(34,197,94,.65)}100%{box-shadow:0 0 0 9px rgba(34,197,94,0)}}
-.live.beat{animation:beat .9s ease-out}
-@keyframes flash{0%{filter:brightness(2.2)}100%{filter:none}}
-.v.tick{animation:flash .7s ease-out}
+::-webkit-scrollbar{width:8px;height:8px}
+::-webkit-scrollbar-track{background:var(--bg)}
+::-webkit-scrollbar-thumb{background:var(--line);border-radius:9999px}
 .status{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
-@media(max-width:1180px){.cols{grid-template-columns:1fr 1fr}}
-@media(max-width:760px){.cols{grid-template-columns:1fr}.bar>div{flex:1 1 45%}}
+.bar{position:sticky;top:0;z-index:30;display:flex;flex-wrap:wrap;align-items:center;gap:10px 18px;background:rgba(6,8,11,.92);backdrop-filter:blur(8px);border-bottom:1px solid var(--line);padding:10px 18px}
+.brand{display:flex;align-items:center;gap:10px}
+.brand h1{font:600 13px var(--mono);letter-spacing:-.2px}
+.brand p{font:11px var(--mono);color:var(--dim)}
+.dot{position:relative;display:inline-flex;width:10px;height:10px}
+.dot .core{position:relative;display:inline-flex;width:10px;height:10px;border-radius:9999px;background:var(--ok)}
+.dot .ping{position:absolute;inset:0;border-radius:9999px;background:var(--ok);opacity:.55}
+.dot.beat .ping{animation:beat .9s ease-out}
+@keyframes beat{0%{transform:scale(1);opacity:.55}100%{transform:scale(2.8);opacity:0}}
+.chips{display:flex;flex-wrap:wrap;gap:8px;margin-left:auto}
+.chip{border:1px solid var(--line2);background:var(--surface);border-radius:9px;padding:5px 10px;display:flex;flex-direction:column;gap:1px;min-width:88px}
+.chip .k{font:10px var(--mono);text-transform:uppercase;letter-spacing:.08em;color:var(--dim)}
+.chip .v{font:600 12px var(--mono);font-variant-numeric:tabular-nums}
+.v.ok{color:var(--ok)}.v.warn{color:var(--warn)}.v.bad{color:var(--bad)}
+.v.tick{animation:flash .7s ease-out}
+@keyframes flash{0%{filter:brightness(2.4)}100%{filter:none}}
+.actions{display:flex;align-items:center;gap:8px}
+.clock{text-align:right}
+.clock .k{display:block;font:10px var(--mono);text-transform:uppercase;letter-spacing:.08em;color:var(--dim)}
+.clock .v{font:11px var(--mono);color:var(--muted)}
+button{font:12px var(--mono);cursor:pointer;background:var(--surface2);color:var(--text);border:1px solid var(--line);border-radius:8px;padding:7px 12px;transition:background .15s,border-color .15s,transform .05s}
+button:hover{border-color:#334155;background:#182131}
+button:active{transform:scale(.99)}
+button.ok{border-color:rgba(52,211,153,.4);background:rgba(52,211,153,.14);color:#a7f3d0}
+button.bad{border-color:rgba(251,113,133,.45);background:rgba(251,113,133,.12);color:#fecdd3}
+input[type=number],input[type=search]{font:12px var(--mono);background:var(--bg);color:var(--text);border:1px solid var(--line);border-radius:8px;padding:7px 9px}
+input[type=number]{width:9ch}
+input::placeholder{color:var(--dim)}
+main{max-width:1440px;margin:0 auto;padding:18px;display:grid;gap:14px}
+.cols{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));gap:14px}
+.cols>section.panel:nth-child(1){grid-column:span 4}
+.cols>section.panel:nth-child(2){grid-column:span 5}
+.cols>section.panel:nth-child(3){grid-column:span 3}
+section.panel{background:var(--surface);border:1px solid var(--line);border-radius:14px;min-width:0;display:flex;flex-direction:column;overflow:hidden}
+section.panel>h2{display:flex;justify-content:space-between;align-items:baseline;gap:8px;padding:12px 16px;border-bottom:1px solid var(--line2);font:600 11px var(--mono);letter-spacing:.09em;text-transform:uppercase;color:var(--text)}
+section.panel>h2 span{font-weight:400;letter-spacing:0;text-transform:none;color:var(--muted);font-size:11.5px}
+.pad{padding:16px;display:grid;gap:12px;flex:1}
+.note{border:1px solid rgba(251,191,36,.3);background:rgba(69,26,3,.28);border-radius:10px;padding:12px;font-size:12px;line-height:1.55;color:#fde68a}
+.note b{color:#fef3c7;display:block;margin-bottom:3px}
+.note .hint{display:block;margin-top:6px;color:rgba(253,230,138,.75)}
+.note.calm{border-color:rgba(52,211,153,.3);background:rgba(6,78,59,.22);color:#a7f3d0}
+.note.calm b{color:#d1fae5}
+.gauge{display:grid;gap:5px}
+.gauge .label{display:flex;justify-content:space-between;font:11.5px var(--mono);color:var(--muted)}
+.gauge .track{height:8px;background:var(--surface2);border-radius:9999px;overflow:hidden}
+.gauge .fill{height:100%;border-radius:9999px;background:var(--ok);transition:width .5s ease}
+.gauge .fill.warn{background:var(--warn)}.gauge .fill.bad{background:var(--bad)}
+.meta{display:grid;grid-template-columns:1fr 1fr;gap:8px 16px;border:1px solid var(--line2);background:rgba(6,8,11,.6);border-radius:10px;padding:12px;font:11.5px var(--mono)}
+.meta dt{color:var(--dim);font-size:11px}
+.meta dd{margin-top:2px;color:var(--text);font-weight:500}
+.meta .wide{grid-column:1/-1;display:flex;justify-content:space-between;border-top:1px solid var(--line2);padding-top:8px}
+.kv{display:grid;grid-template-columns:1fr auto;gap:3px 12px;font:11.5px var(--mono)}
+.kv dt{color:var(--muted)}.kv dd{text-align:right;font-weight:500}
+.kv dd.ok{color:var(--ok)}.kv dd.warn{color:var(--warn)}.kv dd.bad{color:var(--bad)}
+.sub{border-top:1px solid var(--line2);padding-top:12px;display:grid;gap:8px}
+.sub h3{font:600 10.5px var(--mono);letter-spacing:.09em;text-transform:uppercase;color:var(--muted)}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.row label{flex:1 1 100%;color:var(--muted);font:11.5px var(--mono)}
+.modes{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:8px}
+.modes button{display:flex;flex-direction:column;gap:3px;text-align:left;padding:11px}
+.modes button .m{font:600 12px var(--mono)}
+.modes button .d{font:11px var(--sans);color:var(--muted);line-height:1.4}
+.modes button[aria-pressed="true"]{border-color:rgba(52,211,153,.5);background:rgba(6,78,59,.28)}
+.modes button[aria-pressed="true"] .m{color:#6ee7b7}
+.hint{font:11.5px var(--sans);color:var(--muted);line-height:1.5}
+.badge{font:11px var(--mono);border:1px solid rgba(56,189,248,.3);background:rgba(14,165,233,.1);color:#7dd3fc;border-radius:7px;padding:3px 8px}
+.pill{font:11px var(--mono);border:1px solid var(--line);border-radius:7px;padding:3px 8px;color:var(--muted)}
+.log{margin:0;padding:12px;background:var(--bg);border:1px solid var(--line2);border-radius:10px;font:11.5px/1.6 var(--mono);color:var(--muted);max-height:240px;overflow:auto;white-space:pre-wrap}
+.table-wrap{overflow-x:auto}
+table{width:100%;border-collapse:collapse;font:11.5px var(--mono)}
+th{padding:9px 12px;text-align:left;font-weight:500;font-size:10px;letter-spacing:.09em;text-transform:uppercase;color:var(--dim);border-bottom:1px solid var(--line2);background:rgba(6,8,11,.5)}
+td{padding:9px 12px;border-bottom:1px solid var(--line2);vertical-align:top;color:var(--text)}
+th.r,td.r{text-align:right;font-variant-numeric:tabular-nums}
+.t{padding:1px 7px;border-radius:9999px;font-size:10.5px;border:1px solid var(--line);color:var(--muted)}
+.t.ok{color:var(--ok);border-color:rgba(52,211,153,.4)}.t.warn{color:var(--warn);border-color:rgba(251,191,36,.4)}.t.bad{color:var(--bad);border-color:rgba(251,113,133,.4)}
+.tools{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.toasts{position:fixed;right:16px;bottom:16px;z-index:40;display:flex;flex-direction:column;gap:8px;max-width:420px}
+.toast{border:1px solid var(--line);background:var(--surface2);border-radius:10px;padding:10px 12px;font:11.5px var(--mono);box-shadow:0 8px 30px rgba(0,0,0,.45)}
+.toast.ok{border-color:rgba(52,211,153,.45)}.toast.bad{border-color:rgba(251,113,133,.5)}
+.toast b{display:block;margin-bottom:2px}
+@media(max-width:1100px){.cols{grid-template-columns:1fr}.cols>section.panel:nth-child(n){grid-column:span 1}}
 @media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
 `;
 
@@ -127,14 +158,14 @@ function kv(rows) {
 		.join("")}</dl>`;
 }
 
-/** The whole page. `state` is what the relay knows right now; nothing is invented
- *  and a missing value is shown as missing, never as zero. */
 /** The version the pointer names, read from the file name. Reading only: the
- *  version check never executes the script it measures (S8). */
+ *  version check never executes the script it measures (S8). Accepts both the
+ *  legacy slot (relays/relay-0.8.0.mjs) and the directory slot
+ *  (relays/relay-0.8.5/relay.mjs). */
 export function availableRelayVersion(pointer) {
 	const script = pointer?.relayScript;
 	if (typeof script !== "string" || !script) return undefined;
-	const named = /relay-([^/\\]+\.mjs)$/.exec(script);
+	const named = /relay-([^/\\]+?)(?:\.mjs|\/relay\.mjs)$/.exec(script);
 	return named ? named[1].replace(/\.mjs$/, "") : undefined;
 }
 
@@ -149,7 +180,12 @@ export function relayUpdateNotice(runningVersion) {
 	if (cmp === null || cmp <= 0) return undefined;
 	return `relay v${available} disponible, se aplica al reiniciar`;
 }
-
+/**
+ * The whole page. `state` is what the relay knows right now; nothing is invented
+ * and a missing value is shown as missing, never as zero. The look follows
+ * `puente_consola_mejorada.html` (dark console, sticky instrument bar, 3-column
+ * grid) but the page loads nothing from outside: all styles live here.
+ */
 export function renderPanel(state = {}) {
 	const relay = state.relay ?? {};
 	const warp = state.warp ?? {};
@@ -190,11 +226,9 @@ export function renderPanel(state = {}) {
 			)}</div>`
 		: `<div id="egress-now-body"><p class="hint">sin datos</p></div>`;
 	const exitsBlock =
-		exitRows === null
+		exitRows === null || exitRows.length === 0
 			? `<div id="exits-body"><p class="hint">sin datos</p></div>`
-			: exitRows.length === 0
-				? `<div id="exits-body"><p class="hint">sin datos</p></div>`
-				: `<div id="exits-body"><table>
+			: `<div id="exits-body" class="table-wrap"><table>
 			<thead><tr><th scope="col">salida</th><th scope="col">estado</th><th scope="col">ip</th><th scope="col">usable</th><th scope="col">parqueada</th></tr></thead>
 			<tbody>${exitRows
 				.map((entry) => {
@@ -209,25 +243,25 @@ export function renderPanel(state = {}) {
 			? `<div id="parked-body"><p class="hint">sin datos</p></div>`
 			: parkedRows.length === 0
 				? `<div id="parked-body"><p class="hint">nada parqueado</p></div>`
-				: `<div id="parked-body"><table>
+				: `<div id="parked-body" class="table-wrap"><table>
 			<thead><tr><th scope="col">egress</th><th scope="col">motivo</th><th scope="col">hits</th><th scope="col">ventana</th><th scope="col">por modelo</th></tr></thead>
 			<tbody>${parkedRows
 				.map((entry) => {
-					const models = Array.isArray(entry?.models) ? entry.models : [];
-					const modelText = models.length > 0 ? models.map((m) => `${m.model} (${humanWindow(m.remainingMs)})`).join(" · ") : "—";
+					const perModel = Array.isArray(entry?.models) ? entry.models : [];
+					const modelText = perModel.length > 0 ? perModel.map((m) => `${m.model} (${humanWindow(m.remainingMs)})`).join(" · ") : "—";
 					return `<tr><td>${escapeHtml(entry?.egress ?? "—")}</td><td>${escapeHtml(entry?.reason ?? "—")}</td><td class="r">${escapeHtml(entry?.hits ?? "—")}</td><td class="r">${escapeHtml(humanWindow(entry?.remainingMs))}</td><td>${escapeHtml(modelText)}</td></tr>`;
 				})
 				.join("")}</tbody></table></div>`;
 
 	const instrument = (label, value, tone, id) =>
-		`<div><span class="k">${escapeHtml(label)}</span><span class="v${tone ? ` ${tone}` : ""}"${id ? ` id="${id}"` : ""}>${escapeHtml(value)}</span></div>`;
+		`<div class="chip"><span class="k">${escapeHtml(label)}</span><span class="v${tone ? ` ${tone}` : ""}"${id ? ` id="${id}"` : ""}>${escapeHtml(value)}</span></div>`;
 
 	const gateNote = gate
-		? `<div class="note"><b>El egress local se quedó sin cuota.</b>
+		? `<div class="note" id="gate-note"><b>El egress local se quedó sin cuota.</b>
 			El relay lo tiene parkeado ${escapeHtml(humanWindow(parked))} y prefiere WARP. Sin exits frescos,
 			los modelos gratis devuelven 429 aunque el cableado esté bien.
 			<span class="hint">gate429 · ${escapeHtml(gate.cause ?? "desconocido")}</span></div>`
-		: `<div class="note calm"><b>El egress local puede usarse.</b> No hay castigo activo.</div>`;
+		: `<div class="note calm" id="gate-note"><b>El egress local puede usarse.</b> No hay castigo activo.</div>`;
 
 	const modeButton = (value, detail) =>
 		`<button type="button" data-mode="${escapeHtml(value)}" aria-pressed="${value === mode}">
@@ -250,15 +284,18 @@ export function renderPanel(state = {}) {
 		models.length === 0
 			? `<tr><td colspan="4" class="hint">El catálogo todavía no respondió.</td></tr>`
 			: models
-					.map(
-						(model) => `<tr>
+					.map((model) => {
+						const isFree = /free/i.test(`${model.id ?? ""} ${model.status ?? ""}`);
+						return `<tr data-name="${escapeHtml(String(model.id ?? "").toLowerCase())}" data-free="${isFree}">
 					<td>${escapeHtml(model.id)}</td>
 					<td>${escapeHtml(model.hosts ?? "—")}</td>
 					<td><span class="t ${escapeHtml(model.tone ?? "")}">${escapeHtml(model.status ?? "sin datos")}</span></td>
 					<td class="r">${escapeHtml(model.latency ?? "—")}</td>
-				</tr>`,
-					)
+				</tr>`;
+					})
 					.join("");
+
+	const notice = relayUpdateNotice(relay.version);
 
 	return `<!doctype html>
 <html lang="es">
@@ -271,15 +308,25 @@ export function renderPanel(state = {}) {
 <body data-panel>
 <p class="status" role="status" aria-live="polite" id="announcer"></p>
 
-<div class="bar" role="group" aria-label="Estado al instante">
-	${instrument("relay", `${relay.port ?? "—"} ${relay.ok ? "up" : "caído"}`, relay.ok ? "ok" : "bad", "i-relay")}
-	${instrument("warp", `${warp.port ?? "—"} · ${exits} ${exits === 1 ? "exit" : "exits"}`, exits > 0 ? "ok" : "bad", "i-warp")}
-	${instrument("modo", mode, "", "i-mode")}
-	${instrument("egress local", gate ? `parkeado ${humanWindow(parked)}` : "libre", gate ? "warn" : "ok", "i-egress")}
-	${instrument("modelos", String(models.length || "—"), "", "i-models")}
-	${instrument("429", `${Number(warp.terminal429s ?? 0)} terminal${Number(warp.terminal429s ?? 0) === 1 ? "" : "es"}`, Number(warp.terminal429s ?? 0) > 0 ? "bad" : "ok", "i-429")}
-	<div class="grow"><span class="k">actualizado</span><span class="clock"><span class="live" id="live" aria-hidden="true"></span><span id="clock">ahora</span></span></div>
-</div>
+<header class="bar" role="group" aria-label="Estado al instante">
+	<div class="brand">
+		<span class="dot" id="pulse" aria-hidden="true"><span class="ping"></span><span class="core" id="live"></span></span>
+		<div><h1>Puente · Consola</h1><p>relay local · telemetría en vivo</p></div>
+	</div>
+	<div class="chips">
+		${instrument("relay", `${relay.port ?? "—"} ${relay.ok ? "up" : "caído"}`, relay.ok ? "ok" : "bad", "i-relay")}
+		${instrument("warp", `${warp.port ?? "—"} · ${exits} ${exits === 1 ? "exit" : "exits"}`, exits > 0 ? "ok" : "bad", "i-warp")}
+		${instrument("modo", mode, "", "i-mode")}
+		${instrument("egress local", gate ? `parkeado ${humanWindow(parked)}` : "libre", gate ? "warn" : "ok", "i-egress")}
+		${instrument("modelos", String(models.length || "—"), "", "i-models")}
+		${instrument("429", `${Number(warp.terminal429s ?? 0)} terminal${Number(warp.terminal429s ?? 0) === 1 ? "" : "es"}`, Number(warp.terminal429s ?? 0) > 0 ? "bad" : "ok", "i-429")}
+	</div>
+	<div class="actions">
+		<button type="button" id="sync" title="Pedir el estado al relay ahora">Actualizar</button>
+		<div class="clock"><span class="k">actualizado</span><span class="v" id="clock">ahora</span></div>
+	</div>
+</header>
+<div class="toasts" id="toasts" role="status" aria-live="polite"></div>
 
 <main>
 	<div class="cols">
@@ -288,20 +335,20 @@ export function renderPanel(state = {}) {
 			<div class="pad">
 				${gateNote}
 				<div class="gauge">
-					<div class="label"><span>cuota local</span><span class="${gate ? "bad" : ""}" style="${gate ? "color:var(--bad)" : "color:var(--ok)"}">${gate ? "parkeada" : "disponible"}</span></div>
-					<div class="track"><div class="fill ${gate ? "bad" : "ok"}" style="width:${gate ? "2%" : "100%"}"></div></div>
+					<div class="label"><span>cuota local</span><span id="gauge-local-state" class="${gate ? "bad" : "ok"}" style="${gate ? "color:var(--bad)" : "color:var(--ok)"}">${gate ? "parkeada" : "disponible"}</span></div>
+					<div class="track"><div class="fill ${gate ? "bad" : "ok"}" id="gauge-local" style="width:${gate ? "2%" : "100%"}"></div></div>
 				</div>
 				<div class="gauge">
-					<div class="label"><span>exits WARP usables</span><span>${exits}</span></div>
-					<div class="track"><div class="fill ${exits > 0 ? "ok" : "bad"}" style="width:${exits > 0 ? "100%" : "2%"}"></div></div>
+					<div class="label"><span>exits WARP usables</span><span id="gauge-warp-state">${exits}</span></div>
+					<div class="track"><div class="fill ${exits > 0 ? "ok" : "bad"}" id="gauge-warp" style="width:${exits > 0 ? "100%" : "2%"}"></div></div>
 				</div>
-				${kv([
-					["modo efectivo", mode],
-					["origen", warp.modeSource ?? "—"],
-					["reciclados", String(warp.recycles ?? 0)],
-					["cross-exit", `${Number(warp.crossExitAttempts ?? 0)} intentos`],
-					["ventana", humanWindow(parked), gate ? "warn" : "ok"],
-				])}
+				<dl class="meta">
+					<div><dt>modo efectivo</dt><dd id="m-mode">${escapeHtml(mode)}</dd></div>
+					<div><dt>origen</dt><dd id="m-origin">${escapeHtml(warp.modeSource ?? "—")}</dd></div>
+					<div><dt>reciclados</dt><dd id="m-recycled">${escapeHtml(String(warp.recycles ?? 0))}</dd></div>
+					<div><dt>cross-exit</dt><dd id="m-cross">${escapeHtml(`${Number(warp.crossExitAttempts ?? 0)} intentos`)}</dd></div>
+					<div class="wide"><dt>ventana de parqueo</dt><dd id="m-window" class="${gate ? "warn" : "ok"}">${escapeHtml(humanWindow(parked))}</dd></div>
+				</dl>
 				<div class="row">
 					<button class="bad" type="button" id="recycle">Reciclar WARP</button>
 				</div>
@@ -333,17 +380,20 @@ export function renderPanel(state = {}) {
 					<button type="button" id="apply">Aplicar modo</button>
 				</div>
 				<p class="hint" id="mode-hint">Elegir un modo no lo aplica: revisá y confirmá con Aplicar.</p>
-				<div class="modes" role="group" aria-label="Reparto de salidas WARP">
-					${exitModeButton("default", "como hoy: siempre la primera salida sana")}
-					${exitModeButton("fifo", "agota la primera salida antes de pasar a la siguiente")}
-					${exitModeButton("parallel", "alterna: dos peticiones seguidas no salen por la misma")}
+				<div class="sub">
+					<h3>Reparto de salidas WARP</h3>
+					<div class="modes" role="group" aria-label="Reparto de salidas WARP">
+						${exitModeButton("default", "como hoy: siempre la primera salida sana")}
+						${exitModeButton("fifo", "agota la primera salida antes de pasar a la siguiente")}
+						${exitModeButton("parallel", "alterna: dos peticiones seguidas no salen por la misma")}
+					</div>
+					${exitModeLine}
+					<div class="row">
+						<button type="button" id="apply-exit">Aplicar reparto</button>
+					</div>
+					<p class="hint" id="exit-hint">Elegir un reparto no lo aplica: revisá y confirmá con Aplicar reparto.</p>
+					<p class="hint" id="exit-distribution">La distribución por salida no se muestra: el relay todavía no publica el contador por salida.</p>
 				</div>
-				${exitModeLine}
-				<div class="row">
-					<button type="button" id="apply-exit">Aplicar reparto</button>
-				</div>
-				<p class="hint" id="exit-hint">Elegir un reparto no lo aplica: revisá y confirmá con Aplicar reparto.</p>
-				<p class="hint" id="exit-distribution">La distribución por salida no se muestra: el relay todavía no publica el contador por salida.</p>
 				<div class="sub">
 					<h3>Salidas WARP</h3>
 					<div class="row">
@@ -373,28 +423,42 @@ export function renderPanel(state = {}) {
 		</section>
 
 		<section class="panel" aria-labelledby="activity-title">
-			<h2 id="activity-title">Qué está pasando <span>lo que el relay sabe ahora</span></h2>
-			<pre class="log" id="log" role="log" aria-label="Actividad del relay">${escapeHtml(
-				activity.length > 0 ? activity.join("\n") : "El relay todavía no registró actividad.",
-			)}</pre>
-			<div class="pad" style="padding-top:8px">
-				${kv([
-					["version", relay.version ?? "—"],
-					...(relayUpdateNotice(relay.version) ? [["actualización", relayUpdateNotice(relay.version)]] : []),
-					["moneda de 429", warp.modeSource === "env" ? "fijada por entorno" : "desde config"],
-				])}
+			<h2 id="activity-title">Actividad <span>lo que el relay sabe ahora</span></h2>
+			<div class="pad">
+				<div class="tools">
+					<button type="button" id="copy-log" title="Copiar la actividad al portapapeles">Copiar</button>
+					<span class="pill" id="activity-count">${activity.length > 0 ? `${activity.length} líneas` : "sin líneas"}</span>
+				</div>
+				<pre class="log" id="log" role="log" aria-label="Actividad del relay">${escapeHtml(
+					activity.length > 0 ? activity.join("\n") : "El relay todavía no registró actividad.",
+				)}</pre>
+				<dl class="meta">
+					<div><dt>version</dt><dd id="m-version">${escapeHtml(relay.version ?? "—")}</dd></div>
+					<div><dt>moneda de 429</dt><dd id="m-moneda">${escapeHtml(warp.modeSource === "env" ? "fijada por entorno" : "desde config")}</dd></div>
+					${notice ? `<div class="wide"><dt>actualización</dt><dd id="m-notice">${escapeHtml(notice)}</dd></div>` : ""}
+				</dl>
 			</div>
 		</section>
 	</div>
 
 	<section class="panel" aria-labelledby="models-title">
 		<h2 id="models-title">Modelos <span>${models.length > 0 ? `${models.length} en el catálogo` : "catálogo sin datos"} · mismo egress para todos</span></h2>
-		<table>
-			<thead><tr>
-				<th scope="col">modelo</th><th scope="col">hosts</th><th scope="col">estado</th><th scope="col" class="r">p50</th>
-			</tr></thead>
-			<tbody>${modelRows}</tbody>
-		</table>
+		<div class="pad" style="padding-bottom:0">
+			<div class="tools">
+				<input type="search" id="model-search" placeholder="buscar modelo…" aria-label="Buscar modelo">
+				<button type="button" class="model-filter" data-filter="all" aria-pressed="true">Todos</button>
+				<button type="button" class="model-filter" data-filter="free" aria-pressed="false">Free</button>
+				<span class="pill" id="model-count">${models.length} ${models.length === 1 ? "visible" : "visibles"}</span>
+			</div>
+		</div>
+		<div class="table-wrap">
+			<table>
+				<thead><tr>
+					<th scope="col">modelo</th><th scope="col">hosts</th><th scope="col">estado</th><th scope="col" class="r">p50</th>
+				</tr></thead>
+				<tbody id="models-tbody">${modelRows}</tbody>
+			</table>
+		</div>
 	</section>
 </main>
 
@@ -403,10 +467,65 @@ export function renderPanel(state = {}) {
 	// the relay's own text, and a failure is shown as a failure.
 	const announcer = document.getElementById("announcer");
 	const clock = document.getElementById("clock");
+	const pulse = document.getElementById("pulse");
+	const toasts = document.getElementById("toasts");
 	let chosen = null;
+	let chosenExit = null;
 
 	function announce(text) {
 		announcer.textContent = text;
+	}
+
+	function esc(value) {
+		return String(value ?? "")
+			.replace(/&/g, "&amp;")
+			.replace(/</g, "&lt;")
+			.replace(/>/g, "&gt;")
+			.replace(/"/g, "&quot;")
+			.replace(/'/g, "&#39;");
+	}
+
+	function winText(ms) {
+		const seconds = Math.max(0, Math.round(Number(ms ?? 0) / 1000));
+		if (seconds === 0) return "libre";
+		if (seconds < 60) return seconds + " s";
+		const hours = Math.floor(seconds / 3600);
+		const minutes = Math.round((seconds % 3600) / 60);
+		if (hours > 0) return hours + " h " + minutes + " min";
+		return minutes + " min";
+	}
+
+	function showToast(result) {
+		const toast = document.createElement("div");
+		toast.className = "toast " + (result.ok ? "ok" : "bad");
+		const title = document.createElement("b");
+		title.textContent = result.title ?? (result.ok ? "Listo" : "Falló");
+		toast.appendChild(title);
+		const lines = Array.isArray(result.lines) ? result.lines : [];
+		if (lines.length > 0) {
+			const body = document.createElement("span");
+			body.textContent = lines.join(" ");
+			toast.appendChild(body);
+		}
+		toasts.appendChild(toast);
+		setTimeout(() => toast.remove(), 4500);
+	}
+
+	function setVal(id, text, tone) {
+		const el = document.getElementById(id);
+		if (!el) return;
+		if (el.textContent !== text) {
+			el.textContent = text;
+			el.classList.add("tick");
+			setTimeout(() => el.classList.remove("tick"), 800);
+		}
+		if (tone !== undefined) el.className = "v" + (tone ? " " + tone : "");
+	}
+
+	function beat() {
+		pulse.classList.remove("beat");
+		void pulse.offsetWidth;
+		pulse.classList.add("beat");
 	}
 
 	async function post(path, body) {
@@ -416,6 +535,147 @@ export function renderPanel(state = {}) {
 			body: JSON.stringify(body ?? {}),
 		});
 		return res.json().catch(() => ({ ok: false, title: "Respuesta ilegible", lines: ["El relay no respondió JSON."] }));
+	}
+
+	function renderExits(rows) {
+		const host = document.getElementById("exits-body");
+		if (!host) return;
+		if (!Array.isArray(rows) || rows.length === 0) {
+			host.innerHTML = '<p class="hint">sin datos</p>';
+			return;
+		}
+		let html = "<table><thead><tr><th>salida</th><th>estado</th><th>ip</th><th>usable</th><th>parqueada</th></tr></thead><tbody>";
+		for (const entry of rows) {
+			const parks = Array.isArray(entry && entry.parkedByModel) ? entry.parkedByModel : [];
+			const parkedText = Number((entry && entry.parkedForMs) ?? 0) > 0 ? "sí · " + winText(entry.parkedForMs) : "no";
+			const modelText = parks.length > 0 ? " (" + parks.map((m) => m.model + " " + winText(m.remainingMs)).join(" · ") + ")" : "";
+			html += "<tr><td>" + esc(entry && entry.id) + "</td><td>" + esc(entry && entry.state) + "</td><td>" + esc(entry && entry.ip) + "</td><td>" + (entry && entry.usable ? "sí" : "no") + "</td><td>" + esc(parkedText + modelText) + "</td></tr>";
+		}
+		host.innerHTML = html + "</tbody></table>";
+	}
+
+	function renderParked(rows) {
+		const host = document.getElementById("parked-body");
+		if (!host) return;
+		if (!Array.isArray(rows)) {
+			host.innerHTML = '<p class="hint">sin datos</p>';
+			return;
+		}
+		if (rows.length === 0) {
+			host.innerHTML = '<p class="hint">nada parqueado</p>';
+			return;
+		}
+		let html = "<table><thead><tr><th>egress</th><th>motivo</th><th>hits</th><th>ventana</th><th>por modelo</th></tr></thead><tbody>";
+		for (const entry of rows) {
+			const perModel = Array.isArray(entry && entry.models) ? entry.models : [];
+			const modelText = perModel.length > 0 ? perModel.map((m) => m.model + " (" + winText(m.remainingMs) + ")").join(" · ") : "—";
+			html += "<tr><td>" + esc(entry && entry.egress) + "</td><td>" + esc(entry && entry.reason) + "</td><td class='r'>" + esc(entry && entry.hits) + "</td><td class='r'>" + esc(winText(entry && entry.remainingMs)) + "</td><td>" + esc(modelText) + "</td></tr>";
+		}
+		host.innerHTML = html + "</tbody></table>";
+	}
+
+	function renderEgressNow(now) {
+		const host = document.getElementById("egress-now-body");
+		if (!host) return;
+		if (!now) {
+			host.innerHTML = '<p class="hint">sin datos</p>';
+			return;
+		}
+		const rows = now.kind === "warp"
+			? [["salida actual", now.exitId ?? "—"], ["IP", now.ip ?? "—"], ["estado", now.parked ? "parkeada " + winText(now.parkedForMs) : "disponible"]]
+			: [["egress actual", "local (IP de la máquina)"], ["estado", now.parked ? "parkeada " + winText(now.parkedForMs) : "disponible"]];
+		let html = '<dl class="kv">';
+		for (const row of rows) {
+			const tone = row[0] === "estado" ? (now.parked ? "warn" : "ok") : "";
+			html += "<dt>" + esc(row[0]) + "</dt><dd" + (tone ? " class='" + tone + "'" : "") + ">" + esc(row[1]) + "</dd>";
+		}
+		host.innerHTML = html + "</dl>";
+	}
+
+	function renderLive(state) {
+		if (!state || typeof state !== "object") return;
+		const relay = state.relay ?? {};
+		const warp = state.warp ?? {};
+		const models = Array.isArray(state.models) ? state.models : [];
+		const gate = relay.gate429 ?? null;
+		const parked = Number(relay.localParkedForMs ?? 0);
+		const exits = Number(warp.exitsUsable ?? 0);
+		const settings = state.settings && typeof state.settings === "object" ? state.settings : null;
+		beat();
+		setVal("i-relay", (relay.port ?? "—") + " " + (relay.ok ? "up" : "caído"), relay.ok ? "ok" : "bad");
+		setVal("i-warp", (warp.port ?? "—") + " · " + exits + " " + (exits === 1 ? "exit" : "exits"), exits > 0 ? "ok" : "bad");
+		setVal("i-mode", ["off", "auto", "on"].includes(warp.mode) ? warp.mode : "off", "");
+		setVal("i-egress", gate ? "parkeado " + winText(parked) : "libre", gate ? "warn" : "ok");
+		setVal("i-models", String(models.length || "—"), "");
+		setVal("i-429", String(Number(warp.terminal429s ?? 0)) + " terminal" + (Number(warp.terminal429s ?? 0) === 1 ? "" : "es"), Number(warp.terminal429s ?? 0) > 0 ? "bad" : "ok");
+		const localFill = document.getElementById("gauge-local");
+		if (localFill) {
+			localFill.className = "fill " + (gate ? "bad" : "ok");
+			localFill.style.width = gate ? "2%" : "100%";
+		}
+		const localState = document.getElementById("gauge-local-state");
+		if (localState) {
+			localState.textContent = gate ? "parkeada" : "disponible";
+			localState.style.color = gate ? "var(--bad)" : "var(--ok)";
+		}
+		const warpFill = document.getElementById("gauge-warp");
+		if (warpFill) {
+			warpFill.className = "fill " + (exits > 0 ? "ok" : "bad");
+			warpFill.style.width = exits > 0 ? "100%" : "2%";
+		}
+		const warpState = document.getElementById("gauge-warp-state");
+		if (warpState) warpState.textContent = String(exits);
+		const setText = (id, text, tone) => {
+			const el = document.getElementById(id);
+			if (!el) return;
+			el.textContent = text;
+			if (tone) el.className = tone;
+		};
+		setText("m-mode", ["off", "auto", "on"].includes(warp.mode) ? warp.mode : "off");
+		setText("m-origin", warp.modeSource ?? "—");
+		setText("m-recycled", String(warp.recycles ?? 0));
+		setText("m-cross", Number(warp.crossExitAttempts ?? 0) + " intentos");
+		setText("m-window", winText(parked), gate ? "warn" : "ok");
+		const gateHost = document.getElementById("gate-note");
+		if (gateHost) {
+			gateHost.className = gate ? "note" : "note calm";
+			if (gate) {
+				gateHost.innerHTML = "<b>El egress local se quedó sin cuota.</b> El relay lo tiene parkeado " + esc(winText(parked)) + " y prefiere WARP. Sin exits frescos, los modelos gratis devuelven 429 aunque el cableado esté bien. <span class='hint'>gate429 · " + esc(gate.cause ?? "desconocido") + "</span>";
+			} else {
+				gateHost.innerHTML = "<b>El egress local puede usarse.</b> No hay castigo activo.";
+			}
+		}
+		const activity = Array.isArray(state.activity) ? state.activity : [];
+		const log = document.getElementById("log");
+		if (log) log.textContent = activity.length > 0 ? activity.join("\n") : "El relay todavía no registró actividad.";
+		const count = document.getElementById("activity-count");
+		if (count) count.textContent = activity.length > 0 ? activity.length + " líneas" : "sin líneas";
+		renderExits(state.exits);
+		renderParked(state.parked);
+		renderEgressNow(state.egress && state.egress.now ? state.egress.now : null);
+		if (settings && document.activeElement !== document.getElementById("max-exits")) {
+			const input = document.getElementById("max-exits");
+			if (input && Number.isInteger(settings.warpMaxExits)) input.value = String(settings.warpMaxExits);
+		}
+		if (settings && document.activeElement !== document.getElementById("pool-size")) {
+			const input = document.getElementById("pool-size");
+			if (input && Number.isInteger(settings.warpPoolSize)) input.value = String(settings.warpPoolSize);
+		}
+	}
+
+	async function refresh() {
+		try {
+			const res = await fetch("${PANEL_PATH}/state");
+			if (!res.ok) return;
+			const state = await res.json();
+			renderLive(state);
+			const now = new Date();
+			const pad = (n) => String(n).padStart(2, "0");
+			clock.textContent = pad(now.getHours()) + ":" + pad(now.getMinutes()) + ":" + pad(now.getSeconds());
+		} catch {
+			// A refresh that cannot reach the relay leaves the last measured
+			// values on screen: it never invents a state.
+		}
 	}
 
 	document.querySelectorAll("[data-mode]").forEach((button) => {
@@ -435,10 +695,9 @@ export function renderPanel(state = {}) {
 		if (!chosen) return announce("Elegí un modo primero.");
 		const result = await post("${PANEL_PATH}/mode", { mode: chosen });
 		announce((result.title ?? "") + " " + (result.lines ?? []).join(" "));
+		showToast(result);
 		if (result.ok) setTimeout(refresh, 400);
 	});
-
-	let chosenExit = null;
 
 	document.querySelectorAll("[data-exit-mode]").forEach((button) => {
 		button.addEventListener("click", () => {
@@ -455,6 +714,7 @@ export function renderPanel(state = {}) {
 		if (!chosenExit) return announce("Elegí un reparto de salidas primero.");
 		const result = await post("${PANEL_PATH}/exit-mode", { mode: chosenExit });
 		announce((result.title ?? "") + " " + (result.lines ?? []).join(" "));
+		showToast(result);
 		if (result.ok) setTimeout(refresh, 400);
 	});
 
@@ -464,6 +724,7 @@ export function renderPanel(state = {}) {
 			const input = document.getElementById("max-exits");
 			const result = await post("${PANEL_PATH}/max-exits", { max: String(input?.value ?? "").trim() });
 			announce((result.title ?? "") + " " + (result.lines ?? []).join(" "));
+			showToast(result);
 			if (result.ok) setTimeout(refresh, 400);
 		});
 	}
@@ -474,126 +735,77 @@ export function renderPanel(state = {}) {
 			const input = document.getElementById("pool-size");
 			const result = await post("${PANEL_PATH}/pool-size", { size: String(input?.value ?? "").trim() });
 			announce((result.title ?? "") + " " + (result.lines ?? []).join(" "));
+			showToast(result);
 			if (result.ok) setTimeout(refresh, 400);
 		});
 	}
 
-	document.getElementById("recycle").addEventListener("click", async (event) => {
-		const button = event.currentTarget;
-		if (button.dataset.armed !== "yes") {
-			button.dataset.armed = "yes";
-			button.textContent = "Confirmar: rota los exits ahora";
+	const recycle = document.getElementById("recycle");
+	let recycleArmed = false;
+	recycle.addEventListener("click", async () => {
+		if (!recycleArmed) {
+			recycleArmed = true;
+			recycle.textContent = "Confirmar reciclado";
 			return;
 		}
-		button.dataset.armed = "no";
-		button.textContent = "Reciclando…";
-		const result = await post("${PANEL_PATH}/recycle");
+		recycleArmed = false;
+		recycle.textContent = "Reciclar WARP";
+		const result = await post("${PANEL_PATH}/recycle", {});
 		announce((result.title ?? "") + " " + (result.lines ?? []).join(" "));
-		setTimeout(refresh, 400);
+		showToast(result);
+		if (result.ok) setTimeout(refresh, 400);
 	});
 
-	const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-	function winText(ms) {
-		const s = Math.max(0, Math.round(Number(ms ?? 0) / 1000));
-		if (s === 0) return "libre";
-		if (s < 60) return s + " s";
-		const h = Math.floor(s / 3600);
-		const m = Math.round((s % 3600) / 60);
-		return h > 0 ? h + " h " + m + " min" : m + " min";
-	}
-	function setVal(id, text, tone) {
-		const el = document.getElementById(id);
-		if (!el) return;
-		const changed = el.textContent !== text;
-		el.textContent = text;
-		el.className = "v" + (tone ? " " + tone : "");
-		if (changed) {
-			el.classList.add("tick");
-			setTimeout(() => el.classList.remove("tick"), 750);
-		}
-	}
-	function beat() {
-		const live = document.getElementById("live");
-		if (!live) return;
-		live.classList.remove("beat");
-		void live.offsetWidth;
-		live.classList.add("beat");
-	}
-	function renderLive(state) {
-		const relay = state.relay ?? {};
-		const warp = state.warp ?? {};
-		const models = Array.isArray(state.models) ? state.models : [];
-		setVal("i-relay", (relay.port ?? "—") + " " + (relay.ok ? "up" : "caído"), relay.ok ? "ok" : "bad");
-		const exits = Number(warp.exitsUsable ?? 0);
-		setVal("i-warp", (warp.port ?? "—") + " · " + exits + (exits === 1 ? " exit" : " exits"), exits > 0 ? "ok" : "bad");
-		setVal("i-mode", warp.mode ?? "off", "");
-		const gate = relay.gate429 ?? null;
-		setVal("i-egress", gate ? "parkeado " + winText(relay.localParkedForMs ?? 0) : "libre", gate ? "warn" : "ok");
-		setVal("i-models", String(models.length || "—"), "");
-		const total = Number(warp.terminal429s ?? 0);
-		setVal("i-429", total + " terminal" + (total === 1 ? "" : "es"), total > 0 ? "bad" : "ok");
-		const now = state.egress && state.egress.now;
-		const nowBody = document.getElementById("egress-now-body");
-		if (nowBody) {
-			if (!now) nowBody.innerHTML = '<p class="hint">sin datos</p>';
-			else {
-				const parkedText = now.parked ? "parkeada " + winText(now.parkedForMs) : "disponible";
-				const rows = now.kind === "warp"
-					? [["salida actual", now.exitId ?? "—"], ["IP", now.ip ?? "—"], ["estado", parkedText]]
-					: [["egress actual", "local (IP de la máquina)"], ["estado", parkedText]];
-				nowBody.innerHTML = '<dl class="kv">' + rows.map(([k, v]) => "<dt>" + esc(k) + "</dt><dd>" + esc(v) + "</dd>").join("") + "</dl>";
+	const sync = document.getElementById("sync");
+	if (sync) sync.addEventListener("click", () => refresh());
+
+	const copyLog = document.getElementById("copy-log");
+	if (copyLog) {
+		copyLog.addEventListener("click", async () => {
+			const log = document.getElementById("log");
+			try {
+				await navigator.clipboard.writeText(log?.textContent ?? "");
+				showToast({ ok: true, title: "Actividad copiada" });
+			} catch {
+				showToast({ ok: false, title: "No se pudo copiar", lines: ["El navegador negó el portapapeles."] });
 			}
-		}
-		const exitsBody = document.getElementById("exits-body");
-		if (exitsBody) {
-			if (!Array.isArray(state.exits) || state.exits.length === 0) exitsBody.innerHTML = '<p class="hint">sin datos</p>';
-			else exitsBody.innerHTML = "<table><thead><tr><th>salida</th><th>estado</th><th>ip</th><th>usable</th><th>parqueada</th></tr></thead><tbody>" + state.exits.map((entry) => {
-				const parks = Array.isArray(entry?.parkedByModel) ? entry.parkedByModel : [];
-				const parkedText = Number(entry?.parkedForMs ?? 0) > 0 ? "sí · " + winText(entry.parkedForMs) : "no";
-				const modelText = parks.length ? " (" + parks.map((m) => m.model + " " + winText(m.remainingMs)).join(" · ") + ")" : "";
-				return "<tr><td>" + esc(entry?.id ?? "—") + "</td><td>" + esc(entry?.state ?? "—") + "</td><td>" + esc(entry?.ip ?? "—") + "</td><td>" + (entry?.usable ? "sí" : "no") + "</td><td>" + esc(parkedText + modelText) + "</td></tr>";
-			}).join("") + "</tbody></table>";
-		}
-		const parkedBody = document.getElementById("parked-body");
-		if (parkedBody) {
-			if (!Array.isArray(state.parked)) parkedBody.innerHTML = '<p class="hint">sin datos</p>';
-			else if (state.parked.length === 0) parkedBody.innerHTML = '<p class="hint">nada parqueado</p>';
-			else parkedBody.innerHTML = "<table><thead><tr><th>egress</th><th>motivo</th><th>hits</th><th>ventana</th><th>por modelo</th></tr></thead><tbody>" + state.parked.map((entry) => {
-				const ms = Array.isArray(entry?.models) ? entry.models : [];
-				const modelText = ms.length ? ms.map((m) => m.model + " (" + winText(m.remainingMs) + ")").join(" · ") : "—";
-				return "<tr><td>" + esc(entry?.egress ?? "—") + "</td><td>" + esc(entry?.reason ?? "—") + "</td><td>" + esc(entry?.hits ?? "—") + "</td><td>" + esc(winText(entry?.remainingMs)) + "</td><td>" + esc(modelText) + "</td></tr>";
-			}).join("") + "</tbody></table>";
-		}
+		});
 	}
-	async function refresh() {
-		try {
-			const res = await fetch("${PANEL_PATH}/state", { headers: { accept: "application/json" } });
-			if (!res.ok) return;
-			const state = await res.json();
-			clock.textContent = new Date().toLocaleTimeString();
-			renderLive(state);
-			beat();
-			announce("Estado actualizado.");
-			return state;
-		} catch {
-			clock.textContent = "sin respuesta";
-		}
+
+	let activeFilter = "all";
+	function applyModelFilter() {
+		const query = String(document.getElementById("model-search")?.value ?? "").trim().toLowerCase();
+		const rows = document.querySelectorAll("#models-tbody tr[data-name]");
+		let visible = 0;
+		rows.forEach((row) => {
+			const name = row.dataset.name ?? "";
+			const isFree = row.dataset.free === "true";
+			const match = (activeFilter === "all" || isFree) && (query === "" || name.includes(query));
+			row.style.display = match ? "" : "none";
+			if (match) visible += 1;
+		});
+		const count = document.getElementById("model-count");
+		if (count) count.textContent = visible + (visible === 1 ? " visible" : " visibles");
 	}
-	setInterval(refresh, 2000);
+	const search = document.getElementById("model-search");
+	if (search) search.addEventListener("input", applyModelFilter);
+	document.querySelectorAll(".model-filter").forEach((button) => {
+		button.addEventListener("click", () => {
+			activeFilter = button.dataset.filter ?? "all";
+			document.querySelectorAll(".model-filter").forEach((other) => {
+				other.setAttribute("aria-pressed", String(other === button));
+			});
+			applyModelFilter();
+		});
+	});
+
 	refresh();
+	setInterval(refresh, 2000);
 </script>
 </body>
 </html>`;
 }
 
-/**
- * Answer one panel request, or return undefined to let the relay handle it.
- *
- * The panel owns only its own paths. `deps` is injected so the whole surface can
- * be tested without a socket: `loadState`, `setMode`, `setExitMode` and `recycle`
- * are the four things the page can do. The panel never writes the configuration
- * itself — not even for the exit mode, whose writer belongs to the relay.
- */
 export async function handlePanel(request, deps) {
 	const method = String(request.method ?? "GET").toUpperCase();
 	const pathname = String(request.pathname ?? "");

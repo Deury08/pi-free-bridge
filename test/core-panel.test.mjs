@@ -25,7 +25,7 @@ for (const name of ["PI_FREE_BRIDGE_WARP_MODE", "RELAY_WARP_MODE", "FREE_BRIDGE_
 	delete process.env[name];
 }
 
-const { PANEL_MODES, PANEL_PATH, escapeHtml, handlePanel, humanWindow, renderPanel } = await import(
+const { PANEL_MODES, PANEL_PATH, escapeHtml, handlePanel, humanWindow, renderPanel, availableRelayVersion } = await import(
 	"../core/panel.mjs"
 );
 
@@ -490,4 +490,23 @@ test("S1: the console shows it is alive while refreshing", () => {
 	assert.match(html, /@keyframes beat/, "and it beats on every refresh");
 	assert.match(html, /@keyframes flash/, "changed values flash when they move");
 	assert.match(html, /classList\.add\("tick"\)/, "the refresh marks the values that changed");
+});
+
+test("S7: the update notice reads directory slots as well as the legacy file slots", () => {
+	assert.equal(availableRelayVersion({ relayScript: "relays/relay-0.9.9.mjs" }), "0.9.9", "legacy file slot");
+	assert.equal(availableRelayVersion({ relayScript: "relays/relay-0.9.9/relay.mjs" }), "0.9.9", "directory slot");
+	assert.equal(availableRelayVersion({ relayScript: "relays/relay-0.9.9/core/relay.mjs" }), undefined, "a nested core file is not the entry point");
+	assert.equal(availableRelayVersion({}), undefined, "an empty pointer names nothing");
+});
+
+test("the console design carries the mockup's affordances without external assets", () => {
+	const html = renderPanel(state());
+	assert.match(html, /<header class="bar"/, "the instrument bar is a header");
+	assert.match(html, /id="toasts"/, "results surface as toasts and in the announcer");
+	assert.match(html, /id="sync"/, "the reader can ask for the state on demand");
+	assert.match(html, /id="model-search"/, "the catalogue can be searched");
+	assert.match(html, /data-filter="free"/, "and filtered to free models");
+	assert.match(html, /id="copy-log"/, "the activity log can be copied");
+	assert.match(html, /role="log"/, "the log keeps its role");
+	assert.doesNotMatch(html, /<link\b/, "still no stylesheet fetch");
 });
