@@ -29,3 +29,6 @@ jobs:
 
       - name: Clean-machine container end-to-end (activation, slot closure, live Pi prompt)
         run: test/container/pi-e2e.sh
+
+      - name: Clean-machine container end-to-end for opencode (adapter tarball, slot closure, live opencode prompt)
+        run: test/container/opencode-e2e.sh
