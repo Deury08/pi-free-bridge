@@ -156,6 +156,9 @@ export function renderPanel(state = {}) {
 	// S3/S4 (panel-vivo): the pool as the relay judges it, the ledger's live
 	// parks and the current egress. A relay that does not publish them says
 	// "sin datos"; it is never rendered as zero.
+	const settings = state.settings && typeof state.settings === "object" ? state.settings : null;
+	const maxExits = settings && Number.isInteger(settings.warpMaxExits) && settings.warpMaxExits >= 1 ? settings.warpMaxExits : null;
+	const poolSize = settings && Number.isInteger(settings.warpPoolSize) && settings.warpPoolSize >= 1 ? settings.warpPoolSize : null;
 	const exitRows = Array.isArray(state.exits) ? state.exits : null;
 	const parkedRows = Array.isArray(state.parked) ? state.parked : null;
 	const egress = state.egress && typeof state.egress === "object" ? state.egress : null;
@@ -329,6 +332,28 @@ export function renderPanel(state = {}) {
 				</div>
 				<p class="hint" id="exit-hint">Elegir un reparto no lo aplica: revisá y confirmá con Aplicar reparto.</p>
 				<p class="hint" id="exit-distribution">La distribución por salida no se muestra: el relay todavía no publica el contador por salida.</p>
+				<div class="row">
+					<label for="max-exits">Límite de salidas</label>
+					<input id="max-exits" type="number" min="1" step="1" inputmode="numeric" value="${maxExits === null ? "" : escapeHtml(String(maxExits))}" placeholder="sin límite" aria-describedby="max-exits-hint">
+					<button type="button" id="apply-max-exits">Aplicar límite</button>
+				</div>
+				<p class="hint" id="max-exits-hint">${
+					maxExits !== null
+						? `El relay usa hasta ${escapeHtml(String(maxExits))} ${maxExits === 1 ? "salida" : "salidas"} del pool WARP.`
+						: settings
+							? "El relay usa todas las salidas del pool (sin límite)."
+							: "sin datos"
+				}</p>
+				<div class="row">
+					<label for="pool-size">Pool del proxy WARP</label>
+					<input id="pool-size" type="number" min="1" step="1" inputmode="numeric" value="${poolSize === null ? "" : escapeHtml(String(poolSize))}" placeholder="default del proxy" aria-describedby="pool-size-hint">
+					<button type="button" id="apply-pool-size">Aplicar pool</button>
+				</div>
+				<p class="hint" id="pool-size-hint">${
+					poolSize !== null
+						? `El proxy WARP quema hasta ${escapeHtml(String(poolSize))} ${poolSize === 1 ? "salida" : "salidas"} en su pool (se aplica al reiniciar el proxy).`
+						: "sin datos"
+				}</p>
 			</div>
 		</section>
 
@@ -417,6 +442,26 @@ export function renderPanel(state = {}) {
 		announce((result.title ?? "") + " " + (result.lines ?? []).join(" "));
 		if (result.ok) setTimeout(refresh, 400);
 	});
+
+	const maxButton = document.getElementById("apply-max-exits");
+	if (maxButton) {
+		maxButton.addEventListener("click", async () => {
+			const input = document.getElementById("max-exits");
+			const result = await post("${PANEL_PATH}/max-exits", { max: String(input?.value ?? "").trim() });
+			announce((result.title ?? "") + " " + (result.lines ?? []).join(" "));
+			if (result.ok) setTimeout(refresh, 400);
+		});
+	}
+
+	const poolButton = document.getElementById("apply-pool-size");
+	if (poolButton) {
+		poolButton.addEventListener("click", async () => {
+			const input = document.getElementById("pool-size");
+			const result = await post("${PANEL_PATH}/pool-size", { size: String(input?.value ?? "").trim() });
+			announce((result.title ?? "") + " " + (result.lines ?? []).join(" "));
+			if (result.ok) setTimeout(refresh, 400);
+		});
+	}
 
 	document.getElementById("recycle").addEventListener("click", async (event) => {
 		const button = event.currentTarget;
@@ -579,6 +624,70 @@ export async function handlePanel(request, deps) {
 			};
 		}
 		const result = await deps.setExitMode(exitMode);
+		return { status: result?.ok === false ? 409 : 200, headers: { "content-type": "application/json" }, body: JSON.stringify(result) };
+	}
+
+	if (pathname === `${PANEL_PATH}/max-exits` && method === "POST") {
+		// S2 (panel-vivo): a whole count of at least one, checked here before any
+		// writer sees it. Anything else is refused and nothing is written.
+		const raw = request.body?.max;
+		const text = typeof raw === "number" ? String(raw) : String(raw ?? "").trim();
+		const max = /^\d+$/.test(text) ? Number(text) : NaN;
+		if (!Number.isInteger(max) || max < 1) {
+			return {
+				status: 400,
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify({
+					ok: false,
+					title: "Límite de salidas inválido",
+					lines: [`«${String(raw ?? "")}» no es una cantidad de salidas. Tiene que ser un entero mayor o igual a 1. Nada cambió.`],
+				}),
+			};
+		}
+		if (typeof deps.setMaxExits !== "function") {
+			return {
+				status: 503,
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify({
+					ok: false,
+					title: "Sin cablear",
+					lines: ["Este relay no puede cambiar el límite de salidas todavía. Nada cambió."],
+				}),
+			};
+		}
+		const result = await deps.setMaxExits(max);
+		return { status: result?.ok === false ? 409 : 200, headers: { "content-type": "application/json" }, body: JSON.stringify(result) };
+	}
+
+	if (pathname === `${PANEL_PATH}/pool-size` && method === "POST") {
+		// S2 (panel-vivo): the proxy's pool size. Checked here before the writer
+		// sees it; the writer preserves every other key of the proxy config.
+		const raw = request.body?.size;
+		const text = typeof raw === "number" ? String(raw) : String(raw ?? "").trim();
+		const size = /^\d+$/.test(text) ? Number(text) : NaN;
+		if (!Number.isInteger(size) || size < 1) {
+			return {
+				status: 400,
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify({
+					ok: false,
+					title: "Tamaño de pool inválido",
+					lines: [`«${String(raw ?? "")}» no es un tamaño de pool. Tiene que ser un entero mayor o igual a 1. Nada cambió.`],
+				}),
+			};
+		}
+		if (typeof deps.setPoolSize !== "function") {
+			return {
+				status: 503,
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify({
+					ok: false,
+					title: "Sin cablear",
+					lines: ["Este relay no puede cambiar el tamaño del pool todavía. Nada cambió."],
+				}),
+			};
+		}
+		const result = await deps.setPoolSize(size);
 		return { status: result?.ok === false ? 409 : 200, headers: { "content-type": "application/json" }, body: JSON.stringify(result) };
 	}
 

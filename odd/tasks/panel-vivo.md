@@ -27,3 +27,5 @@ S4. "ver si ahotra estoy en una ip paraqueada" — el panel muestra el egress ac
 L1. "genial, ahora el panel, quiero que se vea mas vivo que que se configure todo hasta cuantas salidas debe tener el relay etc , tambien ver las parqueadas y ver si ahotra estoy en una ip paraqueada etc"
 L2. "Las dos cosas" (límite de salidas que usa el relay + tamaño del pool del proxy WARP).
 L3. Peer confirmó que el panel queda a mi cargo ("Nada mio en core/panel.mjs, core/warp.mjs ni panelDeps/loadState… tomalo vos").
+L4. T1+T2 entregados en PR #99 (`feat/panel-vivo`): `96ee9a6` (estado) y `0e042b4` (consola viva). Slice de 747 líneas en dos commits; la consola se mantiene en el mismo PR.
+L5. T3 y T4 van en rama apilada `feat/panel-settings` sobre `feat/panel-vivo`.

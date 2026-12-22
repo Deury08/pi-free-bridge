@@ -296,7 +296,17 @@ test("T1 S2: settings publishes the effective warp, exit and wire modes without 
 			quotaLedgerPath: ledgerFile(),
 			port: 9999,
 		}).loadState();
-		assert.deepEqual(state.settings, { warpMode: "auto", warpExitMode: "fifo", wireMode: "v2" });
+		assert.deepEqual(state.settings, { warpMode: "auto", warpExitMode: "fifo", warpMaxExits: null, warpPoolSize: null, wireMode: "v2" });
+		const capped = await panelDeps({
+			warpProxy: TEST_WARP_PROXY,
+			warpMode: "auto",
+			warpExitMode: "fifo",
+			warpMaxExits: 2,
+			wireMode: "v2",
+			quotaLedgerPath: ledgerFile(),
+			port: 9999,
+		}).loadState();
+		assert.equal(capped.settings.warpMaxExits, 2, "the cap the relay is applying is published");
 		assert.equal(state.warp.mode, "auto", "the existing field stays for existing readers");
 		assert.equal(state.warp.warpExitMode, "fifo", "the existing field stays for existing readers");
 	} finally {
