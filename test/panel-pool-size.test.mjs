@@ -140,3 +140,25 @@ test("S2: pool size and exit cap refuse an absurd count instead of accepting any
 		rmSync(dir, { recursive: true, force: true });
 	}
 });
+
+test("S2: the proxy's own /health publishes the pool size the panel shows", async () => {
+	const { createServer } = await import("node:http");
+	let body = { ok: true, pool_size: 3 };
+	const server = createServer((req, res) => {
+		res.writeHead(200, { "content-type": "application/json" });
+		res.end(JSON.stringify(body));
+	});
+	await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+	const port = server.address().port;
+	try {
+		const config = { warpProxy: `http://127.0.0.1:${port}`, warpHealthPath: "/health" };
+		assert.equal(await relay.readWarpProxyPoolSize(config), 3, "pool_size is read from the proxy health");
+		body = { ok: true };
+		assert.equal(await relay.readWarpProxyPoolSize(config), undefined, "a health without pool_size says nothing");
+		body = { ok: true, pool_size: "nope" };
+		assert.equal(await relay.readWarpProxyPoolSize(config), undefined, "a malformed value is not a count");
+		assert.equal(await relay.readWarpProxyPoolSize({ warpProxy: "" }), undefined);
+	} finally {
+		await new Promise((resolve) => server.close(resolve));
+	}
+});

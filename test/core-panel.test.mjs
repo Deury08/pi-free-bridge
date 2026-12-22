@@ -470,3 +470,24 @@ test("S3/S4: the new views escape every value that came from the relay or ledger
 	assert.doesNotMatch(hostile, /<svg onload/);
 	assert.match(hostile, /&lt;script&gt;alert\(3\)&lt;\/script&gt;/, "hostile ledger text is shown as text");
 });
+
+test("S2: the tuning controls are visible inputs with clear labels, styled like the console", () => {
+	const html = renderPanel({
+		...state(),
+		settings: { warpMode: "auto", warpExitMode: "default", warpMaxExits: 2, warpPoolSize: 4, warpPoolSizeSource: "proxy", wireMode: "v2" },
+	});
+	assert.match(html, /input\[type=number\]\{/, "the number inputs have the console's own style, not the browser default");
+	assert.match(html, /Cuántas salidas usa el relay/);
+	assert.match(html, /Tamaño del pool del proxy WARP/);
+	assert.match(html, /id="max-exits"[^>]*value="2"/, "the applied cap is the field's value");
+	assert.match(html, /id="pool-size"[^>]*value="4"/, "the pool size the proxy reports is the field's value");
+	assert.match(html, /publicado por el proxy/, "and the panel says where that number came from");
+});
+
+test("S1: the console shows it is alive while refreshing", () => {
+	const html = renderPanel(state());
+	assert.match(html, /id="live"/, "a live indicator sits in the instrument bar");
+	assert.match(html, /@keyframes beat/, "and it beats on every refresh");
+	assert.match(html, /@keyframes flash/, "changed values flash when they move");
+	assert.match(html, /classList\.add\("tick"\)/, "the refresh marks the values that changed");
+});
