@@ -29,3 +29,8 @@ L2. "Las dos cosas" (límite de salidas que usa el relay + tamaño del pool del 
 L3. Peer confirmó que el panel queda a mi cargo ("Nada mio en core/panel.mjs, core/warp.mjs ni panelDeps/loadState… tomalo vos").
 L4. T1+T2 entregados en PR #99 (`feat/panel-vivo`): `96ee9a6` (estado) y `0e042b4` (consola viva). Slice de 747 líneas en dos commits; la consola se mantiene en el mismo PR.
 L5. T3 y T4 van en rama apilada `feat/panel-settings` sobre `feat/panel-vivo`.
+
+## Log (cont.)
+- L6: El dueño decidió que `cpamc-free-bridge` **no se publica** (queda en el árbol, sin publicar en npm).
+- L7: origin/master quedó adelante de lo local: PR #109 `681aab0` (adapters 0.8.6) y, en camino del peer, el e2e de opencode (segundo step dentro del job `container-e2e`, archivos `Dockerfile.opencode`, `opencode-e2e.sh`, `opencode-e2e-run.sh`); required checks sin cambios: `[unit, container-e2e]`.
+- L8: extensión instalada en la máquina actualizada con `pi update npm:pi-free-bridge` → 0.8.2 a 0.8.6; el relay vivo (pid 174493) corre 0.8.6 desde `relays/relay-0.8.6/relay.mjs`.
