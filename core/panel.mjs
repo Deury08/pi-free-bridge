@@ -22,6 +22,9 @@
 // `warpExitMode` value is *which* WARP exit is named in each attempt; `mode`
 // above is *whether* WARP is used at all. Two keys, never confused.
 import { WARP_EXIT_MODES, normalizeWarpExitMode } from "./menu.mjs";
+
+/** Largest count the panel accepts for the exit cap or the proxy pool (S2). */
+export const MAX_WARP_TUNING_VALUE = 64;
 import { compareRelayVersion } from "./relay-install.mjs";
 import { readPointer } from "./state.mjs";
 
@@ -334,7 +337,7 @@ export function renderPanel(state = {}) {
 				<p class="hint" id="exit-distribution">La distribución por salida no se muestra: el relay todavía no publica el contador por salida.</p>
 				<div class="row">
 					<label for="max-exits">Límite de salidas</label>
-					<input id="max-exits" type="number" min="1" step="1" inputmode="numeric" value="${maxExits === null ? "" : escapeHtml(String(maxExits))}" placeholder="sin límite" aria-describedby="max-exits-hint">
+					<input id="max-exits" type="number" min="1" max="64" step="1" inputmode="numeric" value="${maxExits === null ? "" : escapeHtml(String(maxExits))}" placeholder="sin límite" aria-describedby="max-exits-hint">
 					<button type="button" id="apply-max-exits">Aplicar límite</button>
 				</div>
 				<p class="hint" id="max-exits-hint">${
@@ -346,7 +349,7 @@ export function renderPanel(state = {}) {
 				}</p>
 				<div class="row">
 					<label for="pool-size">Pool del proxy WARP</label>
-					<input id="pool-size" type="number" min="1" step="1" inputmode="numeric" value="${poolSize === null ? "" : escapeHtml(String(poolSize))}" placeholder="default del proxy" aria-describedby="pool-size-hint">
+					<input id="pool-size" type="number" min="1" max="64" step="1" inputmode="numeric" value="${poolSize === null ? "" : escapeHtml(String(poolSize))}" placeholder="default del proxy" aria-describedby="pool-size-hint">
 					<button type="button" id="apply-pool-size">Aplicar pool</button>
 				</div>
 				<p class="hint" id="pool-size-hint">${
@@ -633,14 +636,14 @@ export async function handlePanel(request, deps) {
 		const raw = request.body?.max;
 		const text = typeof raw === "number" ? String(raw) : String(raw ?? "").trim();
 		const max = /^\d+$/.test(text) ? Number(text) : NaN;
-		if (!Number.isInteger(max) || max < 1) {
+		if (!Number.isInteger(max) || max < 1 || max > MAX_WARP_TUNING_VALUE) {
 			return {
 				status: 400,
 				headers: { "content-type": "application/json" },
 				body: JSON.stringify({
 					ok: false,
 					title: "Límite de salidas inválido",
-					lines: [`«${String(raw ?? "")}» no es una cantidad de salidas. Tiene que ser un entero mayor o igual a 1. Nada cambió.`],
+					lines: [`«${String(raw ?? "")}» no es una cantidad de salidas. Tiene que ser un entero entre 1 y ${MAX_WARP_TUNING_VALUE}. Nada cambió.`],
 				}),
 			};
 		}
@@ -665,14 +668,14 @@ export async function handlePanel(request, deps) {
 		const raw = request.body?.size;
 		const text = typeof raw === "number" ? String(raw) : String(raw ?? "").trim();
 		const size = /^\d+$/.test(text) ? Number(text) : NaN;
-		if (!Number.isInteger(size) || size < 1) {
+		if (!Number.isInteger(size) || size < 1 || size > MAX_WARP_TUNING_VALUE) {
 			return {
 				status: 400,
 				headers: { "content-type": "application/json" },
 				body: JSON.stringify({
 					ok: false,
 					title: "Tamaño de pool inválido",
-					lines: [`«${String(raw ?? "")}» no es un tamaño de pool. Tiene que ser un entero mayor o igual a 1. Nada cambió.`],
+					lines: [`«${String(raw ?? "")}» no es un tamaño de pool. Tiene que ser un entero entre 1 y ${MAX_WARP_TUNING_VALUE}. Nada cambió.`],
 				}),
 			};
 		}
