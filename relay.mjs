@@ -915,6 +915,25 @@ export function writeWarpPoolSize(size, path = warpConfigPath()) {
 	}
 }
 
+/** The pool size the proxy reports about itself (`pool_size` in its `/health`).
+ *  Read-only, bounded timeout, never throws: absent means "the proxy did not
+ *  say", which the panel renders as its own state, not as zero. */
+export async function readWarpProxyPoolSize(config) {
+	const proxy = String(config?.warpProxy ?? "").trim().replace(/\/+$/, "");
+	if (!proxy) return undefined;
+	try {
+		const res = await fetch(warpHealthUrl(config.warpProxy, config.warpHealthPath), {
+			method: "GET",
+			signal: AbortSignal.timeout(WARP_EXITS_TIMEOUT_MS),
+		});
+		if (!res.ok) return undefined;
+		const body = await res.json();
+		return normalizeWarpMaxExits(body?.pool_size);
+	} catch {
+		return undefined;
+	}
+}
+
 /** Hot reload, same one-read-per-request cost as the other switches. */
 function refreshWarpMaxExits(config) {
 	if (!config.warpConfigPath) return;
@@ -5220,6 +5239,8 @@ export function panelDeps(config) {
 			const exitMode = normalizeWarpExitMode(config.warpExitMode) ?? DEFAULT_WARP_EXIT_MODE;
 			// Read-only: the ledger is a cache the relay writes on its own path, and
 			// the console only observes it (no pruning, no rewrite, no mutation).
+			const poolFromFile = readWarpPoolSize(config.warpPoolConfigPath) ?? null;
+			const poolSize = poolFromFile ?? (await readWarpProxyPoolSize(config)) ?? null;
 			const ledger = readQuotaLedger(panelQuotaLedgerPath(config));
 			const ledgerEgresses =
 				ledger && ledger.egresses && typeof ledger.egresses === "object" ? ledger.egresses : {};
@@ -5361,12 +5382,13 @@ export function panelDeps(config) {
 					warpMode: mode,
 					warpExitMode: exitMode,
 					warpMaxExits: normalizeWarpMaxExits(config.warpMaxExits) ?? null,
-					warpPoolSize: readWarpPoolSize(config.warpPoolConfigPath) ?? null,
+					warpPoolSize: poolFromFile ?? poolSize,
+					warpPoolSizeSource: poolFromFile ? "config" : poolSize ? "proxy" : null,
 					wireMode,
 				},
 				models,
 				activity: [
-					`relay listening 127.0.0.1:${config.port} · v${RELAY_VERSION}`,
+					`relay listening 127.0.0.1:${config.port ?? (Number(process.env.PI_FREE_BRIDGE_RELAY_PORT) || DEFAULT_PORT)} · v${RELAY_VERSION}`,
 					`warp ${mode} · origen ${config.warpModeSource ?? "config"} · ${exitsUsable} exit(s) usable(s)`,
 					parkedForMs > 0
 						? `egress local parkeado ${Math.ceil(parkedForMs / 1000)} s`

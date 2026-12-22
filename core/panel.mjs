@@ -60,7 +60,7 @@ section.panel>h2 span{color:var(--dim);letter-spacing:0;text-transform:none}
 .gauge{display:grid;gap:4px}
 .gauge .label{display:flex;justify-content:space-between;font-size:11.5px;color:var(--muted)}
 .gauge .track{height:6px;background:#131b26;border-radius:2px;overflow:hidden}
-.gauge .fill{height:100%;background:var(--ok)}.gauge .fill.warn{background:var(--warn)}.gauge .fill.bad{background:var(--bad)}
+.gauge .fill{height:100%;background:var(--ok);transition:width .6s ease}.gauge .fill.warn{background:var(--warn)}.gauge .fill.bad{background:var(--bad)}
 .note{border-left:2px solid var(--warn);background:#12100a;padding:9px 11px;color:#e3cd7f;font-size:12px;line-height:1.55}
 .note b{color:#f6e2a0}.note code{color:#d8c07a}
 .note.calm{border-left-color:var(--ok);background:#0a1410;color:#9fd8b5}
@@ -85,6 +85,14 @@ td.r{text-align:right}tr:last-child td{border-bottom:0}
 .t.ok{color:#86efac;border-color:#1c6b3f}.t.w{color:#f3d67a;border-color:#4a3a08}.t.b{color:#fca5a5;border-color:#4a1a1a}
 .sub{border-top:1px solid var(--line2);padding-top:9px;display:grid;gap:6px}
 .sub h3{margin:0;font-size:10px;letter-spacing:.9px;text-transform:uppercase;color:var(--dim);font-weight:500}
+input[type=number]{font:12.5px var(--mono);background:#0b1119;color:var(--text);border:1px solid var(--line);border-radius:4px;padding:6px 8px;width:9ch}
+input[type=number]::placeholder{color:var(--dim)}
+.row label{flex:1 1 100%;color:var(--muted);font-size:11.5px}
+.live{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--ok);margin-right:6px;vertical-align:middle}
+@keyframes beat{0%{box-shadow:0 0 0 0 rgba(34,197,94,.65)}100%{box-shadow:0 0 0 9px rgba(34,197,94,0)}}
+.live.beat{animation:beat .9s ease-out}
+@keyframes flash{0%{filter:brightness(2.2)}100%{filter:none}}
+.v.tick{animation:flash .7s ease-out}
 .status{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
 @media(max-width:1180px){.cols{grid-template-columns:1fr 1fr}}
 @media(max-width:760px){.cols{grid-template-columns:1fr}.bar>div{flex:1 1 45%}}
@@ -162,6 +170,7 @@ export function renderPanel(state = {}) {
 	const settings = state.settings && typeof state.settings === "object" ? state.settings : null;
 	const maxExits = settings && Number.isInteger(settings.warpMaxExits) && settings.warpMaxExits >= 1 ? settings.warpMaxExits : null;
 	const poolSize = settings && Number.isInteger(settings.warpPoolSize) && settings.warpPoolSize >= 1 ? settings.warpPoolSize : null;
+	const poolSource = settings && typeof settings.warpPoolSizeSource === "string" ? settings.warpPoolSizeSource : null;
 	const exitRows = Array.isArray(state.exits) ? state.exits : null;
 	const parkedRows = Array.isArray(state.parked) ? state.parked : null;
 	const egress = state.egress && typeof state.egress === "object" ? state.egress : null;
@@ -269,7 +278,7 @@ export function renderPanel(state = {}) {
 	${instrument("egress local", gate ? `parkeado ${humanWindow(parked)}` : "libre", gate ? "warn" : "ok", "i-egress")}
 	${instrument("modelos", String(models.length || "—"), "", "i-models")}
 	${instrument("429", `${Number(warp.terminal429s ?? 0)} terminal${Number(warp.terminal429s ?? 0) === 1 ? "" : "es"}`, Number(warp.terminal429s ?? 0) > 0 ? "bad" : "ok", "i-429")}
-	<div class="grow"><span class="k">actualizado</span><span class="clock" id="clock">ahora</span></div>
+	<div class="grow"><span class="k">actualizado</span><span class="clock"><span class="live" id="live" aria-hidden="true"></span><span id="clock">ahora</span></span></div>
 </div>
 
 <main>
@@ -335,28 +344,31 @@ export function renderPanel(state = {}) {
 				</div>
 				<p class="hint" id="exit-hint">Elegir un reparto no lo aplica: revisá y confirmá con Aplicar reparto.</p>
 				<p class="hint" id="exit-distribution">La distribución por salida no se muestra: el relay todavía no publica el contador por salida.</p>
-				<div class="row">
-					<label for="max-exits">Límite de salidas</label>
-					<input id="max-exits" type="number" min="1" max="64" step="1" inputmode="numeric" value="${maxExits === null ? "" : escapeHtml(String(maxExits))}" placeholder="sin límite" aria-describedby="max-exits-hint">
-					<button type="button" id="apply-max-exits">Aplicar límite</button>
+				<div class="sub">
+					<h3>Salidas WARP</h3>
+					<div class="row">
+						<label for="max-exits">Cuántas salidas usa el relay (1–64)</label>
+						<input id="max-exits" type="number" min="1" max="64" step="1" inputmode="numeric" value="${maxExits === null ? "" : escapeHtml(String(maxExits))}" placeholder="sin límite" aria-describedby="max-exits-hint">
+						<button type="button" id="apply-max-exits">Aplicar</button>
+					</div>
+					<p class="hint" id="max-exits-hint">${
+						maxExits !== null
+							? `El relay usa hasta ${escapeHtml(String(maxExits))} ${maxExits === 1 ? "salida" : "salidas"} del pool WARP.`
+							: settings
+								? "El relay usa todas las salidas del pool (sin límite)."
+								: "sin datos"
+					}</p>
+					<div class="row">
+						<label for="pool-size">Tamaño del pool del proxy WARP (1–64)</label>
+						<input id="pool-size" type="number" min="1" max="64" step="1" inputmode="numeric" value="${poolSize === null ? "" : escapeHtml(String(poolSize))}" placeholder="—" aria-describedby="pool-size-hint">
+						<button type="button" id="apply-pool-size">Aplicar</button>
+					</div>
+					<p class="hint" id="pool-size-hint">${
+						poolSize !== null
+							? `El proxy WARP trabaja con ${escapeHtml(String(poolSize))} ${poolSize === 1 ? "salida" : "salidas"}${poolSource === "proxy" ? " (publicado por el proxy)" : " (configurado)"}. Escribir un número lo guarda en la config del proxy; se aplica cuando el proxy reinicie.`
+							: "El proxy no publicó su tamaño de pool. Escribí un número para fijarlo; se aplica cuando el proxy reinicie."
+					}</p>
 				</div>
-				<p class="hint" id="max-exits-hint">${
-					maxExits !== null
-						? `El relay usa hasta ${escapeHtml(String(maxExits))} ${maxExits === 1 ? "salida" : "salidas"} del pool WARP.`
-						: settings
-							? "El relay usa todas las salidas del pool (sin límite)."
-							: "sin datos"
-				}</p>
-				<div class="row">
-					<label for="pool-size">Pool del proxy WARP</label>
-					<input id="pool-size" type="number" min="1" max="64" step="1" inputmode="numeric" value="${poolSize === null ? "" : escapeHtml(String(poolSize))}" placeholder="default del proxy" aria-describedby="pool-size-hint">
-					<button type="button" id="apply-pool-size">Aplicar pool</button>
-				</div>
-				<p class="hint" id="pool-size-hint">${
-					poolSize !== null
-						? `El proxy WARP quema hasta ${escapeHtml(String(poolSize))} ${poolSize === 1 ? "salida" : "salidas"} en su pool (se aplica al reiniciar el proxy).`
-						: "sin datos"
-				}</p>
 			</div>
 		</section>
 
@@ -492,8 +504,20 @@ export function renderPanel(state = {}) {
 	function setVal(id, text, tone) {
 		const el = document.getElementById(id);
 		if (!el) return;
+		const changed = el.textContent !== text;
 		el.textContent = text;
 		el.className = "v" + (tone ? " " + tone : "");
+		if (changed) {
+			el.classList.add("tick");
+			setTimeout(() => el.classList.remove("tick"), 750);
+		}
+	}
+	function beat() {
+		const live = document.getElementById("live");
+		if (!live) return;
+		live.classList.remove("beat");
+		void live.offsetWidth;
+		live.classList.add("beat");
 	}
 	function renderLive(state) {
 		const relay = state.relay ?? {};
@@ -548,6 +572,7 @@ export function renderPanel(state = {}) {
 			const state = await res.json();
 			clock.textContent = new Date().toLocaleTimeString();
 			renderLive(state);
+			beat();
 			announce("Estado actualizado.");
 			return state;
 		} catch {
