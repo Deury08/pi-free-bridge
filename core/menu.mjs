@@ -18,6 +18,7 @@ import { API_KEY, RELAY_PORT, recycleWarp, relayBaseUrl, relayStatus } from "./c
 import {
 	MAX_WARP_TUNING_VALUE,
 	WARP_MODES,
+	ensureWarp,
 	normalizeWarpMaxExits,
 	normalizeWarpMode,
 	readWarpPoolSize,
@@ -402,6 +403,20 @@ export async function runMenuAction(id, options = {}) {
 
 	const status = collaborator("status", async () => relayStatus());
 	const recycle = collaborator("recycle", async () => recycleWarp());
+	// A recycle against a dead proxy only reports a refusal; when a host does not
+	// inject it, try to bring WARP back first (binary present -> spawn, probe ok
+	// -> no-op). A host with an injected deps object only gets this when it hands
+	// over `ensureWarp` explicitly, so tests never spawn anything.
+	const ensure = collaborator(
+		"ensureWarp",
+		async () => {
+			try {
+				return await ensureWarp();
+			} catch {
+				return false;
+			}
+		},
+	);
 	const config = collaborator("config", defaultConfigDeps());
 	const warpConfig = collaborator("warpConfig", defaultWarpConfigDeps());
 	const catalog = collaborator("catalog", defaultCatalog);
@@ -424,6 +439,7 @@ export async function runMenuAction(id, options = {}) {
 		}
 		if (id === "recycle-warp") {
 			if (typeof recycle !== "function") return missingDependency(id, "recycle");
+			if (typeof ensure === "function" && !(await ensure())) return describeWarpDown();
 			return describeRecycle(await recycle());
 		}
 		if (id === "set-warp-mode") {
@@ -495,11 +511,28 @@ function describeStatus(status) {
 	return { ok: status?.state === "healthy", title: "Estado del puente", lines };
 }
 
+/** The proxy is not answering and could not be started (no binary or a failed
+ *  spawn): say so before asking the relay to rotate nothing. */
+function describeWarpDown() {
+	return {
+		ok: false,
+		title: "El proxy WARP no responde",
+		lines: [
+			"No hay proxy WARP contestando en el puerto local y no se pudo arrancar.",
+			"Instalá o actualizá WARP y volvé a intentar; nada cambió.",
+		],
+	};
+}
+
 function describeRecycle(result) {
-	if (result?.state === "recycled") {
+	// control.recycleWarp answers {status} (recycled|refused|unreachable) while
+	// test doubles and older callers may send {state}; accept both so a real
+	// recycle is never reported as a failure.
+	const outcome = result?.state ?? result?.status;
+	if (outcome === "recycled") {
 		return { ok: true, title: "WARP reciclado", lines: ["El relay pidió una dirección nueva."] };
 	}
-	if (result?.state === "refused") {
+	if (outcome === "refused") {
 		// The relay's own reason, never a friendlier invention.
 		return { ok: false, title: "El relay se negó", lines: [result.reason ?? "sin motivo informado"] };
 	}

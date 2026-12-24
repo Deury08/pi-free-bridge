@@ -132,6 +132,46 @@ test("a recycle repeats the relay's refusal instead of inventing success", async
 	assert.equal(recycled.ok, true);
 });
 
+test("a recycle accepts control.recycleWarp's status shape, not only state", async () => {
+	const recycled = await runMenuAction("recycle-warp", {
+		deps: { recycle: async () => ({ status: "recycled", body: {} }) },
+	});
+	assert.equal(recycled.ok, true, "a real recycled answer must not be reported as a failure");
+
+	const refused = await runMenuAction("recycle-warp", {
+		deps: { recycle: async () => ({ status: "refused", reason: "proxy_down" }) },
+	});
+	assert.equal(refused.ok, false);
+	assert.deepEqual(refused.lines, ["proxy_down"]);
+});
+
+test("a recycle brings WARP back first and refuses plainly when it cannot", async () => {
+	let ensured = 0;
+	let recycled = 0;
+	const ok = await runMenuAction("recycle-warp", {
+		deps: {
+			ensureWarp: async () => (ensured++, true),
+			recycle: async () => (recycled++, { status: "recycled" }),
+		},
+	});
+	assert.equal(ok.ok, true);
+	assert.deepEqual([ensured, recycled], [1, 1]);
+
+	const down = await runMenuAction("recycle-warp", {
+		deps: {
+			ensureWarp: async () => false,
+			recycle: async () => {
+				recycled++;
+				return { status: "recycled" };
+			},
+		},
+	});
+	assert.equal(down.ok, false);
+	assert.equal(down.title, "El proxy WARP no responde");
+	assert.equal(recycled, 1, "a dead proxy must not reach the relay's recycle route");
+	assert.match(down.lines.join("\n"), /Instalá o actualizá WARP/);
+});
+
 test("an invented warp mode is rejected and nothing is written", async () => {
 	let writes = 0;
 	const result = await runMenuAction("set-warp-mode", {
