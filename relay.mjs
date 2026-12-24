@@ -29,7 +29,19 @@ import { createServer } from "node:http";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { writeBridgeConfig, BRIDGE_CONFIG_PATH, warpConfigPath } from "./core/relay.mjs";
+import {
+	BRIDGE_CONFIG_PATH,
+	MAX_WARP_TUNING_VALUE,
+	normalizeWarpMaxExits,
+	readWarpPoolSize,
+	writeBridgeConfig,
+	writeWarpPoolSize,
+} from "./core/relay.mjs";
+
+// The tuning helpers and the pool config hold one definition in the core now,
+// shared with the panel. The relay re-exports them so its named surface is
+// unchanged for every caller and test that already imports them here.
+export { MAX_WARP_TUNING_VALUE, normalizeWarpMaxExits, readWarpPoolSize, writeWarpPoolSize };
 
 // ---------------------------------------------------------------------------
 // Gate helpers (pure, exported for tests)
@@ -832,24 +844,6 @@ function refreshWarpExitMode(config) {
 	config.warpExitMode = fileMode;
 }
 
-/** Largest count the panel accepts for the exit cap or the proxy pool: a typo
- *  must not turn into thousands of tunnels. Reads of a file value are not
- *  clamped — a value outside the bound simply fails the write that set it. */
-export const MAX_WARP_TUNING_VALUE = 64;
-
-/** S2 (panel-vivo): how many exits of the proxy pool the relay may use. A whole
- *  count of at least one, or undefined meaning "no cap" (today's rule). */
-export function normalizeWarpMaxExits(value) {
-	const n =
-		typeof value === "number"
-			? value
-			: typeof value === "string" && value.trim() !== ""
-				? Number(value.trim())
-				: NaN;
-	if (!Number.isInteger(n) || n < 1) return undefined;
-	return n;
-}
-
 /** Pure: the first N exits of the pool, or the pool itself with no cap. */
 export function capWarpExits(entries, max) {
 	const limit = normalizeWarpMaxExits(max);
@@ -866,52 +860,6 @@ export function readFileWarpMaxExits(path) {
 		return normalizeWarpMaxExits(parsed && typeof parsed === "object" ? parsed.warpMaxExits : undefined);
 	} catch {
 		return undefined;
-	}
-}
-
-/** S2 (panel-vivo): the proxy's own pool size, read from warp-minimal's config
- *  file. The bridge only reads it here; it never treats it as its own store. */
-export function readWarpPoolSize(path = warpConfigPath()) {
-	try {
-		const raw = readFileSync(path, "utf8");
-		const parsed = JSON.parse(raw.startsWith("\uFEFF") ? raw.slice(1) : raw);
-		return normalizeWarpMaxExits(parsed && typeof parsed === "object" ? parsed.pool_size : undefined);
-	} catch {
-		return undefined;
-	}
-}
-
-/** Write pool_size into the proxy config, preserving every other key (listen,
- *  health_path, stack, log_path). Only the panel's explicit action does this:
- *  the file belongs to warp-minimal and the change applies when the proxy
- *  starts or restarts. Atomic temp + rename. */
-export function writeWarpPoolSize(size, path = warpConfigPath()) {
-	const chosen = normalizeWarpMaxExits(size);
-	if (!chosen || chosen > MAX_WARP_TUNING_VALUE) {
-		return {
-			ok: false,
-			title: "Tamaño de pool inválido",
-			lines: [`Tiene que ser un entero entre 1 y ${MAX_WARP_TUNING_VALUE}. Nada cambió.`],
-		};
-	}
-	let current = {};
-	try {
-		if (existsSync(path)) {
-			const raw = readFileSync(path, "utf8");
-			const parsed = JSON.parse(raw.startsWith("\uFEFF") ? raw.slice(1) : raw);
-			if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) current = parsed;
-		}
-	} catch (error) {
-		return { ok: false, title: "No se pudo leer la configuración del proxy WARP", lines: [String(error?.message ?? error)] };
-	}
-	try {
-		mkdirSync(dirname(path), { recursive: true });
-		const temp = `${path}.panel-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
-		writeFileSync(temp, `${JSON.stringify({ ...current, pool_size: chosen }, null, 2)}\n`);
-		renameSync(temp, path);
-		return { ok: true, title: `Pool del proxy WARP en ${chosen}`, lines: ["Se aplica cuando el proxy WARP reinicie (o arranque)."] };
-	} catch (error) {
-		return { ok: false, title: "No se pudo escribir la configuración del proxy WARP", lines: [String(error?.message ?? error)] };
 	}
 }
 

@@ -37,12 +37,14 @@ import {
 	isInstalledWarpBinary,
 	isLoopbackHost,
 	isVersionedRelayBinName,
+	normalizeWarpMaxExits,
 	normalizeWarpMode,
 	observePortHeld,
 	parseListen,
 	parseRelayCatalog,
 	probeWarp,
 	readBridgeConfig,
+	readWarpPoolSize,
 	readWarpProcess,
 	recordWarpProcess,
 	relayEnv,
@@ -61,6 +63,10 @@ import {
 	warpInstallPath,
 	writeBridgeConfig,
 } from "./core/relay.mjs";
+
+// The shared menu action model owns the two tuning actions, the panel URL and
+// the opener so Pi and the other hosts cannot disagree about any of them.
+import { menuInput, openPanel, panelUrl, runMenuAction } from "./core/menu.mjs";
 
 // The download progress readout serves both release paths — the warp-minimal
 // binary and the relay binary — so it has one definition in the core (T1b).
@@ -1061,6 +1067,29 @@ type WarpPromptContext = {
 	};
 };
 
+/** Shape a shared menu action reports back. */
+type MenuActionResult = { ok?: boolean; title?: string; lines?: readonly string[] };
+
+/** One notification for every shared action answer: refusal warns, everything
+ *  else informs, and the title/lines are the action's own words. */
+function notifyMenuResult(ctx: WarpPromptContext, result: MenuActionResult | undefined): void {
+	const title = typeof result?.title === "string" ? result.title : "";
+	const lines = Array.isArray(result?.lines) ? result.lines.join("\n") : "";
+	ctx.ui.notify(`${title}\n${lines}`, result?.ok === false ? "warning" : "info");
+}
+
+/** Open the relay panel from a menu choice and report what the opener said.
+ *  The opener is injectable so a test never launches a browser. */
+export async function openPanelChoice(
+	ctx: WarpPromptContext,
+	url: string,
+	open: (url: string) => Promise<MenuActionResult> = openPanel as unknown as (
+		url: string,
+	) => Promise<MenuActionResult>,
+): Promise<void> {
+	notifyMenuResult(ctx, await open(url));
+}
+
 /** Bring WARP up, offering the guided download only when no binary exists.
  *  Returns whether WARP ended up answering its health endpoint. Never downloads
  *  without an explicit yes from ctx.ui.confirm. */
@@ -1185,7 +1214,7 @@ function printDryRun(
 // Registration
 // ---------------------------------------------------------------------------
 
-/** The seven menu entries, in the order the owner dictated. Never reorder. */
+/** The menu entries, in the order the owner dictated. Never reorder. */
 export const MENU_ITEMS = [
 	"Instalar / actualizar relay",
 	"Estado del relay",
@@ -1195,6 +1224,8 @@ export const MENU_ITEMS = [
 	"Modelos",
 	"Refrescar sesión",
 	"Instalar/actualizar warp",
+	"Tope de salidas WARP",
+	"Tamaño del pool del proxy WARP",
 ] as const;
 
 /** Named menu indices, so the dispatch never depends on a bare number. */
@@ -1206,6 +1237,8 @@ export const MENU_WIRE = 4;
 export const MENU_MODELS = 5;
 export const MENU_REFRESH = 6;
 export const MENU_UPDATE_WARP = 7;
+export const MENU_WARP_MAX_EXITS = 8;
+export const MENU_WARP_POOL_SIZE = 9;
 
 /** The sectors, in the order the owner asked for: relay and warp are the two
  *  binaries, the wire protocol is how the relay talks upstream, and everything
@@ -1214,7 +1247,7 @@ export const MENU_UPDATE_WARP = 7;
  *  two have nothing in common except living in the same file. */
 export const MENU_SECTIONS: ReadonlyArray<{ label: string; actions: readonly number[] }> = [
 	{ label: "Relay", actions: [MENU_INSTALL, MENU_STATUS] },
-	{ label: "WARP", actions: [MENU_WARP, MENU_UPDATE_WARP, MENU_RECYCLE] },
+	{ label: "WARP", actions: [MENU_WARP, MENU_UPDATE_WARP, MENU_RECYCLE, MENU_WARP_MAX_EXITS, MENU_WARP_POOL_SIZE] },
 	{ label: "Red", actions: [MENU_WIRE] },
 	{ label: "Sesión", actions: [MENU_MODELS, MENU_REFRESH] },
 ];
@@ -1258,6 +1291,55 @@ export function visibleMenuIndices(state: {
  *  order is the reading order, not an implementation detail. */
 export function sectorActions(actions: readonly number[], visible: readonly number[]): number[] {
 	return actions.filter((index) => visible.includes(index));
+}
+
+/** The bottom row every Pi menu carries: the relay's own web panel. It is built
+ *  from the relay port alone and never consults relay health, so a stopped relay
+ *  is exactly when the link is still offered. */
+export function panelMenuEntry(port: number = RELAY_PORT): { label: string; url: string } {
+	const url = panelUrl(port);
+	return { label: `Panel web (${url})`, url };
+}
+
+/** A tuning row names its current value; absence is its own state, never 0. */
+export function warpTuningLabel(label: string, value: number | undefined, absent: string): string {
+	return `${label} — ahora: ${value === undefined ? absent : value}`;
+}
+
+/** The prompt copy for a shared input action, carrying the bounds the action
+ *  itself declares. Pure so the range the user sees can be asserted directly. */
+export function tuningPrompt(
+	info: { label?: string; title?: string; min?: number; max?: number } | undefined,
+	fallbackLabel: string,
+): { title: string; placeholder: string } {
+	const label = info?.label ?? info?.title ?? fallbackLabel;
+	const min = typeof info?.min === "number" ? info.min : 1;
+	const max = typeof info?.max === "number" ? info.max : 64;
+	return { title: `${label} (entero entre ${min} y ${max})`, placeholder: `${min}–${max}` };
+}
+
+/** Current WARP exit cap, read from the bridge configuration the same way the
+ *  shared action reads it. Absent means "sin límite", not 0. */
+function currentWarpMaxExits(): number | undefined {
+	const config = readBridgeConfig() as { warpMaxExits?: unknown } | undefined;
+	return normalizeWarpMaxExits(config?.warpMaxExits);
+}
+
+/** Current proxy pool size: the proxy config file first, then the proxy's own
+ *  `/health` (`pool_size`), matching what the panel and shared action report.
+ *  Never throws and never invents a number: absent means "sin datos". */
+async function currentWarpPoolSize(): Promise<number | undefined> {
+	const fromConfig = normalizeWarpMaxExits(readWarpPoolSize());
+	if (fromConfig !== undefined) return fromConfig;
+	const target = resolveWarpTarget();
+	try {
+		const res = await fetch(target.healthUrl, { signal: AbortSignal.timeout(1500) });
+		if (!res.ok) return undefined;
+		const body = (await res.json()) as { pool_size?: unknown };
+		return normalizeWarpMaxExits(body?.pool_size);
+	} catch {
+		return undefined;
+	}
 }
 
 /** What a row can honestly say about being behind. The label carries a fact, not
@@ -1618,9 +1700,12 @@ export default async function (pi: ExtensionAPI) {
 		return bin !== undefined && existsSync(bin);
 	}
 
-	/** ctx shape the menu needs: notify/confirm always, select when Pi offers it. */
+	/** ctx shape the menu needs: notify/confirm always, select/input when Pi offers them. */
 	type MenuCtx = WarpPromptContext & {
-		ui: { select?(title: string, options: string[]): Promise<string | undefined> };
+		ui: {
+			select?(title: string, options: string[]): Promise<string | undefined>;
+			input?(title: string, placeholder?: string): Promise<string | undefined>;
+		};
 	};
 
 	/** Health payload fields this file reads beyond the shared type. */
@@ -2317,6 +2402,31 @@ export default async function (pi: ExtensionAPI) {
 		return undefined;
 	}
 
+	/** Ask for and apply one of the two WARP tuning numbers through the shared
+	 *  menu action. The prompt copy comes from `menuInput`, the write/read from
+	 *  `runMenuAction`; PI keeps no second copy of either rule. */
+	async function promptWarpTuning(
+		ctx: MenuCtx,
+		id: "set-warp-max-exits" | "set-warp-pool-size",
+		fallbackLabel: string,
+	): Promise<void> {
+		if (typeof ctx.ui.input !== "function") {
+			ctx.ui.notify("Este menú necesita una UI para pedir el número.", "warning");
+			return;
+		}
+		let info: { label?: string; title?: string; min?: number; max?: number } | undefined;
+		try {
+			info = (await menuInput(id)) as typeof info;
+		} catch {
+			info = undefined;
+		}
+		const prompt = tuningPrompt(info, fallbackLabel);
+		const answer = await ctx.ui.input(prompt.title, prompt.placeholder);
+		if (answer === undefined || answer === null) return;
+		const result = await runMenuAction(id, { value: answer });
+		notifyMenuResult(ctx, result as MenuActionResult);
+	}
+
 	/** The one flat menu behind `/free-bridge`. Toggles show the current state
 	 *  in their label so choosing one is never a guess. */
 	async function runMenu(ctx: MenuCtx): Promise<void> {
@@ -2336,11 +2446,16 @@ export default async function (pi: ExtensionAPI) {
 			actions: sectorActions(section.actions, visible),
 		})).filter((section) => section.actions.length > 0);
 
-		const pickedSector = await pickMenuItem(
-			ctx,
-			sections.map((section) => section.label),
-		);
+		// The panel link is offered below the sectors regardless of relay health:
+		// it is how a stopped relay's own console gets opened. It is also repeated
+		// below every action list so it is never more than one level away.
+		const panel = panelMenuEntry(RELAY_PORT);
+		const pickedSector = await pickMenuItem(ctx, [...sections.map((section) => section.label), panel.label]);
 		if (pickedSector === undefined) return;
+		if (pickedSector === sections.length) {
+			await openPanelChoice(ctx, panel.url);
+			return;
+		}
 		const section = sections[pickedSector];
 		if (!section) return;
 
@@ -2351,6 +2466,12 @@ export default async function (pi: ExtensionAPI) {
 			let label: string = MENU_ITEMS[index];
 			if (index === MENU_WARP) label = `${label} — ahora: ${warpNow}`;
 			if (index === MENU_WIRE) label = `${label} — ahora: ${wireNow}`;
+			if (index === MENU_WARP_MAX_EXITS) {
+				label = warpTuningLabel(label, currentWarpMaxExits(), "sin límite");
+			}
+			if (index === MENU_WARP_POOL_SIZE) {
+				label = warpTuningLabel(label, await currentWarpPoolSize(), "sin datos");
+			}
 			if (index === MENU_UPDATE_WARP) {
 				label = `${label}${menuUpdateSuffix({
 					latestTag: await latestPublishedTag(WARP_RELEASE_API),
@@ -2367,8 +2488,12 @@ export default async function (pi: ExtensionAPI) {
 			labels.push(label);
 		}
 
-		const picked = await pickMenuItem(ctx, labels);
+		const picked = await pickMenuItem(ctx, [...labels, panel.label]);
 		if (picked === undefined) return;
+		if (picked === labels.length) {
+			await openPanelChoice(ctx, panel.url);
+			return;
+		}
 		const index = section.actions[picked];
 
 		switch (index) {
@@ -2395,6 +2520,12 @@ export default async function (pi: ExtensionAPI) {
 				return;
 			case MENU_UPDATE_WARP:
 				await runWarpUpdate(ctx);
+				return;
+			case MENU_WARP_MAX_EXITS:
+				await promptWarpTuning(ctx, "set-warp-max-exits", MENU_ITEMS[MENU_WARP_MAX_EXITS]);
+				return;
+			case MENU_WARP_POOL_SIZE:
+				await promptWarpTuning(ctx, "set-warp-pool-size", MENU_ITEMS[MENU_WARP_POOL_SIZE]);
 				return;
 			default:
 				return;
