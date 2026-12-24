@@ -510,3 +510,10 @@ test("the console design carries the mockup's affordances without external asset
 	assert.match(html, /role="log"/, "the log keeps its role");
 	assert.doesNotMatch(html, /<link\b/, "still no stylesheet fetch");
 });
+
+test("the panel's inline script parses: a broken script leaves every control dead", () => {
+	const html = renderPanel(state());
+	const match = html.match(/<script>([\s\S]*)<\/script>/);
+	assert.ok(match, "the panel carries its inline script");
+	assert.doesNotThrow(() => new Function(match[1]), "the script the browser receives has no syntax error");
+});
