@@ -1,11 +1,11 @@
 # pi-free-bridge para opencode
 
-Registra los modelos libres del relay como un provider de opencode y maneja el
-relay por HTTP. Nada más: la instalación de binarios sigue viviendo en la
-extensión de Pi, que es la única que pregunta antes de tocar el proxy.
+Registra los modelos libres del relay como un provider de opencode y aporta el
+menú `/free-bridge` sobre el relay. Comparte `core/*.mjs` con la extensión de Pi
+y el adaptador de CPAMC: no duplica relay, control ni modelo de menú.
 
-Si Pi ya levantó el relay, este adaptador lo encuentra y lo reusa. Nunca arranca
-un segundo.
+Si Pi u otro host ya levantó el relay, este adaptador lo encuentra y lo reusa.
+Nunca arranca un segundo.
 
 ## Instalar
 
@@ -120,41 +120,59 @@ OPENCODE_CONFIG_DIR=/tmp/oc-test opencode models | grep pi-free-bridge
 node --test packages/opencode/test/
 ```
 
-Catorce casos: registro del catálogo, las tres reglas de arriba, las tres
-respuestas del reciclado, el reuso del relay, la ausencia de código de migración
-y la forma del entry point que opencode carga.
+44 casos: registro del catálogo, las tres reglas de arriba, las tres respuestas
+del reciclado, el reuso del relay, la ausencia de código de migración, el entry
+point que opencode carga y la paridad del menú compartido con el panel.
 
 ## Menú
 
-opencode no trae menú propio, así que el puente aporta uno: `/free-bridge` en el prompt y
-la entrada **Puente** en la paleta de comandos. Ambas abren el mismo diálogo, con las
-mismas acciones que el menú `/free-bridge` de Pi y las que sirve el panel.
-
-`/relay` sigue funcionando como alias, para quien aprendió esa forma.
+opencode no trae menú propio, así que el puente aporta uno: `/free-bridge` en el
+prompt, `/relay` como alias para quien aprendió la forma vieja, y la entrada
+**Puente** en la paleta de comandos. Todas abren el mismo diálogo con el modelo
+compartido `core/menu.mjs` (el mismo que usa Pi; CPAMC todavía no renderiza menú,
+sólo escribe `config.yaml`, con el plugin Go diferido en T9 de
+`odd/tasks/multi-host-bridge.md`).
 
 | Acción | Qué hace |
 | --- | --- |
-| Estado del relay | Puerto, versión, modo de WARP y exits usables |
+| Instalar / actualizar relay | Deja el `relay.mjs` del paquete en el slot versionado compartido; no reinicia un relay que esté respondiendo |
+| Estado del puente | Relay, WARP y egress ahora mismo |
+| Diagnóstico | Configuración, puerto, versión y lo necesario para pegar en un issue |
+| Modo de WARP | `off`, `auto` u `on`: **si** se usa WARP; aplica en la próxima petición sin reiniciar |
+| Reparto de salidas WARP | `default`, `fifo` o `parallel`: **cuál** salida sale en cada petición; marca la actual como `(actual)` y aplica en la próxima petición |
+| Tope de salidas WARP | Entero `1..64` para `warpMaxExits`: cuántas salidas del pool puede usar el relay; aplica en la próxima petición |
+| Pool del proxy WARP | Entero `1..64` para `pool_size` en la config de `warp-minimal`; conserva las demás claves y aplica cuando el proxy reinicia o arranca |
+| Instalar / actualizar WARP | Pide confirmación, descarga y verifica la última release de `warp-minimal`; es la única acción que detiene el proxy |
 | Reciclar WARP | Pide confirmación y rota los exits; las llamadas en curso pueden cortarse |
-| Modo de WARP | Elige entre `off`, `auto` y `on`: **si** se usa WARP |
-| Reparto de salidas WARP | Elige entre `default`, `fifo` y `parallel`: **cuál** de las salidas WARP sale en cada petición |
-| Diagnóstico | Lo que el relay sabe de su cuota y su egress |
+| Protocolo | `v1` o `v2`: qué headers viajan al upstream; aplica en la próxima petición |
+| Modelos | Lista los modelos gratis que publica el catálogo del relay |
+| Refrescar sesión | Relee el catálogo y lo republica en la sesión si el host aporta el publicador; sin publicador devuelve el aviso de dependencia faltante en lugar de fingir el refresco |
 
-Las cinco acciones no viven acá: son las de `core/menu.mjs`, el mismo modelo que
-renderiza el menú de Pi y el plugin de CPAMC. Este adaptador sólo las muestra y
-repite lo que devuelven, sin inventar un resultado: si el relay se niega, el toast
-dice exactamente lo que dijo el relay.
+Debajo de las acciones, fuera de los sectores, hay una fila que no es una acción:
+**Panel web: http://127.0.0.1:8788/panel**. Abre el panel en el navegador de
+forma best-effort (`xdg-open`, `open` o `cmd start`) y siempre muestra la URL,
+también en máquinas sin interfaz.
 
-El reparto de salidas es un valor **guardado**, así que el diálogo lo muestra antes
-de que elijas nada: el título dice cuál está en vigor y la opción actual aparece
-marcada como `(actual)`. `tui.js` no lo deduce: viene de
-`menuChoice("set-warp-exit-mode")` en `core/menu.mjs`, que lee la misma
-configuración que el relay lee y contra la que se escribe. `default` — el
-comportamiento de hoy — es una opción real, y un archivo que todavía no guardó
-nada se lee como `default` diciendo además que nunca se eligió. El cambio se
-aplica en la próxima petición: el relay relee la configuración y no hay que
-reiniciar nada.
+Las acciones no viven acá: son las de `core/menu.mjs`, que lee y escribe la misma
+configuración que el relay y que el panel. Este adaptador sólo muestra el modelo
+y repite lo que devuelven, sin inventar un resultado: si el relay se niega, el
+toast dice exactamente lo que dijo el relay. Los valores de tope y pool fuera de
+`1..64` se rechazan sin escribir; la escritura es atómica (temporal + rename).
+
+El reparto de salidas es un valor **guardado**: `menuChoice` lo lee de la misma
+configuración que usa el relay, la opción vigente aparece como `(actual)` y un
+archivo que nunca guardó nada se lee como `default`. El relay relee la config en
+cada petición, así que el cambio no necesita reiniciar nada.
 
 El menú necesita el archivo `tui.js` junto a `index.js` en el directorio del
 plugin: opencode descubre la parte TUI por directorio y resuelve el punto de
 entrada por nombre de archivo, sin mirar `package.json`.
+
+## Panel web
+
+El panel se sirve en `http://127.0.0.1:8788/panel` (el puerto del relay) sin abrir
+puertos nuevos y se refresca cada 2 segundos leyendo `/health`. Muestra egress
+actual, salidas WARP, parqueadas, modo/reparto y controles de tope de salidas y
+pool del proxy; el detalle de cada vista y de las variables `RELAY_PANEL_PORT` /
+`RELAY_PANEL_HOST` está en el [README principal](../../README.md#el-panel-del-puente)
+y en [`docs/tecnico.md`](../../docs/tecnico.md).

@@ -4,6 +4,73 @@
 > `pi install` pulls this repository directly from `master`, so binary releases
 > were no longer needed). Content is verbatim from the GitHub release bodies.
 
+## Unreleased — ajustes de WARP desde el menú y link al panel
+
+- **Tope de salidas WARP y Pool del proxy WARP en el menú**: la sección WARP de
+  `/free-bridge` (Pi) y del menú de opencode ofrece las dos mismas perillas que el
+  panel — `warpMaxExits` (tope de salidas del pool) y `pool_size` (tamaño del pool
+  del proxy WARP), enteros `1..64`. El tope aplica en la próxima petición (el relay
+  lo re-lee por request); el pool lo toma el proxy WARP al reiniciarse. La
+  validación y la escritura son las del panel (`writeBridgeConfig` y
+  `writeWarpPoolSize`, ahora en `core/relay.mjs` como fuente única).
+- **Link al panel al final del menú**: debajo de las secciones aparece siempre
+  `Panel web: http://127.0.0.1:8788/panel` (según el puerto del relay); al elegirlo
+  se abre el panel en el navegador (best-effort `xdg-open`/`open`/`cmd start`) y la
+  URL queda visible para copiar.
+
+## 0.8.6
+
+- Panel web inline sin assets externos, con la versión de relay disponible en el
+  slot (`availableRelayVersion`), controles de tope de salidas y pool visibles y
+  consola viva con vistas Salidas / Parqueadas / Egress.
+- El e2e de Docker (CI `container-e2e`) cubre Pi y opencode: `node:24` + bun +
+  `@opencode/cli@2.5.1`, adaptador desde su tarball, slot `0.8.0` roto sembrado,
+  10 modelos, closure del slot, `/health` con la versión del paquete y prompt real.
+
+## 0.8.5
+
+- Tope de salidas y pool del proxy acotados a `1..64` (`MAX_WARP_TUNING_VALUE`) en
+  rutas y writers del panel.
+- Escritura atómica del panel con nombre temporal sin colisión (`pid` + sufijo
+  aleatorio) en los writers de `relay.mjs`.
+
+## 0.8.4
+
+- Panel vivo: consola que refresca sin recargar, vistas Salidas / Parqueadas /
+  Egress y controles para `warpMaxExits` y `pool_size` (`POST /panel/max-exits`,
+  `POST /panel/pool-size`), con guardia de origen/loopback y escritura atómica.
+
+## 0.8.3
+
+- El slot versionado incluye `package.json` con su versión, para que `/health`
+  informe la versión del slot y el podado de slots viejos funcione.
+- CI con los dos jobs obligatorios: `unit` (`node --test test/*.test.mjs`) y
+  `container-e2e` (e2e en Docker).
+
+## 0.8.2
+
+- `materializeRelayScript` escribe el slot como directorio
+  `relays/relay-<versión>/{relay.mjs, core/*.mjs, package.json}`, con el puntero
+  `relayScript` apuntando a `relays/relay-<versión>/relay.mjs` y podado de slots y
+  archivos viejos.
+
+## 0.8.1
+
+- `relayScriptPath` sólo acepta un slot si existe toda la closure de imports
+  relativos al lado del `relay.mjs` (`loadable`); si falta, cae al relay empaquetado.
+
+## 0.8.0
+
+- Puente multi-host: core compartido (`core/*.mjs`: relay, warp, state, control,
+  menu, panel, migrate, download, relay-install), `relay.mjs` raíz y adaptadores
+  `opencode-free-bridge` (plugin de opencode con provider y menú `/free-bridge`) y
+  `cpamc-free-bridge` (escribe el bloque del provider en `config.yaml` de CPAMC).
+- Auto-actualización del relay por extensión: cada extensión trae su `relay.mjs` y
+  materializa el slot si su versión es estrictamente mayor; un solo relay por
+  máquina en `127.0.0.1:8788`, nunca en `0.0.0.0`.
+- Panel web servido por el relay en `/panel` (sólo lee `/health` del relay).
+- Paridad de menú entre Pi y opencode sobre el modelo compartido de `core/menu.mjs`.
+
 ## 0.4.0 (unreleased)
 
 - **`system`, not `developer`, for every `oc-sdk-zen` model**: each registered

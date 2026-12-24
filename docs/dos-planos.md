@@ -17,7 +17,7 @@ necesita IPv6 en ningún momento.
 La dirección que ve el mundo no es la del transporte: es la del exit, y esa es
 IPv6-only. El reparto está sostenido en el código y en los tests: `relay.mjs`
 trabaja siempre con la dirección de egreso, «never the device endpoint», y
-`test/relay.test.mjs:4995` fija que «the tunnel is IPv6-only», de ahí que la
+`test/relay.test.mjs` fija que «el túnel es IPv6-only», de ahí que la
 misma dirección llegue escrita de varias formas y haya que normalizarla.
 
 Es decir: el túnel es IPv6-only *por dentro*; el salto que lo establece, no.

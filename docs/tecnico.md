@@ -58,6 +58,13 @@ supuesto es la mitad del contenido.
 
 ## Cómo arranca el relay
 
+El puente es multipropósito: un core compartido (`core/relay.mjs`, `warp`,
+`state`, `control`, `menu`, `panel`, `migrate`, `download`, `relay-install`) y el
+`relay.mjs` raíz, consumido por la extensión de Pi (`index.ts`) y los adaptadores
+de `packages/opencode` y `packages/cpamc`. Todos comparten un solo relay por
+máquina en loopback (`127.0.0.1:8788` por defecto; proxy WARP en
+`127.0.0.1:8789`); ningún adaptador arranca un segundo ni bindea `0.0.0.0`.
+
 El gate de `/inference/v1` ahora inspecciona el fingerprint TLS del cliente y
 solo acepta clientes que se parezcan a Bun. Pi 1.2.0 corre sobre Node, así que
 ningún request que salga desde Pi puede pasar el gate, sin importar los headers
@@ -65,13 +72,17 @@ ni el cuerpo. Por eso la extensión ya no llama a OpenCode: levanta un relay
 local y apunta el provider a `http://127.0.0.1:<puerto>/v1`.
 
 ```
-Pi (Node) → http://127.0.0.1:<puerto>/v1/chat/completions → relay → upstream
+Pi/openCode/CPAMC → http://127.0.0.1:<puerto>/v1/chat/completions → relay → upstream
 ```
 
 El relay es el mismo en las dos formas: un binario compilado por sistema
 operativo, con su runtime adentro, o el script `relay.mjs` que viaja en el paquete
 corriendo con Bun. **Si hay Bun, gana Bun**: el binario es el respaldo para una
-máquina sin Bun.
+máquina sin Bun. Con Bun, cada extensión materializa su `relay.mjs` en el slot
+versionado `<stateDir>/relays/relay-<versión>/` junto con su closure `core/*.mjs`
+y `package.json` (rename atómico); el puntero `relayScript` en
+`~/.free-bridge/config.json` dice cuál corre, y nunca se mata un relay que
+responde. El detalle está en [Auto-actualización y panel](#auto-actualización-y-panel).
 
 El relay es el único proceso que abre la conexión TLS contra OpenCode. Ahí viven
 los headers del gate, el session id, el bloque `<env>` con `Working directory:`
@@ -88,18 +99,22 @@ activa de WARP.
 En este orden, y se queda con el primero que sirva:
 
 1. Bun: `PI_FREE_BRIDGE_BUN`, después `bun` en `PATH` (en Windows, `bun.exe`),
-   después `~/.bun/bin/bun.exe`
-2. `~/.pi/agent/pi-free-bridge.json` → `relayBin`, si apunta a un binario que
-   existe y cuyo nombre no lleva versión (un `relayBin` viejo con la versión
-   pegada se migra solo al nombre canónico)
-3. el binario canónico de tu sistema en `~/.pi/agent/pi-free-bridge/bin/`:
+   después `~/.bun/bin/bun.exe`. Con Bun usa el `relay.mjs` del slot versionado
+   (`<stateDir>/relays/relay-<versión>/`); si falta la closure cae al `relay.mjs`
+   empaquetado.
+2. `~/.free-bridge/config.json` → `relayBin`, si apunta a un binario que existe y
+   cuyo nombre no lleva versión (un `relayBin` viejo con la versión pegada se
+   migra solo al nombre canónico).
+3. el binario canónico de tu sistema en `<stateDir>/bin/` (canónico
+   `~/.free-bridge/bin/`; el layout legado `~/.pi/agent/pi-free-bridge` se migra):
    `relay-windows-x64.exe`, `relay-linux-x64`, `relay-linux-arm64`,
    `relay-darwin-x64` o `relay-darwin-arm64`
 
 Bun va primero aunque haya un binario, y aunque `relayBin` lo nombre a mano: las
 dos formas corren el mismo relay, así que lo único que las separa es cómo se
-actualizan. `pi install` refresca el script que viene en el paquete; un binario
-no lo refresca nadie. Con Bun presente, estar al día es un comando.
+actualizan. Con Bun, la extensión materializa el slot versionado al arrancar y
+se actualiza con npm; un binario no lo refresca nadie y sólo se cambia desde el
+menú.
 
 Si no encuentra ninguno, el primer request falla y el error dice qué hacer:
 instalar el relay desde el menú, instalar Bun (<https://bun.sh>) o apuntarlo con
@@ -113,8 +128,8 @@ La regla es una sola: **el ítem existe sólo si Bun no está instalado.**
 
 | Lo que corre | Cómo se actualiza | ¿El menú ofrece el binario? |
 | --- | --- | --- |
-| `bun relay.mjs` | Con `pi install npm:pi-free-bridge@x` — `relay.mjs` viaja en el paquete | No: no hay nada que traer |
-| Binario compilado | Sólo desde «Instalar / actualizar relay». npm nunca lo toca | Sólo si Bun falta en la máquina |
+| `bun <stateDir>/relays/relay-<v>/relay.mjs` | Automático desde el paquete: al arrancar se materializa el slot versionado (versión estrictamente mayor) | No: no hay nada que traer |
+| Binario compilado | Sólo desde «Instalar / actualizar relay» o «Instalar / actualizar WARP» en el modelo compartido. npm nunca lo toca | La instalación de Pi sólo lo ofrece si Bun falta |
 
 `visibleMenuIndices` recibe tres hechos y no deriva uno del otro: `bunReady`
 —`resolveBunPath()` responde—, `binaryPresent` —hay un binario que el spawn
@@ -125,9 +140,9 @@ binaryPresent`; «Reciclar WARP» suma la condición de tener un binario de WARP
 `binaryPresent` ya no copia el orden del spawn: responde otra pregunta —si hay un
 binario en disco que el spawn aceptaría como respaldo—, porque el spawn empieza
 por Bun. Cuenta un `relayBin` configurado que no lleve la versión en el nombre, y
-después el nombre canónico de cualquier asset en
-`~/.pi/agent/pi-free-bridge/bin/`. Un `relayBin` con la versión pegada existe pero
-**no** cuenta, porque el spawn lo rechaza (`isVersionedRelayBinName`).
+después el nombre canónico de cualquier asset en `<stateDir>/bin/`. Un
+`relayBin` con la versión pegada existe pero **no** cuenta, porque el spawn lo
+rechaza (`isVersionedRelayBinName`).
 
 #### Lo que la regla deja afuera, a propósito
 
@@ -141,21 +156,56 @@ binario —congelar una versión, o probar un build— no lo consigue desde el m
 poner `relayBin` en el config ya no alcanza, porque Bun le gana igual. Le queda
 bajar el asset desde la página de Releases y sacar Bun del medio.
 
+### Auto-actualización y panel
+
+**Slot versionado del relay.** Cada extensión trae su `relay.mjs`. Al arrancar,
+si hay Bun, materializa `<stateDir>/relays/relay-<versión>/{relay.mjs, core/*.mjs,
+package.json}` en un directorio temporal de la misma ubicación y lo renombra de
+forma atómica; actualiza el puntero `relayScript` en
+`~/.free-bridge/config.json` sólo si la versión empaquetada es estrictamente
+mayor que la materializada. Si falta la closure (`core/*.mjs`) o el `package.json`
+del slot, cae al `relay.mjs` empaquetado. Nunca mata un relay que está
+respondiendo: la versión nueva espera al próximo arranque. El aviso se calcula
+leyendo el puntero con `availableRelayVersion` (no ejecuta el script) y
+`relayUpdateNotice` publica en el panel «relay vX disponible, se aplica al
+reiniciar».
+
+**Panel web.** El relay sirve `http://127.0.0.1:8788/panel` (mismo origen, sin
+abrir puertos nuevos) y se refresca cada 2 segundos leyendo `/health` sin
+recargar. La consola tiene vistas de **Egress** (egress local, exits usables,
+**Egress actual**, tablas **Salidas** y **Parqueadas**, esta última con modelos
+parqueados por modelo), **Modo** (`off`/`auto`/`on` y reparto `default`/`fifo`/
+`parallel`), **Salidas WARP** (inputs de tope de salidas y pool del proxy),
+**Actividad** y **Modelos**.
+
+Los controles escriben la misma configuración que el menú compartido:
+`warpMaxExits` (entero `1..64`) y el reparto se aplican en la próxima petición
+sin reiniciar; `pool_size` escribe en la config de `warp-minimal` preservando
+las demás claves y aplica cuando el proxy reinicia o arranca. Un valor fuera de
+rango o no entero se rechaza (`400`) sin escribir; la escritura es temporal +
+rename y tolera colisiones. Si el operador quiere ver el panel desde otro
+lado, `RELAY_PANEL_PORT` abre una puerta que sólo contesta `/panel`,
+`/panel/state`, `/panel/mode`, `/panel/exit-mode`, `/panel/max-exits`,
+`/panel/pool-size` y `/panel/recycle` (nunca `/health`, `/v1` ni el chat);
+`RELAY_PANEL_HOST` elige su interfaz y por defecto es `127.0.0.1`. En Docker se
+puede usar `RELAY_PANEL_HOST=0.0.0.0` sólo para esa puerta.
+
 ### Puerto
 
 Por defecto el relay escucha en `127.0.0.1:8788` y expone `GET /health`, que
-devuelve el session id efectivo y de dónde salió:
+devuelve el session id efectivo y de dónde salió, además de versión, modo WARP,
+tope de salidas, contadores de la escalera y `refill`:
 
 ```json
-{"service":"pi-free-bridge-relay","ok":true,"sessionId":"ses_…","sessionSource":"opencode.db"}
+{"service":"pi-free-bridge-relay","ok":true,"version":"0.8.6","sessionId":"ses_…","sessionSource":"opencode.db","warpMode":"auto","warpMaxExits":4}
 ```
 
 `sessionSource` dice de dónde salió: `env`, `config`, `pi-harvest`, `service`,
-`opencode.db`, `session-diff` o `generated`. El puerto se
-puede cambiar con:
+`opencode.db`, `session-diff` o `generated`. El relay escucha siempre en
+`127.0.0.1` (nunca `0.0.0.0`). El puerto se puede cambiar con:
 
 1. `PI_FREE_BRIDGE_RELAY_PORT`
-2. `relayPort` en `~/.pi/agent/pi-free-bridge.json`
+2. `relayPort` en `~/.free-bridge/config.json`
 3. `8788`
 
 Si el puerto está ocupado, la extensión primero prueba `/health`: si responde
