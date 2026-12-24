@@ -4632,14 +4632,23 @@ test("the proxy update lives in the WARP sector, and nowhere else", () => {
 	// The owner asked for it there: replacing a binary is a WARP act, not a
 	// command of its own, and a separate command would be a second, undocumented
 	// way to do the one thing that stops a shared proxy.
-	const { MENU_SECTIONS, MENU_ITEMS, MENU_UPDATE_WARP, MENU_WARP, MENU_RECYCLE, visibleMenuIndices } = releaseMod;
+	const {
+		MENU_SECTIONS,
+		MENU_ITEMS,
+		MENU_UPDATE_WARP,
+		MENU_WARP,
+		MENU_RECYCLE,
+		MENU_WARP_MAX_EXITS,
+		MENU_WARP_POOL_SIZE,
+		visibleMenuIndices,
+	} = releaseMod;
 
 	const warpSector = MENU_SECTIONS.find((section) => section.label === "WARP");
 	assert.ok(warpSector, "the WARP sector exists");
 	assert.deepEqual(
 		warpSector.actions,
-		[MENU_WARP, MENU_UPDATE_WARP, MENU_RECYCLE],
-		"mode first, then the binary, then the rotation",
+		[MENU_WARP, MENU_UPDATE_WARP, MENU_RECYCLE, MENU_WARP_MAX_EXITS, MENU_WARP_POOL_SIZE],
+		"mode first, then the binary, the rotation, and the two tuning rows",
 	);
 	assert.equal(
 		MENU_ITEMS[MENU_UPDATE_WARP],
@@ -4678,7 +4687,7 @@ test("the proxy update lives in the WARP sector, and nowhere else", () => {
 
 test("the install item exists only for machines without Bun", () => {
 	const { visibleMenuIndices, MENU_INSTALL, MENU_ITEMS } = releaseMod;
-	assert.equal(MENU_ITEMS.length, 8);
+	assert.equal(MENU_ITEMS.length, 10);
 
 	// Nothing at all: installing is the only real action.
 	assert.deepEqual(
@@ -4689,19 +4698,19 @@ test("the install item exists only for machines without Bun", () => {
 	// A binary without Bun: the row is how it gets installed and updated.
 	assert.deepEqual(
 		visibleMenuIndices({ bunReady: false, binaryPresent: true, warpReady: false }),
-		[0, 1, 2, 4, 5, 6, 7],
+		[0, 1, 2, 4, 5, 6, 7, 8, 9],
 		"a binary still needs the row to update itself, and Bun is absent",
 	);
 	// Bun, with or without a binary: the row means nothing. npm carries the
 	// relay source, and a binary next to Bun is dead weight rather than a path.
 	assert.deepEqual(
 		visibleMenuIndices({ bunReady: true, binaryPresent: false, warpReady: false }),
-		[1, 2, 4, 5, 6, 7],
+		[1, 2, 4, 5, 6, 7, 8, 9],
 		"Bun runs the relay: nothing to install, and npm carries the update",
 	);
 	assert.deepEqual(
 		visibleMenuIndices({ bunReady: true, binaryPresent: true, warpReady: false }),
-		[1, 2, 4, 5, 6, 7],
+		[1, 2, 4, 5, 6, 7, 8, 9],
 		"Bun present hides the row even when an old binary is still on disk",
 	);
 });
