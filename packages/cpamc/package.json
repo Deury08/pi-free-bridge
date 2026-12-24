@@ -1,6 +1,6 @@
 {
   "name": "cpamc-free-bridge",
-  "version": "0.8.6",
+  "version": "0.8.7",
   "private": false,
   "type": "module",
   "description": "CPAMC adapter for pi-free-bridge: registers the shared relay's free models in config.yaml and manages the relay.",
