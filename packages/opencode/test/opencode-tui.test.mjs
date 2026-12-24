@@ -11,7 +11,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { ACTION_IDS, menuAction } from "../../../core/menu.mjs";
-import { COMMAND, actionOptions, openMenu, planFor, plugin, toastFor } from "../src/tui.js";
+import { COMMAND, PANEL_OPTION, actionOptions, menuOptions, openMenu, planFor, plugin, toastFor } from "../src/tui.js";
 
 /** A context that records what the plugin asks the host to register. */
 function fakeContext() {
@@ -20,6 +20,7 @@ function fakeContext() {
 	const dialogs = [];
 	const selectAnswers = [];
 	const confirmAnswers = [];
+	const promptAnswers = [];
 
 	const ui = {
 		dialog: {
@@ -30,6 +31,10 @@ function fakeContext() {
 			async confirm(options) {
 				dialogs.push(options);
 				return confirmAnswers.shift();
+			},
+			async prompt(options) {
+				dialogs.push(options);
+				return promptAnswers.shift();
 			},
 		},
 		toast: {
@@ -48,7 +53,7 @@ function fakeContext() {
 		},
 	};
 
-	return { context, layers, toasts, dialogs, selectAnswers, confirmAnswers };
+	return { context, layers, toasts, dialogs, selectAnswers, confirmAnswers, promptAnswers };
 }
 
 test("opencode gets one command, in the palette and on the slash menu", async () => {
@@ -346,4 +351,92 @@ test("an action whose dependency is absent shows a refusal toast, never an excep
 	assert.equal(toasts[0].variant, "error", "a refusal is not dressed as success");
 	assert.equal(toasts[0].title, "Acción no disponible");
 	assert.match(toasts[0].message, /warpInstall/);
+});
+
+// ---------------------------------------------------------------------------
+// The WARP settings the panel also exposes, and the panel link below the menu
+// ---------------------------------------------------------------------------
+
+test("the dialog lists the panel link below every action", () => {
+	const options = menuOptions();
+	assert.deepEqual(
+		options.slice(0, -1).map((option) => option.value),
+		ACTION_IDS,
+		"the actions come first, in the model's order",
+	);
+	const last = options[options.length - 1];
+	assert.equal(last.value, PANEL_OPTION);
+	assert.match(last.title, /^Panel web: http:\/\/127\.0\.0\.1:\d+\/panel$/);
+	assert.ok(last.description.length > 0);
+	assert.ok(!ACTION_IDS.includes(PANEL_OPTION), "the link is not an action id");
+});
+
+test("choosing the panel link opens the browser and reports the URL", async () => {
+	const { context, toasts, selectAnswers } = fakeContext();
+	selectAnswers.push(PANEL_OPTION);
+	const calls = [];
+	const deps = {
+		panel: {
+			platform: "linux",
+			spawn: (command, args, options) => {
+				calls.push({ command, args, options });
+				return { on() {}, unref() {} };
+			},
+		},
+	};
+	const seen = [];
+	await openMenu(
+		context.ui,
+		async (id) => {
+			seen.push(id);
+			return { ok: true, title: "x", lines: [] };
+		},
+		deps,
+	);
+	assert.deepEqual(seen, [], "the link never reaches the action runner");
+	assert.equal(calls[0].command, "xdg-open");
+	assert.match(toasts[0].message, /http:\/\/127\.0\.0\.1:\d+\/panel/, "the URL stays visible to copy");
+});
+
+test("an input action opens a prompt with the value in force and sends what was typed", async () => {
+	const plan = planFor("set-warp-max-exits");
+	assert.equal(plan.kind, "prompt");
+	const { context, dialogs, toasts, selectAnswers, promptAnswers } = fakeContext();
+	selectAnswers.push("set-warp-max-exits");
+	promptAnswers.push("6");
+	const seen = [];
+	const run = async (id, options) => {
+		seen.push([id, options.value]);
+		return {
+			ok: true,
+			title: "Tope de salidas WARP: 6",
+			lines: ["Guardado. El relay lo toma en la próxima petición, sin reiniciar."],
+		};
+	};
+	await openMenu(context.ui, run, {
+		config: { read: async () => ({ warpMaxExits: 2 }), write: async () => true },
+	});
+	const promptDialog = dialogs[1];
+	assert.match(promptDialog.title, /actual: 2/, "the prompt shows what the store already holds");
+	assert.equal(promptDialog.value, "2");
+	assert.equal(promptDialog.placeholder, "1..64");
+	assert.deepEqual(seen, [["set-warp-max-exits", "6"]], "the typed value reaches the model");
+	assert.equal(toasts[0].title, "Tope de salidas WARP: 6");
+});
+
+test("escaping the number prompt runs nothing", async () => {
+	const { context, toasts, selectAnswers, promptAnswers } = fakeContext();
+	selectAnswers.push("set-warp-pool-size");
+	promptAnswers.push(undefined);
+	const seen = [];
+	await openMenu(
+		context.ui,
+		async (id) => {
+			seen.push(id);
+			return { ok: true, title: "x", lines: [] };
+		},
+		{ warpConfig: { read: async () => 3, write: async () => ({ ok: true, title: "x", lines: [] }) } },
+	);
+	assert.deepEqual(seen, []);
+	assert.equal(toasts.length, 0);
 });

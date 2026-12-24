@@ -20,9 +20,19 @@ for (const name of ["PI_FREE_BRIDGE_WARP_MODE", "RELAY_WARP_MODE", "FREE_BRIDGE_
 	delete process.env[name];
 }
 
-const { ACTION_IDS, menuActions, menuAction, menuChoice, menuSections, runMenuAction } = await import(
-	"../core/menu.mjs"
-);
+const {
+	ACTION_IDS,
+	PANEL_PATH,
+	menuAction,
+	menuActions,
+	menuChoice,
+	menuInput,
+	menuSections,
+	openPanel,
+	panelOpener,
+	panelUrl,
+	runMenuAction,
+} = await import("../core/menu.mjs");
 const relay = await import("../core/relay.mjs");
 
 test.after(() => {
@@ -48,12 +58,18 @@ test("every action the menu offers can actually be run", async () => {
 	for (const action of menuActions()) {
 		assert.ok(action.label, `${action.id} has a label a human can read`);
 		assert.ok(action.description, `${action.id} explains itself`);
-		assert.ok(["info", "action", "choice"].includes(action.kind), `${action.id} declares an affordance`);
+		assert.ok(["info", "action", "choice", "input"].includes(action.kind), `${action.id} declares an affordance`);
 		assert.deepEqual(menuAction(action.id), action, `${action.id} is findable by id`);
 	}
 	// A host that offers a list must not offer an action that answers "unknown".
 	// Every action in the model is wired here, with one value for each choice.
-	const chosenValues = { "set-warp-mode": "auto", "set-warp-exit-mode": "fifo", "set-wire-mode": "v2" };
+	const chosenValues = {
+		"set-warp-mode": "auto",
+		"set-warp-exit-mode": "fifo",
+		"set-warp-max-exits": 3,
+		"set-warp-pool-size": 4,
+		"set-wire-mode": "v2",
+	};
 	for (const id of ACTION_IDS) {
 		const result = await runMenuAction(id, {
 			value: chosenValues[id],
@@ -61,6 +77,7 @@ test("every action the menu offers can actually be run", async () => {
 				status: async () => healthy,
 				recycle: async () => ({ state: "recycled" }),
 				config: { write: async () => true, where: async () => ({}) },
+				warpConfig: { write: async () => ({ ok: true, title: "Pool del proxy WARP en 4", lines: [] }) },
 				catalog: async () => ({ models: [{ id: "modelo-a" }], source: "relay /models" }),
 				refresh: async () => ({ models: [{ id: "modelo-a" }], source: "relay /models" }),
 				publish: async () => 1,
@@ -581,6 +598,8 @@ test("install/update WARP reports the install or repeats the failure verbatim", 
 test("each new action refuses cleanly when its dependency is absent", async () => {
 	const cases = [
 		["set-wire-mode", "config"],
+		["set-warp-max-exits", "config"],
+		["set-warp-pool-size", "warpConfig"],
 		["models", "catalog"],
 		["refresh-session", "refresh"],
 		["install-relay", "materialize"],
@@ -617,4 +636,182 @@ test("a dependency that throws is reported, never propagated", async () => {
 	});
 	assert.equal(result.ok, false);
 	assert.deepEqual(result.lines, ["socket hang up"]);
+});
+
+// ---------------------------------------------------------------------------
+// The two WARP settings the panel also exposes: exit cap and proxy pool
+// ---------------------------------------------------------------------------
+
+function fakeTuningConfig(stored, writes = []) {
+	return {
+		async read() {
+			return stored;
+		},
+		async write(patch) {
+			writes.push(patch);
+			return true;
+		},
+	};
+}
+
+test("the exit cap and the proxy pool are input actions in the WARP sector", () => {
+	for (const id of ["set-warp-max-exits", "set-warp-pool-size"]) {
+		const action = menuAction(id);
+		assert.equal(action.kind, "input");
+		assert.equal(action.min, 1);
+		assert.equal(action.max, 64);
+		assert.ok(action.description.length > 0);
+		assert.ok(
+			menuSections()
+				.find((section) => section.id === "warp")
+				.items.some((item) => item.id === id),
+			`${id} lives in the WARP sector`,
+		);
+	}
+	assert.equal(menuAction("set-warp-max-exits").field, "warpMaxExits");
+	assert.equal(menuAction("set-warp-pool-size").field, "warpPoolSize");
+});
+
+test("a valid exit cap is written under warpMaxExits and applies on the next request", async () => {
+	const writes = [];
+	const result = await runMenuAction("set-warp-max-exits", {
+		value: "3",
+		deps: { config: fakeTuningConfig({}, writes) },
+	});
+	assert.equal(result.ok, true);
+	assert.deepEqual(writes, [{ warpMaxExits: 3 }]);
+	assert.match(result.title, /3/);
+	assert.match(result.lines.join("\n"), /próxima petición/);
+});
+
+test("an exit cap that is not a whole count in 1..64 is refused and nothing is written", async () => {
+	for (const bad of [0, 65, 2.5, "abc", "", null, undefined, -1]) {
+		const writes = [];
+		const result = await runMenuAction("set-warp-max-exits", {
+			value: bad,
+			deps: { config: fakeTuningConfig({}, writes) },
+		});
+		assert.equal(result.ok, false, `${JSON.stringify(bad)} is not a cap`);
+		assert.deepEqual(writes, [], "nothing changed");
+	}
+});
+
+test("a valid pool size goes through the proxy config writer and reports its answer", async () => {
+	const calls = [];
+	const sentinel = {
+		ok: true,
+		title: "Pool del proxy WARP en 5",
+		lines: ["Se aplica cuando el proxy WARP reinicie (o arranque)."],
+	};
+	const result = await runMenuAction("set-warp-pool-size", {
+		value: 5,
+		deps: {
+			warpConfig: {
+				write: async (size) => {
+					calls.push(size);
+					return sentinel;
+				},
+				read: async () => undefined,
+			},
+		},
+	});
+	assert.deepEqual(calls, [5]);
+	assert.equal(result, sentinel, "the writer's own words reach the human");
+});
+
+test("a pool size outside 1..64 is refused before the writer is called", async () => {
+	let called = 0;
+	for (const bad of [0, 65, "x", 1.5]) {
+		const result = await runMenuAction("set-warp-pool-size", {
+			value: bad,
+			deps: {
+				warpConfig: {
+					write: async () => {
+						called++;
+						return { ok: true, title: "x", lines: [] };
+					},
+				},
+			},
+		});
+		assert.equal(result.ok, false);
+		assert.equal(result.title, "Tamaño de pool inválido");
+	}
+	assert.equal(called, 0, "a refused value never reaches the writer");
+});
+
+test("the input actions report the value in force through the same seam", async () => {
+	const max = await menuInput("set-warp-max-exits", { deps: { config: fakeTuningConfig({ warpMaxExits: 6 }) } });
+	assert.equal(max.value, 6);
+	assert.match(max.title, /actual: 6/);
+	assert.equal(max.placeholder, "1..64");
+
+	const pool = await menuInput("set-warp-pool-size", {
+		deps: { warpConfig: { read: async () => 4, write: async () => true } },
+	});
+	assert.equal(pool.value, 4);
+
+	const unset = await menuInput("set-warp-max-exits", { deps: { config: fakeTuningConfig({}) } });
+	assert.equal(unset.value, undefined, "absent is absent, not zero");
+	assert.match(unset.title, /sin configurar/);
+
+	assert.equal(await menuInput("status"), undefined, "an action that is not an input has no input state");
+});
+
+test("both settings round-trip through the real stores of the scratch home", async () => {
+	const max = await runMenuAction("set-warp-max-exits", { value: 2 });
+	assert.equal(max.ok, true);
+	assert.equal(relay.readBridgeConfig().warpMaxExits, 2);
+	assert.equal((await menuInput("set-warp-max-exits")).value, 2);
+
+	const warpFile = relay.warpConfigPath();
+	mkdirSync(dirname(warpFile), { recursive: true });
+	const { readFileSync, writeFileSync } = await import("node:fs");
+	writeFileSync(warpFile, JSON.stringify({ listen: "127.0.0.1:8789", pool_size: 1 }));
+
+	const pool = await runMenuAction("set-warp-pool-size", { value: 3 });
+	assert.equal(pool.ok, true, "the core writer is the default collaborator");
+	const stored = JSON.parse(readFileSync(warpFile, "utf8"));
+	assert.equal(stored.pool_size, 3);
+	assert.equal(stored.listen, "127.0.0.1:8789", "other proxy keys are preserved");
+	assert.equal((await menuInput("set-warp-pool-size")).value, 3);
+});
+
+test("the menu hands out the panel URL and opens it without ever throwing", async () => {
+	assert.equal(PANEL_PATH, "/panel");
+	assert.match(panelUrl(), /^http:\/\/127\.0\.0\.1:\d+\/panel$/);
+	assert.equal(panelUrl(9999), "http://127.0.0.1:9999/panel");
+	assert.deepEqual(panelOpener("http://x/panel", "linux"), { command: "xdg-open", args: ["http://x/panel"] });
+	assert.deepEqual(panelOpener("http://x/panel", "darwin"), { command: "open", args: ["http://x/panel"] });
+	assert.deepEqual(panelOpener("http://x/panel", "win32"), {
+		command: "cmd",
+		args: ["/c", "start", "", "http://x/panel"],
+	});
+
+	const calls = [];
+	const spawned = await openPanel("http://127.0.0.1:8788/panel", {
+		platform: "linux",
+		spawn: (command, args, options) => {
+			calls.push({ command, args, options });
+			return {
+				on() {},
+				unref() {
+					calls.push("unref");
+				},
+			};
+		},
+	});
+	assert.equal(spawned.ok, true);
+	assert.match(spawned.lines.join("\n"), /http:\/\/127\.0\.0\.1:8788\/panel/);
+	assert.equal(calls[0].command, "xdg-open");
+	assert.equal(calls[0].options.detached, true);
+	assert.equal(calls[1], "unref");
+
+	const failed = await openPanel("http://127.0.0.1:8788/panel", {
+		platform: "linux",
+		spawn: () => {
+			throw new Error("no opener");
+		},
+	});
+	assert.equal(failed.ok, false);
+	assert.match(failed.lines.join("\n"), /http:\/\/127\.0\.0\.1:8788\/panel/, "the link is still handed over");
 });

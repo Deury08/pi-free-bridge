@@ -1124,6 +1124,69 @@ export function warpConfigPath() {
 	return join(resolveWarpInstallDir(), "config.json");
 }
 
+/** Largest count the panel and the menu accept for the exit cap or the proxy
+ *  pool: a typo must not turn into thousands of tunnels. */
+export const MAX_WARP_TUNING_VALUE = 64;
+
+/** A whole positive count, or undefined meaning "no setting". The same rule
+ *  reads the exit cap (`warpMaxExits`) and the proxy pool (`pool_size`). */
+export function normalizeWarpMaxExits(value) {
+	const n =
+		typeof value === "number"
+			? value
+			: typeof value === "string" && value.trim() !== ""
+				? Number(value.trim())
+				: NaN;
+	if (!Number.isInteger(n) || n < 1) return undefined;
+	return n;
+}
+
+/** The proxy's own pool size, read from warp-minimal's config file. The bridge
+ *  only reads it here; it never treats it as its own store. */
+export function readWarpPoolSize(path = warpConfigPath()) {
+	try {
+		const raw = readFileSync(path, "utf8");
+		const parsed = JSON.parse(raw.startsWith("\uFEFF") ? raw.slice(1) : raw);
+		return normalizeWarpMaxExits(parsed && typeof parsed === "object" ? parsed.pool_size : undefined);
+	} catch {
+		return undefined;
+	}
+}
+
+/** Write pool_size into the proxy config, preserving every other key (listen,
+ *  health_path, stack, log_path). Only the panel's and the menu's explicit
+ *  action do this: the file belongs to warp-minimal and the change applies when
+ *  the proxy starts or restarts. Atomic temp + rename, collision-safe name. */
+export function writeWarpPoolSize(size, path = warpConfigPath()) {
+	const chosen = normalizeWarpMaxExits(size);
+	if (!chosen || chosen > MAX_WARP_TUNING_VALUE) {
+		return {
+			ok: false,
+			title: "Tamaño de pool inválido",
+			lines: [`Tiene que ser un entero entre 1 y ${MAX_WARP_TUNING_VALUE}. Nada cambió.`],
+		};
+	}
+	let current = {};
+	try {
+		if (existsSync(path)) {
+			const raw = readFileSync(path, "utf8");
+			const parsed = JSON.parse(raw.startsWith("\uFEFF") ? raw.slice(1) : raw);
+			if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) current = parsed;
+		}
+	} catch (error) {
+		return { ok: false, title: "No se pudo leer la configuración del proxy WARP", lines: [String(error?.message ?? error)] };
+	}
+	try {
+		mkdirSync(dirname(path), { recursive: true });
+		const temp = `${path}.panel-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
+		writeFileSync(temp, `${JSON.stringify({ ...current, pool_size: chosen }, null, 2)}\n`);
+		renameSync(temp, path);
+		return { ok: true, title: `Pool del proxy WARP en ${chosen}`, lines: ["Se aplica cuando el proxy WARP reinicie (o arranque)."] };
+	} catch (error) {
+		return { ok: false, title: "No se pudo escribir la configuración del proxy WARP", lines: [String(error?.message ?? error)] };
+	}
+}
+
 /** Resolve the target from warp-minimal's shared config file. The file is
  *  read-only for us: absent, unreadable or malformed all mean "defaults".
  *  Never throws, never writes.

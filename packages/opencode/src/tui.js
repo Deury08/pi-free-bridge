@@ -16,7 +16,7 @@
 
 import { menu } from "./core.mjs";
 
-const { menuActions, menuAction, menuChoice, runMenuAction } = menu;
+const { menuActions, menuAction, menuChoice, menuInput, openPanel, panelUrl, runMenuAction } = menu;
 
 /** The slash command and palette entry, in one place so the test can pin it.
  *  The name matches Pi's `free-bridge` command: the same word opens the same
@@ -41,6 +41,22 @@ export function actionOptions(actions = menuActions()) {
 	}));
 }
 
+/** The dialog row that opens the web panel in a browser. It sits below the
+ *  actions, never inside a sector, and its value is not an action id. */
+export const PANEL_OPTION = "open-panel-link";
+export function panelOption(url = panelUrl()) {
+	return {
+		title: `Panel web: ${url}`,
+		value: PANEL_OPTION,
+		description: "Abrir el panel en el navegador",
+	};
+}
+
+/** Everything the first dialog lists: the shared actions, then the panel link. */
+export function menuOptions(actions = menuActions(), url = panelUrl()) {
+	return [...actionOptions(actions), panelOption(url)];
+}
+
 /** Turn one action's values into dialog options. The value in force is marked
  *  from the model's own flag, so the dialog says which one is current without
  *  this file keeping an opinion about it. Pure, for the same reason as above. */
@@ -60,7 +76,7 @@ export function choiceOptions(choices) {
  * are the whole decision, and a confirmation or a mode choice must come from the
  * action itself, never from this file.
  *
- * @returns {{kind: "confirm", text: string} | {kind: "choose", title: string, choices: Array<{title: string, value: string}>} | {kind: "run", value?: string}}
+ * @returns {{kind: "confirm", text: string} | {kind: "choose", title: string, choices: Array<{title: string, value: string}>} | {kind: "prompt", title: string, description?: string} | {kind: "run", value?: string}}
  */
 export function planFor(id, actions = menuActions()) {
 	const action = menuAction(id) ?? actions.find((candidate) => candidate.id === id);
@@ -70,6 +86,13 @@ export function planFor(id, actions = menuActions()) {
 			kind: "choose",
 			title: action.confirm ?? action.label ?? action.id,
 			choices: choiceOptions(action.choices ?? []),
+		};
+	}
+	if (action.kind === "input") {
+		return {
+			kind: "prompt",
+			title: action.label ?? action.id,
+			description: action.description,
 		};
 	}
 	if (action.confirm) return { kind: "confirm", text: action.confirm };
@@ -94,9 +117,17 @@ export async function openMenu(ui, run = runMenuAction, deps = undefined) {
 	const id = await ui.dialog.select({
 		title: "Puente Pi Free Bridge",
 		placeholder: "Elegí una acción",
-		options: actionOptions(),
+		options: menuOptions(),
 	});
 	if (!id) return;
+
+	// The bottom row is the panel link, not an action: it opens the panel in the
+	// browser and reports the URL either way, so headless machines still get a
+	// link to copy.
+	if (id === PANEL_OPTION) {
+		ui.toast.show(toastFor(await openPanel(undefined, deps?.panel)));
+		return;
+	}
 
 	const plan = planFor(id);
 	if (plan.kind === "confirm") {
@@ -105,6 +136,18 @@ export async function openMenu(ui, run = runMenuAction, deps = undefined) {
 	}
 
 	let value;
+	if (plan.kind === "prompt") {
+		// Same read-before-prompt as the choice branch: the prompt shows the value
+		// in force from the model's own accessor.
+		const input = await menuInput(id, { deps });
+		value = await ui.dialog.prompt({
+			title: input?.title ?? plan.title,
+			description: plan.description,
+			placeholder: input?.placeholder ?? "1..64",
+			value: input?.value === undefined ? undefined : String(input.value),
+		});
+		if (value === undefined) return;
+	}
 	if (plan.kind === "choose") {
 		// Which value is in force is the model's to report: `menuChoice` reads it
 		// through the same accessor the write uses. Without it the dialog would list
