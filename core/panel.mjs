@@ -648,7 +648,7 @@ export function renderPanel(state = {}) {
 		}
 		const activity = Array.isArray(state.activity) ? state.activity : [];
 		const log = document.getElementById("log");
-		if (log) log.textContent = activity.length > 0 ? activity.join("\n") : "El relay todavía no registró actividad.";
+		if (log) log.textContent = activity.length > 0 ? activity.join("\\n") : "El relay todavía no registró actividad.";
 		const count = document.getElementById("activity-count");
 		if (count) count.textContent = activity.length > 0 ? activity.length + " líneas" : "sin líneas";
 		renderExits(state.exits);
