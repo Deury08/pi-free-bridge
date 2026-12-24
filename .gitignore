@@ -9,3 +9,10 @@ big.txt
 raw_*.txt
 # Release tarballs are build output, not source.
 *.tgz
+
+# Local secrets and credentials — never commit them.
+.env
+.env.*
+*.env
+.npmrc
+
