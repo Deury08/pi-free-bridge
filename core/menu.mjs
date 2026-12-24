@@ -11,10 +11,18 @@
 // action, and every outcome — including "no Bun and no binary to run it" — comes
 // back as a result, never an exception. Everything else is read-only or writes
 // one key of the shared configuration, and both answer with what the relay said.
+import { spawn } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { API_KEY, RELAY_PORT, recycleWarp, relayBaseUrl, relayStatus } from "./control.mjs";
-import { WARP_MODES, normalizeWarpMode } from "./relay.mjs";
+import {
+	MAX_WARP_TUNING_VALUE,
+	WARP_MODES,
+	normalizeWarpMaxExits,
+	normalizeWarpMode,
+	readWarpPoolSize,
+	writeWarpPoolSize,
+} from "./relay.mjs";
 
 /** The actions any host may offer, in the order they make sense to a human.
  *  The eight Pi rows are all here (`install-relay`, `status`, `set-warp-mode`,
@@ -27,6 +35,8 @@ export const ACTION_IDS = [
 	"diagnose",
 	"set-warp-mode",
 	"set-warp-exit-mode",
+	"set-warp-max-exits",
+	"set-warp-pool-size",
 	"install-warp",
 	"recycle-warp",
 	"set-wire-mode",
@@ -73,6 +83,42 @@ const WIRE_MODE_LABELS = {
 	v1: "v1 — los cinco headers de siempre (por defecto)",
 	v2: "v2 — agrega x-session-affinity, X-Session-Id, x-opencode-client",
 };
+
+/** Where the relay serves the web panel, relative to the relay's own origin.
+ *  One definition for the route and every menu that links to it. */
+export const PANEL_PATH = "/panel";
+
+/** The panel URL a human opens in a browser. Loopback only, like the relay. */
+export function panelUrl(port = RELAY_PORT) {
+	return `${new URL(relayBaseUrl(port)).origin}${PANEL_PATH}`;
+}
+
+/** The opener command for a URL on a platform, pure so it is testable. */
+export function panelOpener(url, platform = process.platform) {
+	if (platform === "darwin") return { command: "open", args: [url] };
+	if (platform === "win32") return { command: "cmd", args: ["/c", "start", "", url] };
+	return { command: "xdg-open", args: [url] };
+}
+
+/** Best-effort: open the panel in the default browser. Never throws and always
+ *  returns the URL, so a headless machine still hands the human a link to
+ *  copy. `options.spawn` is injectable for tests, never a live browser. */
+export async function openPanel(url = panelUrl(), options = {}) {
+	const spawnFn = options.spawn ?? spawn;
+	const { command, args } = panelOpener(url, options.platform);
+	try {
+		const child = spawnFn(command, args, { detached: true, stdio: "ignore" });
+		child?.on?.("error", () => {});
+		child?.unref?.();
+		return {
+			ok: true,
+			title: "Panel web",
+			lines: [url, "Se abre en tu navegador; si no aparece, copiá el enlace en uno."],
+		};
+	} catch {
+		return { ok: false, title: "Panel web", lines: [url, "Abrí el enlace en un navegador."] };
+	}
+}
 
 /** What the configuration selects, and whether it selected anything at all.
  *  "Never chose" and "chose default" both render `default`, and a reader is
@@ -142,6 +188,24 @@ export function menuActions() {
 			currentValue: storedWarpExitMode,
 		},
 		{
+			id: "set-warp-max-exits",
+			label: "Tope de salidas WARP",
+			description: `Cuántas salidas del pool puede usar el relay (entero 1..${MAX_WARP_TUNING_VALUE})`,
+			kind: "input",
+			field: "warpMaxExits",
+			min: 1,
+			max: MAX_WARP_TUNING_VALUE,
+		},
+		{
+			id: "set-warp-pool-size",
+			label: "Pool del proxy WARP",
+			description: `Tamaño del pool del proxy WARP (entero 1..${MAX_WARP_TUNING_VALUE}); se aplica cuando el proxy reinicia o arranca`,
+			kind: "input",
+			field: "warpPoolSize",
+			min: 1,
+			max: MAX_WARP_TUNING_VALUE,
+		},
+		{
 			id: "install-warp",
 			label: "Instalar / actualizar WARP",
 			description: "Descarga y verifica la última versión de warp-minimal",
@@ -193,7 +257,14 @@ export function menuSections() {
 		{
 			id: "warp",
 			label: "WARP",
-			items: items(["set-warp-mode", "set-warp-exit-mode", "install-warp", "recycle-warp"]),
+			items: items([
+				"set-warp-mode",
+				"set-warp-exit-mode",
+				"set-warp-max-exits",
+				"set-warp-pool-size",
+				"install-warp",
+				"recycle-warp",
+			]),
 		},
 		{ id: "red", label: "Red", items: items(["set-wire-mode"]) },
 		{ id: "sesion", label: "Sesión", items: items(["models", "refresh-session"]) },
@@ -251,6 +322,39 @@ async function readCurrentValue(action, deps) {
 	return action.currentValue(stored);
 }
 
+/** The state of one input action: its bounds and the value in force, so a host
+ *  opens a prompt with the number the store already holds — `{ id, title, field,
+ *  min, max, placeholder, value }`. `value` is undefined when nothing is set.
+ *  `deps` is the same seam `runMenuAction` takes. Returns undefined for an
+ *  action that is not an input. */
+export async function menuInput(id, options = {}) {
+	const action = menuAction(id);
+	if (action?.kind !== "input") return undefined;
+	const deps = options.deps;
+	let value;
+	try {
+		if (action.field === "warpPoolSize") {
+			const warpConfig = deps?.warpConfig ?? defaultWarpConfigDeps();
+			value = normalizeWarpMaxExits(await (typeof warpConfig.read === "function" ? warpConfig.read() : warpConfig));
+		} else {
+			const config = deps?.config ?? defaultConfigDeps();
+			const stored = typeof config.read === "function" ? await config.read() : {};
+			value = normalizeWarpMaxExits(stored?.[action.field]);
+		}
+	} catch {
+		value = undefined;
+	}
+	return {
+		id: action.id,
+		title: value ? `${action.label} — actual: ${value}` : `${action.label} — sin configurar`,
+		field: action.field,
+		min: action.min,
+		max: action.max,
+		placeholder: `${action.min}..${action.max}`,
+		value,
+	};
+}
+
 /**
  * Run one action and return `{ ok, title, lines, value? }`.
  *
@@ -299,6 +403,7 @@ export async function runMenuAction(id, options = {}) {
 	const status = collaborator("status", async () => relayStatus());
 	const recycle = collaborator("recycle", async () => recycleWarp());
 	const config = collaborator("config", defaultConfigDeps());
+	const warpConfig = collaborator("warpConfig", defaultWarpConfigDeps());
 	const catalog = collaborator("catalog", defaultCatalog);
 	const refresh = collaborator("refresh", defaultRefresh);
 	// No real default: only a host knows where to republish the catalog.
@@ -328,6 +433,14 @@ export async function runMenuAction(id, options = {}) {
 		if (id === "set-warp-exit-mode") {
 			if (!config || typeof config.write !== "function") return missingDependency(id, "config");
 			return await applyWarpExitMode(options.value, config);
+		}
+		if (id === "set-warp-max-exits") {
+			if (!config || typeof config.write !== "function") return missingDependency(id, "config");
+			return await applyWarpMaxExits(options.value, config);
+		}
+		if (id === "set-warp-pool-size") {
+			if (!warpConfig || typeof warpConfig.write !== "function") return missingDependency(id, "warpConfig");
+			return await applyWarpPoolSize(options.value, warpConfig);
 		}
 		if (id === "set-wire-mode") {
 			if (!config || typeof config.write !== "function") return missingDependency(id, "config");
@@ -442,6 +555,52 @@ async function applyWarpExitMode(value, config) {
 		// restart — unlike a binary the relay already spawned.
 		lines: ["Guardado. Se aplica en la próxima petición, sin reiniciar el relay."],
 	};
+}
+
+/** Writes `warpMaxExits` through the one bridge-config writer. The relay
+ *  re-reads the bridge configuration on every request, so this applies on the
+ *  next request without a restart — the same store the panel writes. */
+async function applyWarpMaxExits(value, config) {
+	const chosen = normalizeWarpMaxExits(value);
+	if (!chosen || chosen > MAX_WARP_TUNING_VALUE) {
+		return {
+			ok: false,
+			title: "Límite de salidas inválido",
+			lines: [`Tiene que ser un entero entre 1 y ${MAX_WARP_TUNING_VALUE}. Nada cambió.`],
+		};
+	}
+	const written = await config.write({ warpMaxExits: chosen });
+	if (!written) {
+		return { ok: false, title: "No se pudo guardar", lines: ["La configuración no se pudo escribir."] };
+	}
+	return {
+		ok: true,
+		title: `Tope de salidas WARP: ${chosen}`,
+		lines: ["Guardado. El relay lo toma en la próxima petición, sin reiniciar."],
+	};
+}
+
+/** Writes `pool_size` into warp-minimal's config, through the same writer the
+ *  panel uses, so the bound and the message are the relay's own. */
+async function applyWarpPoolSize(value, warpConfig) {
+	const chosen = normalizeWarpMaxExits(value);
+	if (!chosen || chosen > MAX_WARP_TUNING_VALUE) {
+		return {
+			ok: false,
+			title: "Tamaño de pool inválido",
+			lines: [`Tiene que ser un entero entre 1 y ${MAX_WARP_TUNING_VALUE}. Nada cambió.`],
+		};
+	}
+	const result = await warpConfig.write(chosen);
+	if (result && typeof result === "object" && typeof result.ok === "boolean") return result;
+	if (result === true) {
+		return {
+			ok: true,
+			title: `Pool del proxy WARP en ${chosen}`,
+			lines: ["Se aplica cuando el proxy WARP reinicie (o arranque)."],
+		};
+	}
+	return { ok: false, title: "No se pudo guardar", lines: ["La configuración del proxy WARP no se pudo escribir."] };
 }
 
 /** Writes the one key the relay reads, through the one writer. The relay
@@ -653,6 +812,19 @@ function defaultConfigDeps() {
 			} catch {
 				return {};
 			}
+		},
+	};
+}
+
+/** Read and write the proxy's pool size in warp-minimal's own config through
+ *  the core helpers, never a second copy of the rule. */
+function defaultWarpConfigDeps() {
+	return {
+		read() {
+			return readWarpPoolSize();
+		},
+		write(size) {
+			return writeWarpPoolSize(size);
 		},
 	};
 }

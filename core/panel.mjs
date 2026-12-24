@@ -21,15 +21,16 @@
 // other hosts read the same three strings instead of each keeping a copy. The
 // `warpExitMode` value is *which* WARP exit is named in each attempt; `mode`
 // above is *whether* WARP is used at all. Two keys, never confused.
-import { WARP_EXIT_MODES, normalizeWarpExitMode } from "./menu.mjs";
+import { PANEL_PATH, WARP_EXIT_MODES, normalizeWarpExitMode } from "./menu.mjs";
+export { PANEL_PATH };
 
 /** Largest count the panel accepts for the exit cap or the proxy pool (S2). */
 export const MAX_WARP_TUNING_VALUE = 64;
 import { compareRelayVersion } from "./relay-install.mjs";
 import { readPointer } from "./state.mjs";
 
-/** Where the panel answers, relative to the relay's own origin. */
-export const PANEL_PATH = "/panel";
+/** Where the panel answers, relative to the relay's own origin. Defined in the
+ *  shared menu model so the menu link and the panel route cannot disagree. */
 
 /** The three modes the relay understands; anything else is refused. */
 export const PANEL_MODES = ["off", "auto", "on"];
