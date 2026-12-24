@@ -41,17 +41,22 @@ Rules that follow from that:
 - Do not bind fixed ports someone else may hold (`8788`, `8789`, `8317`). Pick your own.
 - Never run `test/container/` without a timeout: it starts Docker.
 
-## Frozen for everyone until the delivery decision
+## Documentación y versiones
 
-`README.md`, the version field of `package.json`, and `CHANGELOG.md`. Do not edit them for
-your own work; record the needed change in your task document instead.
+`README.md`, `docs/`, los README de `packages/` y `CHANGELOG.md` viven en este repo y se
+actualizan junto con el comportamiento que describen (en el mismo commit o en su PR de
+docs). La versión de `package.json` raíz y la de cada adaptador sólo se tocan en un PR de
+release (`release/...`): el relay raíz y los adaptadores (`opencode-free-bridge`,
+`cpamc-free-bridge`) suben a la par, porque cada adaptador vendoriza el `core/` y el
+`relay.mjs` de su versión en `prepack`. Nunca en un commit de feature.
 
 ## Commits
 
 One work unit per commit, tests and docs with the behavior they describe, Conventional
 Commit messages, and the Diff risk line named when a change touches shared code that
-behavior nobody asked about also uses. Do not bump the version, do not push, do not open a
-pull request.
+behavior nobody asked about also uses. Los commits de una unidad van en la rama de
+feature; el PR contra `master` lo mergea quien lo abrió cuando los checks obligatorios
+(`unit` y `container-e2e`) pasan. Nada pushea directo a `master`.
 
 ## Where the work is recorded
 

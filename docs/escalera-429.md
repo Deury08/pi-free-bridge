@@ -30,7 +30,16 @@ La rotación queda como último recurso: cada una quema enrollments, lo único q
 el proxy no puede devolver. Por eso la ronda 2 corre una sola vez y nunca se
 re-entra a la ronda 1 después de una entrega. La serializa el single-flight
 (exclusión mutua), no un reloj: 18 enrollments en 55 minutos sin un solo rechazo
-por tasa es la razón de que no haya cool-down.
+por tasa es la observación histórica que motivó el diseño.
+
+El presupuesto que acota el refill automático sí es una ventana: `REFILL_MAX`
+(por defecto **3** reposiciones; `RELAY_REFILL_MAX`) dentro de
+`REFILL_WINDOW_MS` (por defecto **10 minutos** = `600_000` ms;
+`RELAY_REFILL_WINDOW_MS`). El barrido del carril pagado consulta
+`enrollmentWindowOpen()` antes de rotar; si la ventana está llena, no gasta más
+enrollments y `/health.refill` informa `used`, `max`, `windowMs` y `open`. La
+rotación manual (`/warp/recycle` o el comando de reciclado) no es automática y
+queda fuera de esa ventana, pero se cuenta.
 
 ## El 429 terminal
 
@@ -48,5 +57,6 @@ responda, porque un rechazo fabricado desde el ledger no es evidencia de nada.
 
 `/health` publica cada peldaño, porque una escalera invisible es indistinguible
 de un request que funcionó: `warpCrossExitAttempts` (ronda 1 por otra salida),
-`warpSwaps` (cambios dirigidos), `warpRecycles` (rotaciones) y
-`warpTerminal429s` (el 429 que vio el cliente).
+`warpSwaps` (cambios dirigidos), `warpRecycles` (rotaciones),
+`warpTerminal429s` (el 429 que vio el cliente), `warpResends` (reenvíos tras
+rotación) y `refill` (`used`, `max`, `windowMs`, `open`).
