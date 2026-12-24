@@ -1090,6 +1090,14 @@ export async function openPanelChoice(
 	notifyMenuResult(ctx, await open(url));
 }
 
+/** Pure: the copy shown when the WARP proxy does not answer and cannot be
+ *  brought up, so the recycle is never sent to a relay that has nothing to
+ *  rotate. @returns {string} */
+export function warpProxyDownRecycleMessage(cause: "no_binary" | "not_started"): string {
+	const detail = cause === "no_binary" ? "no hay binario" : "no se pudo arrancar";
+	return `el proxy WARP no responde y ${detail}: Anda a WARP -> Instalar / actualizar WARP (o WARP: on / off) y volve a intentar; nada se rotó.`;
+}
+
 /** Bring WARP up, offering the guided download only when no binary exists.
  *  Returns whether WARP ended up answering its health endpoint. Never downloads
  *  without an explicit yes from ctx.ui.confirm. */
@@ -1744,6 +1752,16 @@ export default async function (pi: ExtensionAPI) {
 			return;
 		}
 
+		const hasBinary = warpReady();
+		const warpUp = hasBinary ? await ensureWarp() : false;
+		if (!warpUp) {
+			ctx.ui.notify(
+				warpProxyDownRecycleMessage(hasBinary ? "not_started" : "no_binary"),
+				"error",
+			);
+			return;
+		}
+
 		const outcome = await requestWarpRecycle(RELAY_PORT);
 
 		if (outcome.kind === "absent") {
@@ -1814,6 +1832,11 @@ export default async function (pi: ExtensionAPI) {
 				"  unavailable    the proxy has no /swap route (older build) — only a recycle is left.",
 				"  cooldown       an exit is parked for 30 minutes by the proxy; the recycle clears it.",
 			);
+			if (body.reason === "proxy_down") {
+				lines.push(
+					"  proxy_down    el proxy WARP no contesta — arrancalo o reinstalalo con WARP -> Instalar / actualizar WARP.",
+				);
+			}
 		}
 
 		lines.push(

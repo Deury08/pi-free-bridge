@@ -2729,6 +2729,74 @@ test("manualWarpRecycle: it waits for in-flight warp streams before cutting the 
 	assert.ok(waited >= 100, `the POST came ${waited}ms in — it must wait for the stream`);
 });
 
+test("manualWarpRecycle: an unreachable proxy is reported as proxy_down (S1)", async () => {
+	const out = await driveWarp(
+		(call) => {
+			if (call.url.includes("/health") || call.url.endsWith("/recycle")) {
+				throw new TypeError("fetch failed");
+			}
+			return new Response("ok", { status: 200 });
+		},
+		fake => manualWarpRecycle(WARP_CONFIG).then(body => ({ body, fake })),
+	);
+	assert.equal(out.body.ok, false);
+	assert.equal(out.body.reason, "proxy_down", "a dead proxy is named as such, not as an unconfirmed rotation");
+	assert.equal(out.body.rotated, false);
+	assert.equal(out.body.steps.length, 1);
+	assert.equal(out.body.steps[0].action, "recycle");
+	assert.equal(out.body.steps[0].outcome, "degraded", "proxy_down is degraded, like in_flight and no_proxy");
+	assert.equal(out.body.steps[0].usable, null, "no snapshot means the usable count is unknown, never zero");
+	assert.equal(out.body.usable, null);
+	assert.equal(recyclePosts(out.fake.calls).length, 1, "the relay still made its one attempt to the proxy");
+});
+
+test("manualWarpRecycle: no_proxy and in_flight keep their own reasons (S1)", async () => {
+	const noProxy = await manualWarpRecycle({ ...WARP_CONFIG, warpProxy: "" });
+	assert.equal(noProxy.ok, false);
+	assert.equal(noProxy.reason, "no_proxy", "an unconfigured proxy is not proxy_down");
+	assert.equal(noProxy.steps[0].usable, null);
+
+	const exit = "warp-18e (in_use, served=1, streams=1)";
+	const oneExit = (recycling) => healthJson({ healthy: 1, recycling, exits: [exit] });
+	let release;
+	const gate = new Promise((resolve) => {
+		release = resolve;
+	});
+	let markStarted;
+	const started = new Promise((resolve) => {
+		markStarted = resolve;
+	});
+	let healthCalls = 0;
+	const both = await driveWarp(
+		(call) => {
+			if (call.url.includes("/health")) {
+				healthCalls += 1;
+				if (healthCalls === 1) return oneExit(false);
+				if (healthCalls === 2) throw new TypeError("fetch failed");
+				if (healthCalls === 3) return oneExit(true);
+				return oneExit(false);
+			}
+			if (call.url.endsWith("/recycle")) {
+				markStarted();
+				return gate.then(() => new Response("{}", { status: 200 }));
+			}
+			return new Response("", { status: 200 });
+		},
+		async () => {
+			const firstPromise = manualWarpRecycle(WARP_CONFIG);
+			await started;
+			const second = await manualWarpRecycle(WARP_CONFIG);
+			release();
+			const first = await firstPromise;
+			return { first, second };
+		},
+	);
+	assert.equal(both.second.ok, false);
+	assert.equal(both.second.reason, "in_flight", "a running rotation outranks a missing snapshot");
+	assert.equal(both.second.steps[0].usable, null);
+	assert.equal(both.first.ok, true, "the first rotation still completes");
+});
+
 // ---------------------------------------------------------------------------
 // Slice 2 — per-exit attribution from the proxy's `served` counter (S6)
 // ---------------------------------------------------------------------------

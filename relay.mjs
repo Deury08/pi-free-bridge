@@ -3139,10 +3139,13 @@ export function warpControlRoute(method, pathname) {
  *  one of them: it never refuses on its own — a valve that expires lets the
  *  rotation run, because a hung stream must not trap the request that ate the
  *  429. */
-function refusalReason(config, inFlightBefore, rotated) {
+function refusalReason(config, inFlightBefore, rotated, snapshot) {
 	if (rotated) return undefined;
 	if (inFlightBefore || warpRecycleInFlight) return "in_flight";
 	if (!config.warpProxy) return "no_proxy";
+	// The proxy's own `/health` never answered, so there is nothing to confirm
+	// against: saying the POST went unconfirmed would hide a dead proxy.
+	if (!snapshot) return "proxy_down";
 	return "not_confirmed";
 }
 
@@ -3200,7 +3203,7 @@ export async function manualWarpRecycle(config) {
 	if (parked || !(startUsable >= 2)) {
 		if (parked) logWarpEvent("manual_sweep_skip_swap", { reason: "cooldown" });
 		const rotation = await runWarpRotation(config, undefined, snapshot);
-		reason = refusalReason(config, inFlightBefore, rotation.rotated);
+		reason = refusalReason(config, inFlightBefore, rotation.rotated, snapshot);
 		steps.push({
 			action: "recycle",
 			outcome: rotation.rotated ? "accepted" : reason === "not_confirmed" ? "refused" : "degraded",
