@@ -4,7 +4,14 @@
 > `pi install` pulls this repository directly from `master`, so binary releases
 > were no longer needed). Content is verbatim from the GitHub release bodies.
 
-## Unreleased — ajustes de WARP desde el menú y link al panel
+## 0.8.8
+
+- **El script inline del panel vuelve a parsear**: el log de actividad se emitía con
+  un salto de línea literal dentro del `<script>`, lo que rompía la sintaxis que
+  recibe el navegador y dejaba muertos todos los controles del panel; ahora el `join`
+  se emite escapado y un test comprueba que el script renderizado parsea.
+
+## 0.8.7 — ajustes de WARP desde el menú y link al panel
 
 - **Tope de salidas WARP y Pool del proxy WARP en el menú**: la sección WARP de
   `/free-bridge` (Pi) y del menú de opencode ofrece las dos mismas perillas que el
