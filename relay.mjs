@@ -3242,8 +3242,10 @@ export async function manualWarpRecycle(config) {
 		if (parked) logWarpEvent("manual_sweep_skip_swap", { reason: "cooldown" });
 		const rotation = await runWarpRotation(config, undefined, snapshot);
 		reason = refusalReason(config, inFlightBefore, rotation.rotated, snapshot);
+		const action = rotation.via === "hot_exit" ? "hot_exit" : "recycle";
 		steps.push({
-			action: "recycle",
+			action,
+			...(rotation.via ? { via: rotation.via } : {}),
 			outcome: rotation.rotated ? "accepted" : reason === "not_confirmed" ? "refused" : "degraded",
 			// No rotation, no new observation: the last count read is the honest one.
 			usable: rotation.usable ?? usableExitCount(current) ?? null,
@@ -3276,7 +3278,9 @@ export async function manualWarpRecycle(config) {
 		}
 	}
 
-	const rotated = steps.some((step) => step.action === "recycle" && step.outcome === "accepted");
+	const rotated = steps.some(
+		(step) => (step.action === "recycle" || step.action === "hot_exit") && step.outcome === "accepted",
+	);
 	const result = {
 		ok: steps.length > 0 && steps.every((step) => step.outcome === "accepted"),
 		rotated,
@@ -3495,6 +3499,37 @@ async function maybeRecycleWarp(config, model) {
 	warp429Streak = 0;
 	warpRecycleInFlight = true;
 	try {
+		const control = cachedExitControl(config);
+		if (control && control.add && control.remove) {
+			const snapshot = await readWarpSnapshot(config);
+			const hot = await hotRetireParkedExits(config, snapshot);
+			if (hot.handled && !hot.fallback) {
+				if (hot.ok) {
+					const replaced = await waitForPoolReplacement(config, snapshot, [], undefined, {
+						requireUsableNew: true,
+					});
+					if (replaced.changed) {
+						logWarpEvent("rotate_ok", { recycles: warpRecycles, via: "hot_exit" });
+						process.stderr.write(
+							`pi-free-bridge relay: warp parked exit retired hot (${hot.retired.join(", ")}) and replaced by ${replaced.newExit}\n`,
+						);
+					} else {
+						logWarpEvent("rotate_failed", {
+							reason: replaced.reason ?? "replacement_unconfirmed",
+							via: "hot_exit",
+						});
+						process.stderr.write(
+							`pi-free-bridge relay: warp parked exit retired hot (${hot.retired.join(", ")}) but no usable replacement was confirmed — ${replaced.reason ?? "unknown"}\n`,
+						);
+					}
+				} else {
+					process.stderr.write(
+						`pi-free-bridge relay: warp hot exit repair failed — ${hot.reason ?? "unknown"}\n`,
+					);
+				}
+				return;
+			}
+		}
 		const recycle = await postRecycle(config);
 		if (!recycle.accepted) return;
 		warpRecycles += 1;
@@ -3630,6 +3665,53 @@ async function runWarpRotation(config, client, snapshot, clock) {
 		// Snapshot BEFORE the POST: the exit list is the only observable proof
 		// that an exit was actually replaced.
 		const before = snapshot ?? (await readWarpSnapshot(config));
+		// S1/S2: a parked exit is retired by name and replaced hot when the proxy
+		// declares both verbs; the healthy exits keep serving and no recycle POST
+		// is sent. A refusal before anything was retired falls back to the recycle.
+		const hot = await hotRetireParkedExits(config, before);
+		if (hot.handled && !hot.fallback) {
+			if (!hot.ok) {
+				return {
+					rotated: false,
+					accepted: hot.retired.length > 0,
+					usable,
+					via: "hot_exit",
+					reason: hot.reason,
+				};
+			}
+			// A retired exit with drain=true deliberately stays listed as `draining`
+			// while its streams finish; the confirmation is the fresh usable exit,
+			// not the disappearance of the removed id.
+			const replaced = await waitForPoolReplacement(config, before, [], client, {
+				requireUsableNew: true,
+			});
+			if (replaced.changed) {
+				logWarpEvent("rotate_ok", { recycles: warpRecycles, via: "hot_exit" });
+				return {
+					rotated: true,
+					accepted: true,
+					usable: replaced.usable,
+					newExit: replaced.newExit,
+					via: "hot_exit",
+				};
+			}
+			if (replaced.reason === "client_gone") {
+				logWarpEvent("rotate_abandoned", {
+					reason: replaced.reason,
+					recycles: warpRecycles,
+					via: "hot_exit",
+				});
+				return {
+					rotated: false,
+					accepted: true,
+					abandoned: true,
+					usable: replaced.usable,
+					via: "hot_exit",
+				};
+			}
+			logWarpEvent("rotate_failed", { reason: replaced.reason || "not_confirmed", via: "hot_exit" });
+			return { rotated: false, accepted: true, usable: replaced.usable, via: "hot_exit" };
+		}
 		const recycle = await postRecycle(config);
 		if (!recycle.accepted) return { rotated: false };
 		warpRecycles += 1;
@@ -3876,6 +3958,26 @@ export async function swapWarpExit(config, exitId, client) {
 	}
 }
 
+/** S5/S7/S10: one resend, only after a confirmed rotation, and always on the
+ *  warp egress — the fresh IP lives there whatever order the chain used. Never
+ *  a loop: the attempt happens once and only a non-error answer is adopted.
+ *  Every refused resend — the same 429, a 5xx, or a 4xx from the fresh exit —
+ *  hands back the original 429 byte-exact with its real status on stderr, so a
+ *  real rate limit is never hidden behind a different error. Returns what it
+ *  delivered and the egress that delivered it; `egress` is undefined when the
+ *  original comes back, because then the original's own egress still stands. */
+function rebuildOriginal(original) {
+	const headers = {};
+	if (original.contentType) headers["content-type"] = original.contentType;
+	// S22: the delivered 429 is byte-exact WITH its `retry-after`, because that
+	// header is the only number the client can act on.
+	if (original.retryAfter) headers["retry-after"] = original.retryAfter;
+	return {
+		egress: undefined,
+		response: new Response(original.body, { status: original.status, headers }),
+	};
+}
+
 /** Retire ONE exit by name (S2 of the proxy contract). `drain=true` is the
  *  default and the deliberate choice: the proxy stops giving the exit new work
  *  and lets its live streams finish before closing the tunnel, so the other
@@ -3976,26 +4078,6 @@ export async function addWarpExits(config, count = 1) {
 	}
 }
 
-/** S5/S7/S10: one resend, only after a confirmed rotation, and always on the
- *  warp egress — the fresh IP lives there whatever order the chain used. Never
- *  a loop: the attempt happens once and only a non-error answer is adopted.
- *  Every refused resend — the same 429, a 5xx, or a 4xx from the fresh exit —
- *  hands back the original 429 byte-exact with its real status on stderr, so a
- *  real rate limit is never hidden behind a different error. Returns what it
- *  delivered and the egress that delivered it; `egress` is undefined when the
- *  original comes back, because then the original's own egress still stands. */
-function rebuildOriginal(original) {
-	const headers = {};
-	if (original.contentType) headers["content-type"] = original.contentType;
-	// S22: the delivered 429 is byte-exact WITH its `retry-after`, because that
-	// header is the only number the client can act on.
-	if (original.retryAfter) headers["retry-after"] = original.retryAfter;
-	return {
-		egress: undefined,
-		response: new Response(original.body, { status: original.status, headers }),
-	};
-}
-
 /** Pure-ish policy (S1/S2/S4): retire every `cooldown` exit in the snapshot and
  *  ask for one replacement per retired exit, leaving every healthy exit alone.
  *  `handled:false` means the snapshot did not justify or allow the hot path (no
@@ -4063,13 +4145,21 @@ function exitIds(snapshot) {
  *  listed as `draining` for minutes while the STANDBY serves, so a resend sent on
  *  a new id alone can still ride an exit the step did not replace, and an exit
  *  list that merely lost the drained id is a pool that came back short. */
-function replacedExit(before, current, drained) {
+function replacedExit(before, current, drained, { requireUsableNew = false } = {}) {
 	if (!current || !Array.isArray(current.exits)) return undefined;
 	const known = new Set(exitIds(before));
 	const gone = new Set(drained ?? []);
 	const ids = current.exits.map((exit) => exit.id);
 	if (ids.some((id) => gone.has(id))) return undefined;
-	return ids.find((id) => !known.has(id));
+	const freshIds = ids.filter((id) => !known.has(id));
+	if (freshIds.length === 0) return undefined;
+	if (!requireUsableNew) return freshIds[0];
+	const freshSet = new Set(freshIds);
+	const ready = current.exits.find(
+		(exit) =>
+			freshSet.has(exit.id) && (exit.state === undefined || ELIGIBLE_WARP_EXIT_STATES.has(exit.state)),
+	);
+	return ready ? ready.id : undefined;
 }
 
 /** Wait until the pool has changed for real, because the resend that follows must
@@ -4090,7 +4180,7 @@ function replacedExit(before, current, drained) {
  *  A wait that ends because the client left is NOT evidence about the exit: the
  *  deferred judgement (`judgeStrandedWarpSwap`) stays the only thing that
  *  measures stranding, on the next ladder run, by usable-exit count. */
-async function waitForPoolReplacement(config, before, drained, client) {
+async function waitForPoolReplacement(config, before, drained, client, options = {}) {
 	const deadline = client ? Infinity : Date.now() + rotationTimeoutMs;
 	let usable;
 	for (;;) {
@@ -4098,7 +4188,7 @@ async function waitForPoolReplacement(config, before, drained, client) {
 		const current = await readWarpSnapshot(config);
 		const observed = usableExitCount(current);
 		if (observed !== undefined) usable = observed;
-		const fresh = replacedExit(before, current, drained);
+		const fresh = replacedExit(before, current, drained, options);
 		// A client that left during the read must not spend the resend, even when the
 		// pool happened to change in the same window.
 		if (fresh && !(client && client.gone)) return { changed: true, newExit: fresh, usable };
