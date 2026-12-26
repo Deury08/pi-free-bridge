@@ -988,6 +988,7 @@ import {
 	setDeliveringStreamsForTests,
 	setWarpRotationTimingForTests,
 	setWarpSwapEnabledForTests,
+	warpExitControl,
 	warpExitSnapshot,
 	warpHealthState,
 	warpHealthUrl,
@@ -4410,6 +4411,26 @@ test("manual sweep: a parked exit prefers the recycle over the swap (S13)", asyn
 	assert.equal(out.body.steps.length, 1);
 	assert.deepEqual(out.body.steps[0], { action: "recycle", outcome: "accepted", usable: 2 });
 	assert.equal(out.body.ok, true);
+});
+
+test("warpExitControl: the hot-exit verbs come from capabilities.exit_control and absence is legacy", () => {
+	assert.equal(warpExitControl(undefined), undefined);
+	assert.equal(warpExitControl({ capabilities: { exits: true } }), undefined);
+	assert.deepEqual(
+		warpExitControl({ capabilities: { exits: true, exit_control: { add: true, remove: true, swap_modes: [] } } }),
+		{ add: true, remove: true },
+	);
+	assert.deepEqual(warpExitControl({ capabilities: { exit_control: { add: true } } }), {
+		add: true,
+		remove: false,
+	});
+	const declared = warpExitSnapshot({
+		ok: true,
+		exits: [],
+		capabilities: { exits: true, exit_control: { add: true, remove: true } },
+	});
+	assert.deepEqual(declared.exitControl, { add: true, remove: true });
+	assert.equal("exitControl" in warpExitSnapshot({ ok: true, exits: [] }), false, "legacy keeps the old shape");
 });
 
 test("ladder: a parked exit skips the swap and takes the rotation (S13)", async () => {
