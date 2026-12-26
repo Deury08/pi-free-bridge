@@ -13,7 +13,7 @@
 // `HOME` points into a throwaway directory so no real config file is read, and the
 // module's own module-level paths are therefore asserted against that directory.
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -572,6 +572,111 @@ test("T2b3 (S15.5): adopting a running legacy relay keeps BRIDGE_CONFIG_PATH on 
 		assert.equal(JSON.parse(readFileSync(pointerPath, "utf8")).wireMode, "v1", "canonical pointer untouched while legacy relay runs");
 	} finally {
 		server.close();
+	}
+});
+
+/** A fake `bun` that fails like a relay losing the bind race: it marks that it
+ *  ran (the flag) and exits 1 with the port-in-use stderr. */
+function fakeLosingBun(tag) {
+	const flag = join(scratch, `bun-ran-${tag}`);
+	const script = join(scratch, `bun-${tag}.sh`);
+	writeFileSync(
+		script,
+		`#!/bin/sh\n: > "$FAKE_BUN_FLAG"\necho "pi-free-bridge relay: port 1 is already in use" >&2\nexit 1\n`,
+	);
+	chmodSync(script, 0o755);
+	return { flag, script };
+}
+
+test("a spawn that loses the port to a healthy twin of ours is adopted, not reported as failed", async () => {
+	const { flag, script } = fakeLosingBun("twin");
+	const prevBun = process.env.PI_FREE_BRIDGE_BUN;
+	const prevFlag = process.env.FAKE_BUN_FLAG;
+	process.env.PI_FREE_BRIDGE_BUN = script;
+	process.env.FAKE_BUN_FLAG = flag;
+
+	// The twin is only busy (silent /health) while the flag is absent, so the probes
+	// before the spawn time out exactly like a relay busy at the moment of a start;
+	// once the spawn has run, the same twin answers healthy.
+	const twin = createServer((req, res) => {
+		if (!existsSync(flag)) return;
+		if (req.url === "/health") {
+			res.setHeader("content-type", "application/json");
+			res.end(JSON.stringify({ service: "pi-free-bridge-relay", ok: true, warpMode: "off", pid: process.pid }));
+			return;
+		}
+		res.statusCode = 404;
+		res.end();
+	});
+	await new Promise((resolve) => twin.listen(0, "127.0.0.1", resolve));
+	const { port } = twin.address();
+	try {
+		const res = await core.ensureRelay({ port, upstream: "https://example.test", cwd: ".", warpMode: "off" });
+		assert.equal(res.mode, "reused");
+		assert.ok(existsSync(flag), "the spawn was attempted before the twin got adopted");
+	} finally {
+		twin.closeAllConnections?.();
+		await new Promise((resolve) => twin.close(resolve));
+		if (prevBun === undefined) delete process.env.PI_FREE_BRIDGE_BUN;
+		else process.env.PI_FREE_BRIDGE_BUN = prevBun;
+		if (prevFlag === undefined) delete process.env.FAKE_BUN_FLAG;
+		else process.env.FAKE_BUN_FLAG = prevFlag;
+	}
+});
+
+test("adoption retries when the twin starts answering only on a later probe", async () => {
+	const { flag, script } = fakeLosingBun("late");
+	const prevBun = process.env.PI_FREE_BRIDGE_BUN;
+	const prevFlag = process.env.FAKE_BUN_FLAG;
+	process.env.PI_FREE_BRIDGE_BUN = script;
+	process.env.FAKE_BUN_FLAG = flag;
+	let afterFlag = 0;
+	const twin = createServer((req, res) => {
+		if (!existsSync(flag)) return;
+		if (req.url === "/health") {
+			afterFlag += 1;
+			// The first adoption probe still gets silence; the next one answers.
+			if (afterFlag === 1) return;
+			res.setHeader("content-type", "application/json");
+			res.end(JSON.stringify({ service: "pi-free-bridge-relay", ok: true, warpMode: "off", pid: process.pid }));
+			return;
+		}
+		res.statusCode = 404;
+		res.end();
+	});
+	await new Promise((resolve) => twin.listen(0, "127.0.0.1", resolve));
+	const { port } = twin.address();
+	try {
+		const res = await core.ensureRelay({ port, upstream: "https://example.test", cwd: ".", warpMode: "off" });
+		assert.equal(res.mode, "reused");
+		assert.ok(afterFlag >= 2, "the twin needed more than one adoption probe");
+	} finally {
+		twin.closeAllConnections?.();
+		await new Promise((resolve) => twin.close(resolve));
+		if (prevBun === undefined) delete process.env.PI_FREE_BRIDGE_BUN;
+		else process.env.PI_FREE_BRIDGE_BUN = prevBun;
+		if (prevFlag === undefined) delete process.env.FAKE_BUN_FLAG;
+		else process.env.FAKE_BUN_FLAG = prevFlag;
+	}
+});
+
+test("a spawn that fails with no healthy relay answering still surfaces its error", async () => {
+	const { script } = fakeLosingBun("alone");
+	const prevBun = process.env.PI_FREE_BRIDGE_BUN;
+	process.env.PI_FREE_BRIDGE_BUN = script;
+	// An unbound loopback port: probes fail at once, nothing healthy ever answers.
+	const probe = createServer();
+	await new Promise((resolve) => probe.listen(0, "127.0.0.1", resolve));
+	const { port } = probe.address();
+	await new Promise((resolve) => probe.close(resolve));
+	try {
+		await assert.rejects(
+			() => core.ensureRelay({ port, upstream: "https://example.test", cwd: ".", warpMode: "off" }),
+			/relay exited before listening/,
+		);
+	} finally {
+		if (prevBun === undefined) delete process.env.PI_FREE_BRIDGE_BUN;
+		else process.env.PI_FREE_BRIDGE_BUN = prevBun;
 	}
 });
 

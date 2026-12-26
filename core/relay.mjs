@@ -323,11 +323,12 @@ export function resolveBunPath() {
 	return existsSync(fallback) ? fallback : undefined;
 }
 
-/** Probe a port for our own relay. `absent` means nothing is listening there.
+/** Probe a port for our own relay. `absent` means nothing answered within the
+ *  probe window (nothing listening, or a listener too busy to answer).
  *  @returns {Promise<"healthy" | "foreign" | "absent">} */
-export async function probeRelay(port) {
+export async function probeRelay(port, timeoutMs = 750) {
 	const controller = new AbortController();
-	const timer = setTimeout(() => controller.abort(), 750);
+	const timer = setTimeout(() => controller.abort(), timeoutMs);
 	try {
 		const res = await fetch(relayHealthUrl(port), { signal: controller.signal });
 		if (!res.ok) return "foreign";
@@ -490,17 +491,58 @@ export function relayEnv(options) {
 /** @param {RelayOptions} options
  *  @param {string} key
  *  @returns {Promise<RelayState>} */
+/** The state a healthy relay we did not spawn reports as, reading the ledger path
+ *  its /health publishes so an adopted legacy relay keeps writing where it did. */
+async function reusedRelayState(key, port) {
+	const health = await fetchRelayHealth(port);
+	const adoptedLegacyConfig =
+		typeof health?.quotaLedger?.path === "string" &&
+		basename(health.quotaLedger.path) === "pi-free-bridge-quota.json";
+	return { key, url: relayUrl(port), mode: "reused", adoptedLegacyConfig };
+}
+
+/** A relay of ours that was already listening — a peer Pi that started while our
+ *  probe timed out, or a twin that won the bind race — is adopted instead of
+ *  reporting the port as unusable. Retried within a bounded window because the
+ *  twin may bind before its /health answers, and a busy relay can take longer
+ *  than one short probe. A `foreign` answer is terminal: another service owns
+ *  the port and more probes cannot change that. */
+async function adoptHealthyRelay(port, { deadlineMs = 4000, pauseMs = 150, probeTimeoutMs = 1500 } = {}) {
+	const deadline = Date.now() + deadlineMs;
+	for (;;) {
+		const remaining = deadline - Date.now();
+		if (remaining <= 0) return false;
+		const result = await probeRelay(port, Math.min(probeTimeoutMs, remaining));
+		if (result === "healthy") return true;
+		if (result === "foreign") return false;
+		const rest = deadline - Date.now();
+		if (rest <= 0) return false;
+		await new Promise((resolve) => setTimeout(resolve, Math.min(pauseMs, rest)));
+	}
+}
+
+/** Wait for a failed child to be gone before a replacement can be adopted: a
+ *  child that is being killed could still answer /health for a moment, and
+ *  adopting a process that is about to exit would be a lie. */
+function waitForChildExit(child, timeoutMs) {
+	if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve(true);
+	return new Promise((resolve) => {
+		const finish = (exited) => {
+			clearTimeout(timer);
+			child.off("exit", onExit);
+			resolve(exited);
+		};
+		const onExit = () => finish(true);
+		const timer = setTimeout(() => finish(false), timeoutMs);
+		child.once("exit", onExit);
+	});
+}
+
 async function startRelay(options, key) {
 	const url = relayUrl(options.port);
 	const probe = await probeRelay(options.port);
 
-	if (probe === "healthy") {
-		const health = await fetchRelayHealth(options.port);
-		const adoptedLegacyConfig =
-			typeof health?.quotaLedger?.path === "string" &&
-			basename(health.quotaLedger.path) === "pi-free-bridge-quota.json";
-		return { key, url, mode: "reused", adoptedLegacyConfig };
-	}
+	if (probe === "healthy") return reusedRelayState(key, options.port);
 	if (probe === "foreign") {
 		// S26: a foreign service on the port is a hard error with actionable text.
 		throw new Error(
@@ -541,6 +583,11 @@ async function startRelay(options, key) {
 		}
 	} catch (err) {
 		if (!child.killed) child.kill();
+		// A failed spawn may simply have lost the port to another of our own
+		// relays; recognizing it is the same as a healthy probe before spawn,
+		// once the failed child is really gone.
+		const exited = await waitForChildExit(child, 1000);
+		if (exited && (await adoptHealthyRelay(options.port))) return reusedRelayState(key, options.port);
 		throw err;
 	}
 
