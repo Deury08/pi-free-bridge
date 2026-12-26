@@ -976,6 +976,7 @@ import {
 	LOG_LIMIT_BYTES,
 	logLine,
 	makeEventLogger,
+	hotRetireParkedExits,
 	manualWarpRecycle,
 	resetWarpStateForTests,
 	servedDelta,
@@ -4444,6 +4445,80 @@ test("addWarpExits: asks for count on POST /exits and keeps the proxy refusal re
 	assert.ok(events.includes("exit_add_refused"));
 });
 
+test("hotRetireParkedExits: retires cooldown exits only on a capable proxy and reports refusal fallback", async () => {
+	const capable = warpExitSnapshot({
+		ok: true,
+		capabilities: { exits: true, exit_control: { add: true, remove: true } },
+		exits: [`${EXIT_A} (in_use, served=1, streams=1)`, `${EXIT_B} (cooldown, served=3, streams=0)`],
+	});
+	const legacy = warpExitSnapshot({
+		ok: true,
+		exits: [`${EXIT_A} (in_use, served=1, streams=1)`, `${EXIT_B} (cooldown, served=3, streams=0)`],
+	});
+	const fake = installFakeFetch((call) => {
+		if (call.method === "DELETE" && call.url.includes(`/exit/${EXIT_B}`)) {
+			return new Response(JSON.stringify({ ok: true, removed: EXIT_B, desired: 1 }), { status: 202 });
+		}
+		if (call.method === "POST" && call.url.endsWith("/exits")) {
+			return new Response(JSON.stringify({ ok: true, requested: 1, desired: 2 }), { status: 202 });
+		}
+		return new Response("{}", { status: 200 });
+	});
+	try {
+		assert.deepEqual(await hotRetireParkedExits(WARP_CONFIG, legacy), {
+			handled: false,
+			steps: [],
+			retired: [],
+		});
+		assert.equal(fake.calls.length, 0, "legacy snapshots never call the new verbs");
+		const out = await hotRetireParkedExits(WARP_CONFIG, capable);
+		assert.equal(out.handled, true);
+		assert.equal(out.ok, true);
+		assert.deepEqual(out.retired, [EXIT_B]);
+		assert.equal(out.fallback, false);
+		assert.equal(fake.calls.length, 2);
+		assert.equal(fake.calls.some((call) => call.url.includes(EXIT_A)), false, "healthy exits are untouched");
+	} finally {
+		fake.restore();
+	}
+	const refused = installFakeFetch((call) => {
+		if (call.method === "DELETE") {
+			return new Response(JSON.stringify({ error: "no_standby" }), { status: 409 });
+		}
+		throw new Error("no add may follow a refused remove");
+	});
+	try {
+		const out = await hotRetireParkedExits(WARP_CONFIG, capable);
+		assert.equal(out.handled, true);
+		assert.equal(out.ok, false);
+		assert.equal(out.retired.length, 0);
+		assert.equal(out.fallback, true);
+		assert.equal(out.reason, "no_standby");
+		assert.equal(refused.calls.length, 1, "a refused remove asks for no replacement");
+	} finally {
+		refused.restore();
+	}
+	const addRefused = installFakeFetch((call) => {
+		if (call.method === "DELETE") {
+			return new Response(JSON.stringify({ ok: true, removed: EXIT_B, desired: 1 }), { status: 202 });
+		}
+		if (call.method === "POST") {
+			return new Response(JSON.stringify({ error: "no_standby" }), { status: 409 });
+		}
+		throw new Error("unexpected warp call");
+	});
+	try {
+		const out = await hotRetireParkedExits(WARP_CONFIG, capable);
+		assert.equal(out.handled, true);
+		assert.equal(out.ok, false);
+		assert.deepEqual(out.retired, [EXIT_B]);
+		assert.equal(out.fallback, true, "a post-retire add refusal still needs the legacy repair");
+		assert.equal(out.reason, "no_standby");
+		assert.equal(addRefused.calls.length, 2);
+	} finally {
+		addRefused.restore();
+	}
+});
 test("manual sweep: a parked exit prefers the recycle over the swap (S13)", async () => {
 	// `healthy:2` is deliberate: this pool reports a standby, so without the
 	// parking rule the sweep WOULD spend a swap. A `cooldown` exit is parked by
