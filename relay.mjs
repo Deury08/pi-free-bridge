@@ -2719,6 +2719,13 @@ export function warpExitControl(body) {
 	return { add: control.add === true, remove: control.remove === true };
 }
 
+/** Pure: does this snapshot allow retiring and replacing a parked exit? Both
+ *  verbs must be declared: half a contract cannot take an exit out and put a
+ *  fresh one in. */
+function hotExitCapable(snapshot) {
+	return Boolean(snapshot && snapshot.exitControl && snapshot.exitControl.add && snapshot.exitControl.remove);
+}
+
 /** Record what a `/health` read said about the capability. The request path
  *  already reads that endpoint right before choosing an exit, so the declaration
  *  costs nothing there — no probe, no extra hop, and an old binary sees exactly
@@ -3986,6 +3993,60 @@ function rebuildOriginal(original) {
 	return {
 		egress: undefined,
 		response: new Response(original.body, { status: original.status, headers }),
+	};
+}
+
+/** Pure-ish policy (S1/S2/S4): retire every `cooldown` exit in the snapshot and
+ *  ask for one replacement per retired exit, leaving every healthy exit alone.
+ *  `handled:false` means the snapshot did not justify or allow the hot path (no
+ *  parked exit, or a legacy build without both verbs), so the caller keeps its
+ *  old recycle. `fallback:true` means the hot attempt failed and the legacy
+ *  recycle is still the repair path, whether or not anything was retired. */
+export async function hotRetireParkedExits(config, snapshot) {
+	if (!hotExitCapable(snapshot)) return { handled: false, steps: [], retired: [] };
+	const parked = (Array.isArray(snapshot.exits) ? snapshot.exits : []).filter(
+		(exit) => exit && exit.id && exit.state === "cooldown",
+	);
+	if (parked.length === 0) return { handled: false, steps: [], retired: [], fallback: false };
+	const steps = [];
+	const retired = [];
+	let reason;
+	for (const exit of parked) {
+		const remove = await retireWarpExit(config, exit.id);
+		steps.push({
+			action: "remove",
+			exit: exit.id,
+			outcome: remove.retired ? "accepted" : remove.reason === "unavailable" ? "degraded" : "refused",
+			...(remove.reason ? { reason: remove.reason } : {}),
+		});
+		if (!remove.retired) {
+			reason = remove.reason;
+			break;
+		}
+		retired.push(exit.id);
+		const add = await addWarpExits(config, 1);
+		steps.push({
+			action: "add",
+			exit: exit.id,
+			...(add.desired !== undefined ? { desired: add.desired } : {}),
+			outcome: add.added ? "accepted" : add.reason === "unavailable" ? "degraded" : "refused",
+			...(add.reason ? { reason: add.reason } : {}),
+		});
+		if (!add.added) {
+			reason = add.reason;
+			break;
+		}
+	}
+	const ok = steps.length > 0 && steps.every((step) => step.outcome === "accepted");
+	if (ok) logWarpEvent("hot_exit_ok", { retired, steps: steps.length });
+	else logWarpEvent("hot_exit_failed", { retired, ...(reason ? { reason } : {}) });
+	return {
+		handled: true,
+		ok,
+		steps,
+		retired,
+		fallback: !ok,
+		...(reason ? { reason } : {}),
 	};
 }
 
