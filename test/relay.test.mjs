@@ -3176,6 +3176,37 @@ test("rotateWarpExit: without a draining exit the blocker is the recycle (S9)", 
 	assert.ok(raw.includes("blocked_by_recycle"), `no draining exit means the recycle refused: ${raw}`);
 	assert.equal(raw.includes("blocked_by_swap"), false);
 });
+test("rotateWarpExit: a removing exit also names the swap as blocker", async () => {
+	const file = join(logDir(), "relay-refused-removing.jsonl");
+	setLogFileForTests(file);
+	try {
+		await driveWarp(
+			(call) => {
+				if (call.url.endsWith("/recycle")) {
+					return new Response(
+						JSON.stringify({
+							ok: false,
+							exits: [`${EXIT_A} (removing, served=42, streams=1)`, `${EXIT_B} (in_use, served=7, streams=1)`],
+						}),
+						{ status: 202 },
+					);
+				}
+				if (call.url.includes("/health")) {
+					return healthJson({ recycling: false, exits: [`${EXIT_A} (removing, served=42, streams=1)`] });
+				}
+				return new Response("ok", { status: 200 });
+			},
+			async () => {
+				assert.equal(await rotateWarpExit(WARP_CONFIG, undefined), false);
+			},
+		);
+	} finally {
+		setLogFileForTests("");
+	}
+	const raw = JSON.stringify(readEvents(file));
+	assert.ok(raw.includes("recycle_refused"), "the refusal is logged");
+	assert.ok(raw.includes("blocked_by_swap"), `removing outranks draining and is swap in progress: ${raw}`);
+});
 // ---------------------------------------------------------------------------
 // Slice 2 — attribution is wired into the request path (S6)
 // ---------------------------------------------------------------------------
@@ -4283,6 +4314,38 @@ test("manual sweep: a two-exit pool swaps once and stops (S11)", async () => {
 	assert.equal(out.body.steps.length, 1, "the response reports one step, not an aggregate verdict");
 	assert.deepEqual(out.body.steps[0], { action: "swap", exit: EXIT_A, outcome: "accepted", usable: 1 });
 	assert.equal(out.body.ok, true);
+});
+
+test("manual sweep: removing and starting exits are never swap targets", async () => {
+	// Both are additive states of the hot-exit lifecycle: asking to swap an exit
+	// that is removing or still starting spends a POST to be told no.
+	const pool = poolBody(2, [
+		"warp-rem (removing, served=1, streams=0)",
+		"warp-start (starting, served=0, streams=0)",
+		`${EXIT_A} (healthy, served=41, streams=0)`,
+		`${EXIT_B} (healthy, served=7, streams=0)`,
+	]);
+	const nextHealth = poolSequence([pool, pool]);
+	const out = await driveWarp(
+		(call) => {
+			if (call.url.endsWith("/health")) return nextHealth();
+			if (call.url.endsWith("/swap")) {
+				return new Response(JSON.stringify({ ok: true, target: EXIT_A }), { status: 202 });
+			}
+			return new Response("", { status: 200 });
+		},
+		async (fake) => {
+			const body = await manualWarpRecycle(WARP_CONFIG);
+			return { body, fake };
+		},
+	);
+	assert.equal(out.body.steps.length, 1);
+	assert.equal(out.body.steps[0].exit, EXIT_A, "the first usable exit is the target, never a removing/starting one");
+	const swaps = swapPosts(out.fake.calls);
+	assert.equal(swaps.length, 1);
+	const posted = JSON.stringify(swaps[0]);
+	assert.equal(posted.includes("warp-rem"), false);
+	assert.equal(posted.includes("warp-start"), false);
 });
 
 test("manual sweep: a single usable exit recycles instead of swapping (S11)", async () => {

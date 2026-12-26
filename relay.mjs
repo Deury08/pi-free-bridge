@@ -3152,13 +3152,12 @@ function refusalReason(config, inFlightBefore, rotated, snapshot) {
 /** Pure: the order the manual sweep drains exits in (S11). The exit the proxy
  *  publishes as `in_use` goes first — it is the one serving the burst that
  *  prompted the command — and the rest follow in snapshot order. An exit the
- *  proxy already parked (`cooldown`) or is draining is never a target: asking to
- *  swap one spends a POST to be told no. */
+ *  proxy already parked (`cooldown`), is draining/removing, or is still
+ *  starting is never a target: asking to swap one spends a POST to be told no. */
 function sweepTargets(snapshot) {
 	if (!snapshot || !Array.isArray(snapshot.exits)) return [];
-	const candidates = snapshot.exits.filter(
-		(exit) => exit.id && exit.state !== "cooldown" && exit.state !== "draining",
-	);
+	const notATarget = new Set(["cooldown", "draining", "removing", "starting"]);
+	const candidates = snapshot.exits.filter((exit) => exit.id && !notATarget.has(exit.state));
 	const inUse = candidates.filter((exit) => exit.state === "in_use");
 	return [...inUse, ...candidates.filter((exit) => exit.state !== "in_use")];
 }
@@ -3394,7 +3393,11 @@ async function postRecycle(config) {
 		body = undefined;
 	}
 	if (body && body.ok === false) {
-		const reason = warpExitSnapshot(body).exits.some((exit) => exit.state === "draining")
+		// `removing` outranks `draining` in the proxy's state precedence, so both
+		// name a swap in progress and the recycle is blocked by it.
+		const reason = warpExitSnapshot(body).exits.some(
+			(exit) => exit.state === "draining" || exit.state === "removing",
+		)
 			? "blocked_by_swap"
 			: "blocked_by_recycle";
 		logWarpEvent("recycle_refused", { reason });
