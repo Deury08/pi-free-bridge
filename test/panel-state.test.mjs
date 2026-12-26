@@ -283,6 +283,55 @@ test("T1 S4: egress.now names the WARP exit the next attempt would use and wheth
 	}
 });
 
+test("panelDeps: warpMode off never probes the warp proxy, while an active mode keeps both probes", async () => {
+	resetWarpStateForTests();
+	const now = Date.now();
+	const proxyCalls = [];
+	const original = globalThis.fetch;
+	globalThis.fetch = async (input) => {
+		const url = String(typeof input === "string" ? input : (input?.url ?? input));
+		if (url === `${TEST_WARP_PROXY}/health`) {
+			proxyCalls.push(url);
+			return new Response(JSON.stringify({ pool_size: 3 }), {
+				status: 200,
+				headers: { "content-type": "application/json" },
+			});
+		}
+		if (url === `${TEST_WARP_PROXY}/exits`) {
+			proxyCalls.push(url);
+			return new Response(JSON.stringify(poolBody(now)), {
+				status: 200,
+				headers: { "content-type": "application/json" },
+			});
+		}
+		throw new Error(`unexpected fetch in panel-state test: ${url}`);
+	};
+	try {
+		const off = await panelDeps({
+			warpProxy: TEST_WARP_PROXY,
+			warpMode: "off",
+			quotaLedgerPath: ledgerFile(),
+			port: 9999,
+		}).loadState();
+		assert.deepEqual(proxyCalls, [], "warpMode off must not call the warp proxy at all");
+		assert.deepEqual(off.exits, [], "no proxy exits are reported when WARP is off");
+		assert.equal(off.warp.exitsUsable, 0);
+		assert.equal(off.settings.warpPoolSize, null, "no proxy pool size is reported when WARP is off");
+
+		const on = await panelDeps({
+			warpProxy: TEST_WARP_PROXY,
+			warpMode: "on",
+			quotaLedgerPath: ledgerFile(),
+			port: 9999,
+		}).loadState();
+		assert.deepEqual(proxyCalls, [`${TEST_WARP_PROXY}/health`, `${TEST_WARP_PROXY}/exits`]);
+		assert.equal(on.settings.warpPoolSize, 3, "an active mode still reads the proxy pool size");
+		assert.equal(on.exits.length, 4, "and its exits");
+	} finally {
+		globalThis.fetch = original;
+	}
+});
+
 test("T1 S2: settings publishes the effective warp, exit and wire modes without dropping legacy fields", async () => {
 	resetWarpStateForTests();
 	const now = Date.now();
