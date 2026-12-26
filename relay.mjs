@@ -1004,7 +1004,15 @@ export function warpExitSnapshot(body) {
 	// stays `undefined`: "no count" and "no healthy exit" are different answers,
 	// and only the caller knows which policy the first one deserves.
 	const healthy = Number.isInteger(body.healthy) && body.healthy >= 0 ? body.healthy : undefined;
-	return { recycling: body.recycling === true, exits, healthy };
+	// S14 of the proxy contract: the hot-exit verbs are declared as a sibling
+	// object; absent means a legacy build and the relay must not touch them.
+	const exitControl = warpExitControl(body);
+	return {
+		recycling: body.recycling === true,
+		exits,
+		healthy,
+		...(exitControl ? { exitControl } : {}),
+	};
 }
 
 /** Pure: is any exit in this snapshot parked (S13)? An exit in `cooldown` was
@@ -2697,6 +2705,20 @@ export function warpDeclaredExits(body) {
 	return Boolean(capabilities && typeof capabilities === "object" && capabilities.exits === true);
 }
 
+/** Pure: the hot-exit verbs a `/health` body declares. The proxy publishes them
+ *  as `capabilities.exit_control` with `add` and `remove` exact booleans; the
+ *  key or either flag absent means a legacy build for those verbs, and the
+ *  relay never probes a route the proxy did not declare. Returns `undefined`
+ *  when no exit_control object is present. */
+export function warpExitControl(body) {
+	if (!body || typeof body !== "object" || Array.isArray(body)) return undefined;
+	const capabilities = body.capabilities;
+	if (!capabilities || typeof capabilities !== "object" || Array.isArray(capabilities)) return undefined;
+	const control = capabilities.exit_control;
+	if (!control || typeof control !== "object" || Array.isArray(control)) return undefined;
+	return { add: control.add === true, remove: control.remove === true };
+}
+
 /** Record what a `/health` read said about the capability. The request path
  *  already reads that endpoint right before choosing an exit, so the declaration
  *  costs nothing there — no probe, no extra hop, and an old binary sees exactly
@@ -2725,7 +2747,17 @@ function recordWarpCapability(proxy, body, now) {
 		at: now,
 		value: warpDeclaredExits(body) ? "structured" : "legacy",
 		build: warpBuildFact(body),
+		exitControl: warpExitControl(body),
 	};
+}
+
+/** The hot-exit declaration from the last `/health` read for this proxy. No
+ *  extra request: the capability question already read that body, and an absent
+ *  object stays `undefined` (legacy). */
+function cachedExitControl(config) {
+	const proxy = String(config?.warpProxy ?? "").trim().replace(/\/+$/, "");
+	if (!proxy || !warpExitsProbe || warpExitsProbe.proxy !== proxy) return undefined;
+	return warpExitsProbe.exitControl;
 }
 
 /** The proxy's own declaration, from the last `/health` read. No credential is
