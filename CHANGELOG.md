@@ -4,6 +4,14 @@
 > `pi install` pulls this repository directly from `master`, so binary releases
 > were no longer needed). Content is verbatim from the GitHub release bodies.
 
+## 0.9.0
+
+- **El panel no sondea el proxy WARP cuando WARP está apagado**: con
+  `warpMode: "off"`, `GET /panel` y `GET /panel/state` ya no llaman a
+  `/health` ni `/exits` del proxy (dos timeouts de ~2 s por request); responden
+  con el `pool_size` del archivo, el ledger y el estado local. Con `auto` y `on`
+  siguen consultando el proxy como antes.
+
 ## 0.8.9
 
 - **Reparación en caliente de salidas WARP parkeadas**: cuando una salida está en
