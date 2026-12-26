@@ -4,6 +4,22 @@
 > `pi install` pulls this repository directly from `master`, so binary releases
 > were no longer needed). Content is verbatim from the GitHub release bodies.
 
+## 0.8.9
+
+- **Reparación en caliente de salidas WARP parkeadas**: cuando una salida está en
+  `cooldown` y el proxy declara `capabilities.exit_control.add` y `.remove`, el relay
+  da de baja sólo esa salida (`DELETE /exit/<id>?drain=true`), pide una nueva
+  (`POST /exits`) y espera a que haya una salida nueva usable antes de reenviar,
+  sin reciclar el pool ni cortar las salidas sanas. Si el proxy no declara los
+  verbos (build legacy) o la baja/alta falla, cae al recycle de siempre. El barrido
+  manual, la rotación y la recuperación automática comparten el camino y registran
+  eventos `exit_remove_*`, `exit_add_*` y `hot_exit_*`; `removing` y `starting`
+  quedan fuera de los objetivos de swap y del bloqueo de reciclado.
+- **El relay adopta un relay sano que ya escucha en el puerto**: al arrancar espera
+  la salida del hijo fallido y reutiliza el relay que ya atiende el puerto
+  (`mode: "reused"`) en vez de fallar con «port 8788 is already in use — set
+  PI_FREE_BRIDGE_RELAY_PORT to a free port».
+
 ## 0.8.8
 
 - **El script inline del panel vuelve a parsear**: el log de actividad se emitía con
