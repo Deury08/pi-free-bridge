@@ -19,8 +19,8 @@ Tampoco necesitás una API key: el tier gratuito no pide una.
 
 Publicación en npm:
 
-- `pi-free-bridge@0.8.8` y `opencode-free-bridge@0.8.8` están publicados.
-- `cpamc-free-bridge` (versión 0.8.8 lista) **todavía no está publicado en npm**;
+- `pi-free-bridge@0.8.9` y `opencode-free-bridge@0.8.9` están publicados.
+- `cpamc-free-bridge` (versión 0.8.9 lista) **todavía no está publicado en npm**;
   por ahora se usa desde el clone del repo o con la imagen Docker. Ver
   [`packages/cpamc/README.md`](packages/cpamc/README.md).
 
@@ -81,7 +81,7 @@ pi install npm:pi-free-bridge
 
 Reiniciá Pi una vez y escribí `/free-bridge` para abrir el menú.
 
-Para opencode, el adaptador `opencode-free-bridge@0.8.8` se instala como plugin
+Para opencode, el adaptador `opencode-free-bridge@0.8.9` se instala como plugin
 con su directorio `package.json` + `index.js`; los pasos están en
 [`packages/opencode/README.md`](packages/opencode/README.md). En opencode el
 comando es `/free-bridge` (alias `/relay`). Para CPAMC, que **no está en npm**,
