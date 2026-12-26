@@ -969,6 +969,7 @@ test("readFileWarpMode: a missing config file never throws", () => {
 // `recycling: false` false-positive cannot come back.
 
 import {
+	addWarpExits,
 	decideWarpSwap,
 	handle,
 	isRotationConfirmed,
@@ -984,6 +985,7 @@ import {
 	updateTunnelExit,
 	warpControlRoute,
 	resendAfterRotation,
+	retireWarpExit,
 	rotateWarpExit,
 	setDeliveringStreamsForTests,
 	setWarpRotationTimingForTests,
@@ -4374,6 +4376,72 @@ test("manual sweep: a single usable exit recycles instead of swapping (S11)", as
 	assert.equal(out.body.steps[0].action, "recycle");
 	assert.equal(out.body.steps[0].outcome, "accepted");
 	assert.equal(out.body.ok, true);
+});
+
+test("retireWarpExit: a 202 retires by name with drain=true and refusals keep their reason", async () => {
+	const file = join(logDir(), "relay-hot-retire.jsonl");
+	setLogFileForTests(file);
+	const fake = installFakeFetch((call) => {
+		if (call.url.includes("/exit/not-there")) {
+			return new Response(JSON.stringify({ error: "unknown_exit" }), { status: 404 });
+		}
+		if (call.url.includes("/exit/busy")) {
+			return new Response(JSON.stringify({ error: "no_standby" }), { status: 409 });
+		}
+		return new Response(JSON.stringify({ ok: true, removed: EXIT_B, desired: 2 }), { status: 202 });
+	});
+	try {
+		assert.deepEqual(await retireWarpExit(WARP_CONFIG, EXIT_B), { retired: true, removed: EXIT_B, desired: 2 });
+		assert.equal(fake.calls[0].method, "DELETE");
+		assert.ok(fake.calls[0].url.endsWith(`/exit/${EXIT_B}?drain=true`), "drain defaults to true");
+		assert.deepEqual(await retireWarpExit(WARP_CONFIG, "not-there"), {
+			retired: false,
+			reason: "unknown_exit",
+			status: 404,
+		});
+		assert.deepEqual(await retireWarpExit(WARP_CONFIG, "busy"), { retired: false, reason: "no_standby", status: 409 });
+	} finally {
+		fake.restore();
+		setLogFileForTests("");
+	}
+	const events = readEvents(file).map((event) => event.ev);
+	assert.ok(events.includes("exit_remove_ok"));
+	assert.ok(events.includes("exit_remove_refused"));
+});
+
+test("addWarpExits: asks for count on POST /exits and keeps the proxy refusal reason", async () => {
+	const file = join(logDir(), "relay-hot-add.jsonl");
+	setLogFileForTests(file);
+	let mode = "ok";
+	const fake = installFakeFetch(() => {
+		if (mode === "ok") {
+			return new Response(JSON.stringify({ ok: true, requested: 2, desired: 4 }), { status: 202 });
+		}
+		if (mode === "invalid") {
+			return new Response(JSON.stringify({ error: "invalid_count" }), { status: 400 });
+		}
+		return new Response("", { status: 501 });
+	});
+	try {
+		assert.deepEqual(await addWarpExits(WARP_CONFIG, 2), { added: true, requested: 2, desired: 4 });
+		assert.equal(fake.calls[0].method, "POST");
+		assert.ok(fake.calls[0].url.endsWith("/exits"));
+		assert.deepEqual(JSON.parse(fake.calls[0].body), { count: 2 });
+		mode = "invalid";
+		assert.deepEqual(await addWarpExits(WARP_CONFIG, 1), {
+			added: false,
+			reason: "invalid_count",
+			status: 400,
+		});
+		mode = "unsupported";
+		assert.deepEqual(await addWarpExits(WARP_CONFIG, 1), { added: false, reason: "unavailable", status: 501 });
+	} finally {
+		fake.restore();
+		setLogFileForTests("");
+	}
+	const events = readEvents(file).map((event) => event.ev);
+	assert.ok(events.includes("exit_add_ok"));
+	assert.ok(events.includes("exit_add_refused"));
 });
 
 test("manual sweep: a parked exit prefers the recycle over the swap (S13)", async () => {
