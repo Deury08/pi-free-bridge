@@ -3869,6 +3869,106 @@ export async function swapWarpExit(config, exitId, client) {
 	}
 }
 
+/** Retire ONE exit by name (S2 of the proxy contract). `drain=true` is the
+ *  default and the deliberate choice: the proxy stops giving the exit new work
+ *  and lets its live streams finish before closing the tunnel, so the other
+ *  exits keep serving while this one leaves. Never called unless the proxy
+ *  declared `capabilities.exit_control.remove === true`. */
+export async function retireWarpExit(config, exitId) {
+	if (!exitId) return { retired: false, reason: "unknown_exit" };
+	if (!config.warpProxy) return { retired: false, reason: "no_proxy" };
+	logWarpEvent("exit_remove_start", { exit: exitId });
+	try {
+		const res = await fetch(
+			`${config.warpProxy}/exit/${encodeURIComponent(exitId)}?drain=true`,
+			{
+				method: "DELETE",
+				signal: AbortSignal.timeout(10_000),
+			},
+		);
+		let body;
+		try {
+			body = await res.json();
+		} catch {
+			body = undefined;
+		}
+		if (res.status === 202 && !(body && body.ok === false)) {
+			const desired = Number.isInteger(body?.desired) ? body.desired : undefined;
+			const removed = typeof body?.removed === "string" ? body.removed : exitId;
+			logWarpEvent("exit_remove_ok", {
+				exit: exitId,
+				removed,
+				...(desired !== undefined ? { desired } : {}),
+			});
+			return { retired: true, removed, desired };
+		}
+		const reason =
+			body && typeof body.error === "string" && body.error
+				? body.error
+				: res.status === 404
+					? "unknown_exit"
+					: res.status === 409
+						? "op_in_progress"
+						: res.status === 500
+							? "state_write_failed"
+							: `HTTP ${res.status}`;
+		if (res.status !== 404 && res.status !== 409) {
+			process.stderr.write(`pi-free-bridge relay: warp exit remove failed — HTTP ${res.status}\n`);
+		}
+		logWarpEvent("exit_remove_refused", { exit: exitId, status: res.status, reason });
+		return { retired: false, reason, status: res.status };
+	} catch (err) {
+		const reason = err && err.message ? err.message : String(err);
+		process.stderr.write(`pi-free-bridge relay: warp exit remove failed — ${reason}\n`);
+		logWarpEvent("exit_remove_failed", { exit: exitId, reason });
+		return { retired: false, reason };
+	}
+}
+
+/** Ask for hot exits (S1 of the proxy contract). The enrollment is asynchronous:
+ *  a 202 only accepts the request and the new exit appears in `/health`/`/exits`
+ *  once enrolled, which the caller observes by polling. Never called unless the
+ *  proxy declared `capabilities.exit_control.add === true`. */
+export async function addWarpExits(config, count = 1) {
+	if (!config.warpProxy) return { added: false, reason: "no_proxy" };
+	logWarpEvent("exit_add_start", { requested: count });
+	try {
+		const res = await fetch(`${config.warpProxy}/exits`, {
+			method: "POST",
+			headers: { "content-type": "application/json" },
+			body: JSON.stringify({ count }),
+			signal: AbortSignal.timeout(10_000),
+		});
+		let body;
+		try {
+			body = await res.json();
+		} catch {
+			body = undefined;
+		}
+		if (res.status === 202 && !(body && body.ok === false)) {
+			const requested = Number.isInteger(body?.requested) ? body.requested : count;
+			const desired = Number.isInteger(body?.desired) ? body.desired : undefined;
+			logWarpEvent("exit_add_ok", { requested, ...(desired !== undefined ? { desired } : {}) });
+			return { added: true, requested, desired };
+		}
+		let reason;
+		if (body && typeof body.error === "string" && body.error) reason = body.error;
+		else if (res.status === 405 || res.status === 501) reason = "unavailable";
+		else if (res.status === 400) reason = "bad_request";
+		else reason = `HTTP ${res.status}`;
+		if (res.status !== 405 && res.status !== 501) {
+			process.stderr.write(`pi-free-bridge relay: warp exit add failed — HTTP ${res.status}\n`);
+		}
+		logWarpEvent("exit_add_refused", { status: res.status, reason });
+		return { added: false, reason, status: res.status };
+	} catch (err) {
+		const reason = err && err.message ? err.message : String(err);
+		process.stderr.write(`pi-free-bridge relay: warp exit add failed — ${reason}\n`);
+		logWarpEvent("exit_add_failed", { reason });
+		return { added: false, reason };
+	}
+}
+
 /** S5/S7/S10: one resend, only after a confirmed rotation, and always on the
  *  warp egress — the fresh IP lives there whatever order the chain used. Never
  *  a loop: the attempt happens once and only a non-error answer is adopted.
