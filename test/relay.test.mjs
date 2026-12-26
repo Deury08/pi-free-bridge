@@ -4520,6 +4520,84 @@ test("hotRetireParkedExits: retires cooldown exits only on a capable proxy and r
 		addRefused.restore();
 	}
 });
+test("manual sweep: a parked pool on a legacy build still recycles and never calls the new verbs", async () => {
+	const parked = poolBody(2, [
+		`${EXIT_A} (in_use, served=42, streams=1)`,
+		`${EXIT_B} (cooldown, served=7, streams=0)`,
+	]);
+	const recycling = poolBody(2, [
+		`${EXIT_A} (in_use, served=42, streams=0)`,
+		`${EXIT_B} (cooldown, served=7, streams=0)`,
+	], true);
+	const settled = poolBody(2, [
+		"warp-fresh (in_use, served=0, streams=1)",
+		`${EXIT_B} (healthy, served=7, streams=0)`,
+	]);
+	const nextHealth = poolSequence([parked, recycling, settled]);
+	const out = await driveWarp(
+		(call) => {
+			if (call.url.endsWith("/health")) return nextHealth();
+			if (call.url.endsWith("/recycle")) return new Response("{}", { status: 200 });
+			return new Response("", { status: 200 });
+		},
+		fake => manualWarpRecycle(WARP_CONFIG).then(body => ({ body, fake })),
+	);
+	assert.equal(recyclePosts(out.fake.calls).length, 1, "legacy still recycles");
+	assert.equal(out.fake.calls.filter((call) => call.method === "DELETE").length, 0, "no DELETE on legacy");
+	assert.equal(
+		out.fake.calls.filter((call) => call.method === "POST" && call.url.endsWith("/exits")).length,
+		0,
+		"no POST /exits on legacy",
+	);
+	assert.equal(out.body.steps[0].action, "recycle");
+	assert.equal(out.body.ok, true);
+});
+
+test("manual sweep: a refused hot remove falls back to the recycle", async () => {
+	const caps = {
+		capabilities: { exits: true, exit_control: { add: true, remove: true, swap_modes: ["make-before-break"] } },
+	};
+	const parked = poolBody(
+		2,
+		[`${EXIT_A} (in_use, served=42, streams=1)`, `${EXIT_B} (cooldown, served=7, streams=0)`],
+		false,
+		caps,
+	);
+	const recycling = poolBody(
+		2,
+		[`${EXIT_A} (in_use, served=42, streams=0)`, `${EXIT_B} (cooldown, served=7, streams=0)`],
+		true,
+		caps,
+	);
+	const settled = poolBody(
+		2,
+		["warp-fresh (in_use, served=0, streams=1)", `${EXIT_B} (healthy, served=7, streams=0)`],
+		false,
+		caps,
+	);
+	const nextHealth = poolSequence([parked, recycling, settled]);
+	const out = await driveWarp(
+		(call) => {
+			if (call.url.endsWith("/health")) return nextHealth();
+			if (call.method === "DELETE") {
+				return new Response(JSON.stringify({ error: "no_standby" }), { status: 409 });
+			}
+			if (call.url.endsWith("/recycle")) return new Response("{}", { status: 200 });
+			return new Response("", { status: 200 });
+		},
+		fake => manualWarpRecycle(WARP_CONFIG).then(body => ({ body, fake })),
+	);
+	assert.equal(out.fake.calls.filter((call) => call.method === "DELETE").length, 1, "remove tried once");
+	assert.equal(
+		out.fake.calls.filter((call) => call.method === "POST" && call.url.endsWith("/exits")).length,
+		0,
+		"no add after a refused remove",
+	);
+	assert.equal(recyclePosts(out.fake.calls).length, 1, "the refusal falls back to the recycle");
+	assert.equal(out.body.steps[0].action, "recycle");
+	assert.equal(out.body.ok, true);
+});
+
 test("manual sweep: a parked exit prefers the recycle over the swap (S13)", async () => {
 	// `healthy:2` is deliberate: this pool reports a standby, so without the
 	// parking rule the sweep WOULD spend a swap. A `cooldown` exit is parked by

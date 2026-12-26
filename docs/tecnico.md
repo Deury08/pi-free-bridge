@@ -598,6 +598,30 @@ Dos detalles que costaron encontrar:
   detecta, avisa **una vez** y sigue rotando duro. Reintentar contra una ruta que
   no existe sólo gasta intentos.
 
+### Reparación en caliente de una salida parkeada
+
+Cuando el proxy declara `capabilities.exit_control.add === true` y
+`capabilities.exit_control.remove === true`, el relay ya no recicla el pool
+entero para sacarse de encima una salida en `cooldown`: manda
+`DELETE /exit/<id>?drain=true` sobre **esa** salida (las demás siguen sirviendo y
+sus streams no se cortan) y pide una salida nueva con `POST /exits {"count": 1}`.
+El alta es asíncrona: el relay espera hasta ver una salida nueva usable
+(`healthy` o `in_use`) en `/health` antes de dar la reparación por confirmada.
+
+- `drain=true` es el default a propósito: la salida parkeada no tiene tráfico,
+  pero si le quedan streams vivos el proxy los deja terminar antes de cerrar el
+  túnel.
+- Sólo son candidatas las salidas en `cooldown`; `in_use`, `draining`, `removing`
+  y `starting` nunca se dan de baja.
+- Si el proxy no declara `exit_control` (build legacy), el relay no llama a los
+  verbos nuevos y el recycle de siempre sigue siendo el camino.
+- Si la baja se rechaza antes de tocar nada (`409 no_standby`, `404 unknown_exit`,
+  `409 op_in_progress`, `500 state_write_failed`), el relay cae al recycle de
+  siempre.
+- El event log registra `exit_remove_ok` / `exit_remove_refused` /
+  `exit_remove_failed`, `exit_add_ok` / `exit_add_refused` / `exit_add_failed` y
+  `hot_exit_ok` / `hot_exit_failed`.
+
 ### Parking de la IP local
 
 Un `429` en el egress **local** no es lo mismo que uno en WARP: el relay no puede
