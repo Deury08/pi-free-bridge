@@ -5477,16 +5477,19 @@ export function panelDeps(config) {
 			// Read-only: the ledger is a cache the relay writes on its own path, and
 			// the console only observes it (no pruning, no rewrite, no mutation).
 			const poolFromFile = readWarpPoolSize(config.warpPoolConfigPath) ?? null;
-			const poolSize = poolFromFile ?? (await readWarpProxyPoolSize(config)) ?? null;
+			const probeWarpProxy = mode !== "off";
+			const poolSize = poolFromFile ?? (probeWarpProxy ? (await readWarpProxyPoolSize(config)) ?? null : null);
 			const ledger = readQuotaLedger(panelQuotaLedgerPath(config));
 			const ledgerEgresses =
 				ledger && ledger.egresses && typeof ledger.egresses === "object" ? ledger.egresses : {};
 			let detailEntries = [];
-			try {
-				const detail = await readWarpExitsDetail(config, now);
-				detailEntries = Array.isArray(detail) ? detail : [];
-			} catch {
-				detailEntries = [];
+			if (probeWarpProxy) {
+				try {
+					const detail = await readWarpExitsDetail(config, now);
+					detailEntries = Array.isArray(detail) ? detail : [];
+				} catch {
+					detailEntries = [];
+				}
 			}
 			// The real eligibility: the same state/freshness gate and the same park
 			// rule the relay uses when it picks an exit, never a field the proxy omits.
