@@ -1180,7 +1180,7 @@ async function driveWarp(handler, run) {
 	// ladder under test is the only thing in the picture. Routing has its own cases
 	// at the end of this file, against a proxy that publishes the list.
 	const fake = installFakeFetch((call) =>
-		call.url.endsWith("/exits") ? new Response("", { status: 404 }) : handler(call),
+		call.url.endsWith("/exits") && call.method === "GET" ? new Response("", { status: 404 }) : handler(call),
 	);
 	try {
 		return await run(fake);
@@ -3180,6 +3180,7 @@ test("rotateWarpExit: without a draining exit the blocker is the recycle (S9)", 
 	assert.ok(raw.includes("blocked_by_recycle"), `no draining exit means the recycle refused: ${raw}`);
 	assert.equal(raw.includes("blocked_by_swap"), false);
 });
+
 test("rotateWarpExit: a removing exit also names the swap as blocker", async () => {
 	const file = join(logDir(), "relay-refused-removing.jsonl");
 	setLogFileForTests(file);
@@ -4277,8 +4278,8 @@ test("relay /health publishes the swap ladder and its kill switch (S10)", async 
 
 /** The proxy's `/health` as warp-minimal publishes it: `exits[]` always carries
  *  the three fields `<id> (<state>, served=N, streams=N)`. */
-function poolBody(healthy, exits, recycling = false) {
-	return { ok: true, pool_size: 2, active: exits.length, cooling_down: 0, healthy, recycling, exits };
+function poolBody(healthy, exits, recycling = false, extra = {}) {
+	return { ok: true, pool_size: 2, active: exits.length, cooling_down: 0, healthy, recycling, exits, ...extra };
 }
 
 /** `/health` bodies in order; the tail repeats, so a poll that reads more times
@@ -4574,6 +4575,151 @@ test("warpExitControl: the hot-exit verbs come from capabilities.exit_control an
 	});
 	assert.deepEqual(declared.exitControl, { add: true, remove: true });
 	assert.equal("exitControl" in warpExitSnapshot({ ok: true, exits: [] }), false, "legacy keeps the old shape");
+});
+
+test("manual sweep: a parked exit is retired hot and replaced without recycling", async () => {
+	const file = join(logDir(), "relay-hot-exit.jsonl");
+	setLogFileForTests(file);
+	const caps = {
+		capabilities: { exits: true, exit_control: { add: true, remove: true, swap_modes: ["make-before-break"] } },
+	};
+	const parked = poolBody(
+		2,
+		[`${EXIT_A} (in_use, served=42, streams=1)`, `${EXIT_B} (cooldown, served=7, streams=0)`],
+		false,
+		caps,
+	);
+	const settled = poolBody(
+		2,
+		[
+			`${EXIT_A} (in_use, served=42, streams=1)`,
+			`${EXIT_B} (draining, served=7, streams=1)`,
+			"warp-new (healthy, served=0, streams=0)",
+		],
+		false,
+		caps,
+	);
+	let healthCalls = 0;
+	try {
+		const out = await driveWarp(
+			(call) => {
+				if (call.url.endsWith("/health")) {
+					healthCalls += 1;
+					return healthJson(healthCalls === 1 ? parked : settled);
+				}
+				if (call.method === "DELETE" && call.url.includes("/exit/")) {
+					return new Response(JSON.stringify({ removed: EXIT_B, desired: 2 }), { status: 202 });
+				}
+				if (call.method === "POST" && call.url.endsWith("/exits")) {
+					return new Response(JSON.stringify({ requested: 1, desired: 3 }), { status: 202 });
+				}
+				if (call.url.endsWith("/recycle")) return new Response("{}", { status: 200 });
+				return new Response("", { status: 200 });
+			},
+			fake => manualWarpRecycle(WARP_CONFIG).then(body => ({ body, fake })),
+		);
+		const remove = out.fake.calls.filter((call) => call.method === "DELETE");
+		const add = out.fake.calls.filter((call) => call.method === "POST" && call.url.endsWith("/exits"));
+		assert.equal(remove.length, 1, "one DELETE for the parked exit");
+		assert.ok(remove[0].url.endsWith(`/exit/${EXIT_B}?drain=true`), "drain defaults to true");
+		assert.equal(JSON.stringify(remove).includes(EXIT_A), false, "the healthy exit is never retired");
+		assert.equal(add.length, 1, "one hot add requested");
+		assert.deepEqual(JSON.parse(add[0].body), { count: 1 });
+		assert.equal(recyclePosts(out.fake.calls).length, 0, "no full recycle");
+		assert.equal(swapPosts(out.fake.calls).length, 0, "no swap");
+		assert.equal(out.body.ok, true);
+		assert.equal(out.body.steps.length, 1);
+		assert.equal(out.body.steps[0].action, "hot_exit");
+		assert.equal(out.body.steps[0].via, "hot_exit");
+		assert.equal(out.body.steps[0].outcome, "accepted");
+		assert.equal(out.body.rotated, true);
+		const events = readEvents(file).map((event) => event.ev);
+		assert.ok(events.includes("exit_remove_ok"));
+		assert.ok(events.includes("exit_add_ok"));
+		assert.ok(events.includes("hot_exit_ok"));
+	} finally {
+		setLogFileForTests("");
+	}
+});
+
+test("maybeRecycleWarp: hot retirement waits for a usable replacement before releasing the lock", async () => {
+	const originalFetch = globalThis.fetch;
+	const caps = { capabilities: { exits: true, exit_control: { add: true, remove: true, swap_modes: [] } } };
+	const pool = (entries) => poolBody(2, entries, false, caps);
+	const parked = pool([`${EXIT_A} (in_use, served=42, streams=0)`, `${EXIT_B} (cooldown, served=7, streams=0)`]);
+	const draining = pool([`${EXIT_A} (in_use, served=42, streams=0)`, `${EXIT_B} (draining, served=7, streams=0)`]);
+	const settled = pool([...draining.exits, "warp-new (healthy, served=0, streams=0)"]);
+	let hotRequested = false;
+	let replacementReady = false;
+	let recycleCalls = 0;
+	let warpStatus = 200;
+	let localStatus = 200;
+	globalThis.fetch = async (url, opts = {}) => {
+		const u = String(url);
+		if (u.endsWith("/health")) return healthJson(!hotRequested ? parked : replacementReady ? settled : draining);
+		if (u.endsWith("/exits") && (opts.method ?? "GET") === "GET") return new Response("", { status: 404 });
+		if (u.includes("/exit/") && opts.method === "DELETE") {
+			hotRequested = true;
+			return new Response(JSON.stringify({ removed: EXIT_B, desired: 2 }), { status: 202 });
+		}
+		if (u.endsWith("/exits") && opts.method === "POST") {
+			hotRequested = true;
+			return new Response(JSON.stringify({ requested: 1, desired: 3 }), { status: 202 });
+		}
+		if (u.endsWith("/recycle")) {
+			recycleCalls += 1;
+			return new Response("{}", { status: 200 });
+		}
+		if (opts.proxy) {
+			if (warpStatus >= 400) return new Response(GATE_429_BODY, { status: warpStatus });
+			return new Response(
+				new ReadableStream({
+					start(c) {
+						c.enqueue(Buffer.from("data: w\n\n"));
+						c.close();
+					},
+				}),
+				{ status: 200, headers: { "content-type": "text/event-stream" } },
+			);
+		}
+		if (localStatus >= 400) return new Response('{"type":"rate_limit"}', { status: localStatus });
+		return new Response('{"ok":true}', { status: 200, headers: { "content-type": "application/json" } });
+	};
+	try {
+		resetWarpStateForTests();
+		setWarpRotationTimingForTests(2000, 5, 5_000);
+		const autoConfig = { ...FORWARD_CONFIG, warpMode: "auto" };
+		localStatus = 429;
+		let res = fakeRelayRes();
+		await forward(fakeReq({ marker: "warm" }), res, RESEND_PATH, autoConfig);
+		assert.equal(res.status, 200);
+		assert.equal(warpStateForTests().warpPreferred, true);
+		localStatus = 200;
+		warpStatus = 429;
+		res = fakeRelayRes();
+		const first = forward(fakeReq({ marker: "first" }), res, RESEND_PATH, autoConfig);
+		const deadline = Date.now() + 1000;
+		while (!hotRequested && Date.now() < deadline) await new Promise((r) => setTimeout(r, 5));
+		assert.equal(hotRequested, true, "the hot path retired the parked exit and requested a replacement");
+		await new Promise((r) => setTimeout(r, 30));
+		assert.equal(
+			warpStateForTests().warpRecycleInFlight,
+			true,
+			"the in-flight lock stays held while waiting for a usable replacement",
+		);
+		const secondRes = fakeRelayRes();
+		await forward(fakeReq({ marker: "second" }), secondRes, RESEND_PATH, autoConfig);
+		assert.equal(recycleCalls, 0, "a second burst cannot fall through to a full recycle while the first waits");
+		replacementReady = true;
+		await first;
+		assert.equal(res.status, 200, "the original request still delivered through the local fallback");
+		assert.equal(recycleCalls, 0, "the whole repair stayed hot, with no full recycle");
+		assert.equal(warpStateForTests().warpRecycleInFlight, false, "the lock clears once the replacement is usable");
+	} finally {
+		globalThis.fetch = originalFetch;
+		setWarpRotationTimingForTests();
+		resetWarpStateForTests();
+	}
 });
 
 test("ladder: a parked exit skips the swap and takes the rotation (S13)", async () => {
