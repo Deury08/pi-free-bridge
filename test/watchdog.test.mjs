@@ -450,3 +450,14 @@ test("watchdogTick parks a short-parked exit without retiring it, and caps repla
 	}
 });
 
+test("panelDeps.setWarpPool persists the policy and publishes it in the panel state", async () => {
+	const cfgPath = join(scratch, "cfg-pool.json");
+	writeFileSync(cfgPath, JSON.stringify({ warpEnabled: "on" }));
+	const deps = relay.panelDeps(baseConfig({ warpConfigPath: cfgPath }));
+	const res = await deps.setWarpPool({ minParkSecondsToReplace: 900, maxReplacesPerTick: 1 });
+	assert.equal(res.ok, true);
+	const saved = JSON.parse(readFileSync(cfgPath, "utf8"));
+	assert.deepEqual(saved.warpPool, { minParkSecondsToReplace: 900, minUsableExits: 1, maxReplacesPerTick: 1 });
+	const state = await deps.loadState();
+	assert.deepEqual(state.settings.warpPool, saved.warpPool);
+});

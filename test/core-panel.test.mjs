@@ -564,3 +564,50 @@ test("the panel renders the watchdog toggle and its live state", () => {
 	assert.match(html, /parqueada/);
 });
 
+test("the warp-pool form posts the three replacement knobs and refuses out-of-range values", async () => {
+	let written = null;
+	const deps = {
+		loadState: async () => state(),
+		setWarpPool: async (payload) => {
+			written = payload;
+			return { ok: true, title: "Reemplazo actualizado", lines: [] };
+		},
+		recycle: async () => ({ ok: true }),
+	};
+	const ok = await handlePanel(
+		{
+			method: "POST",
+			pathname: `${PANEL_PATH}/warp-pool`,
+			body: { minParkSecondsToReplace: 900, minUsableExits: 2, maxReplacesPerTick: 1 },
+		},
+		deps,
+	);
+	assert.equal(ok.status, 200);
+	assert.deepEqual(written, { minParkSecondsToReplace: 900, minUsableExits: 2, maxReplacesPerTick: 1 });
+
+	const bad = await handlePanel(
+		{ method: "POST", pathname: `${PANEL_PATH}/warp-pool`, body: { minParkSecondsToReplace: -5 } },
+		deps,
+	);
+	assert.equal(bad.status, 400);
+	assert.deepEqual(written, { minParkSecondsToReplace: 900, minUsableExits: 2, maxReplacesPerTick: 1 });
+
+	const empty = await handlePanel({ method: "POST", pathname: `${PANEL_PATH}/warp-pool`, body: {} }, deps);
+	assert.equal(empty.status, 400);
+
+	const unwired = await handlePanel(
+		{ method: "POST", pathname: `${PANEL_PATH}/warp-pool`, body: { minUsableExits: 1 } },
+		{ loadState: async () => state() },
+	);
+	assert.equal(unwired.status, 503);
+
+	const html = renderPanel({
+		...state(),
+		settings: {
+			...(state().settings ?? {}),
+			warpPool: { minParkSecondsToReplace: 600, minUsableExits: 1, maxReplacesPerTick: 2 },
+		},
+	});
+	assert.match(html, /id="pool-min-park"[^>]*value="600"/);
+	assert.match(html, /id="apply-warp-pool"/);
+});

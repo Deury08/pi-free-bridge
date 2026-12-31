@@ -6343,6 +6343,54 @@ export function panelDeps(config) {
 				};
 			}
 		},
+		setWarpPool: async (value) => {
+			const current = normalizeWarpPool(config.warpPool);
+			const merged = value && typeof value === "object" ? { ...current, ...value } : current;
+			const next = normalizeWarpPool(merged);
+			if (!config.warpConfigPath) {
+				return {
+					ok: false,
+					title: "No hay configuración que escribir",
+					lines: ["El relay no recibió RELAY_CONFIG_PATH."],
+				};
+			}
+			const summary = [
+				`Reemplaza una salida parqueada solo si le queda más de ${next.minParkSecondsToReplace} s.`,
+				`Piso de salidas usables: ${next.minUsableExits}.`,
+				`Tope de reemplazos por tick: ${next.maxReplacesPerTick}.`,
+			];
+			if (config.warpConfigPath === BRIDGE_CONFIG_PATH()) {
+				const written = writeBridgeConfig({ warpPool: next });
+				if (written) {
+					config.warpPool = next;
+					return { ok: true, title: "Reemplazo actualizado", lines: summary };
+				}
+				return {
+					ok: false,
+					title: "No se pudo escribir el reemplazo",
+					lines: ["writeBridgeConfig refused to write the config file."],
+				};
+			}
+			try {
+				const raw = readFileSync(config.warpConfigPath, "utf8");
+				const parsed = JSON.parse(raw.startsWith("\ufeff") ? raw.slice(1) : raw);
+				const nextFile = {
+					...(parsed && typeof parsed === "object" ? parsed : {}),
+					warpPool: next,
+				};
+				const temp = `${config.warpConfigPath}.panel-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
+				writeFileSync(temp, JSON.stringify(nextFile, null, 2));
+				renameSync(temp, config.warpConfigPath);
+				config.warpPool = next;
+				return { ok: true, title: "Reemplazo actualizado", lines: summary };
+			} catch (error) {
+				return {
+					ok: false,
+					title: "No se pudo escribir el reemplazo",
+					lines: [String(error?.message ?? error)],
+				};
+			}
+		},
 		// S2 (panel-vivo): how many exits of the pool the relay may use. Same
 		// two-step write discipline as the exit mode: canonical pointer through
 		// writeBridgeConfig, otherwise a direct atomic merge of the target file.
