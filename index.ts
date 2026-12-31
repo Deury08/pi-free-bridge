@@ -66,7 +66,7 @@ import {
 
 // The shared menu action model owns the two tuning actions, the panel URL and
 // the opener so Pi and the other hosts cannot disagree about any of them.
-import { menuInput, openPanel, panelUrl, runMenuAction } from "./core/menu.mjs";
+import { menuChoice, menuInput, openPanel, panelUrl, runMenuAction } from "./core/menu.mjs";
 
 // The download progress readout serves both release paths — the warp-minimal
 // binary and the relay binary — so it has one definition in the core (T1b).
@@ -1234,6 +1234,7 @@ export const MENU_ITEMS = [
 	"Instalar/actualizar warp",
 	"Tope de salidas WARP",
 	"Tamaño del pool del proxy WARP",
+	"Watchdog: on / off",
 ] as const;
 
 /** Named menu indices, so the dispatch never depends on a bare number. */
@@ -1247,6 +1248,7 @@ export const MENU_REFRESH = 6;
 export const MENU_UPDATE_WARP = 7;
 export const MENU_WARP_MAX_EXITS = 8;
 export const MENU_WARP_POOL_SIZE = 9;
+export const MENU_WATCHDOG = 10;
 
 /** The sectors, in the order the owner asked for: relay and warp are the two
  *  binaries, the wire protocol is how the relay talks upstream, and everything
@@ -1255,7 +1257,7 @@ export const MENU_WARP_POOL_SIZE = 9;
  *  two have nothing in common except living in the same file. */
 export const MENU_SECTIONS: ReadonlyArray<{ label: string; actions: readonly number[] }> = [
 	{ label: "Relay", actions: [MENU_INSTALL, MENU_STATUS] },
-	{ label: "WARP", actions: [MENU_WARP, MENU_UPDATE_WARP, MENU_RECYCLE, MENU_WARP_MAX_EXITS, MENU_WARP_POOL_SIZE] },
+	{ label: "WARP", actions: [MENU_WARP, MENU_UPDATE_WARP, MENU_RECYCLE, MENU_WARP_MAX_EXITS, MENU_WARP_POOL_SIZE, MENU_WATCHDOG] },
 	{ label: "Red", actions: [MENU_WIRE] },
 	{ label: "Sesión", actions: [MENU_MODELS, MENU_REFRESH] },
 ];
@@ -2450,6 +2452,29 @@ export default async function (pi: ExtensionAPI) {
 		notifyMenuResult(ctx, result as MenuActionResult);
 	}
 
+	/** Menu item: switch the relay's opt-in exit watchdog on or off. The write
+	 *  goes through the shared menu action, so the panel and both hosts read and
+	 *  write the same config key. */
+	async function promptWatchdogToggle(ctx: MenuCtx): Promise<void> {
+		const info = await menuChoice("set-watchdog").catch(() => undefined);
+		const current = info?.value ?? "off";
+		if (!(ctx.hasUI && typeof ctx.ui.select === "function")) {
+			ctx.ui.notify(
+				`pi-free-bridge watchdog: ${current} (config). Usá este menú con una UI para cambiarlo.`,
+				"info",
+			);
+			return;
+		}
+		const selected = await ctx.ui.select(`🐕 Gentle watchdog — ahora: ${current}`, [
+			"on — sondear las salidas WARP y parkear las que dan 429",
+			"off — sin sondeo",
+		]);
+		if (selected === undefined) return;
+		const chosen = String(selected).startsWith("on") ? "on" : "off";
+		const result = await runMenuAction("set-watchdog", { value: chosen });
+		notifyMenuResult(ctx, result as MenuActionResult);
+	}
+
 	/** The one flat menu behind `/free-bridge`. Toggles show the current state
 	 *  in their label so choosing one is never a guess. */
 	async function runMenu(ctx: MenuCtx): Promise<void> {
@@ -2494,6 +2519,10 @@ export default async function (pi: ExtensionAPI) {
 			}
 			if (index === MENU_WARP_POOL_SIZE) {
 				label = warpTuningLabel(label, await currentWarpPoolSize(), "sin datos");
+			}
+			if (index === MENU_WATCHDOG) {
+				const wd = await menuChoice("set-watchdog").catch(() => undefined);
+				label = `${label} — ahora: ${wd?.value ?? "off"}`;
 			}
 			if (index === MENU_UPDATE_WARP) {
 				label = `${label}${menuUpdateSuffix({
@@ -2549,6 +2578,9 @@ export default async function (pi: ExtensionAPI) {
 				return;
 			case MENU_WARP_POOL_SIZE:
 				await promptWarpTuning(ctx, "set-warp-pool-size", MENU_ITEMS[MENU_WARP_POOL_SIZE]);
+				return;
+			case MENU_WATCHDOG:
+				await promptWatchdogToggle(ctx);
 				return;
 			default:
 				return;

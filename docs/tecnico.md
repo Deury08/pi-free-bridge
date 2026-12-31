@@ -650,10 +650,11 @@ y no vuelve a ofrecer local primero hasta ese momento más 10s de margen.
 
 ### Watchdog de salidas (opt-in)
 
-Apagado por defecto. Se activa con la clave `watchdog` del config JSON.
-Cada cuánto corre se configura en **segundos** (mínimo 1, máximo 86400, default
-60) y el modelo es fijo y configurable; si se omite el modelo, el watchdog usa el
-primer modelo gratis que publica el catálogo.
+Apagado por defecto. Se activa con la clave `watchdog` del config JSON, o desde
+el panel (bloque «Watchdog de salidas») o los menús de Pi y de OpenCode
+(ítem «Watchdog de salidas»). Cada cuánto corre se configura en **segundos**
+(mínimo 1, máximo 86400, default 60) y el modelo es fijo y configurable; si se
+omite el modelo, el watchdog usa el primer modelo gratis que publica el catálogo.
 
 ```json
 {
