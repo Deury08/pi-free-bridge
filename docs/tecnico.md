@@ -681,7 +681,8 @@ regla es condicional y compartida por el watchdog y el tráfico real:
   resto queda `tick_cap` para el tick siguiente.
 - Sin dato de vencimiento en el ledger, el parqueo cuenta como largo.
 
-Se configura en la clave `warpPool` del config JSON:
+Se configura en la clave `warpPool` del config JSON y se edita en vivo desde el
+panel (bloque «Reemplazo de salidas parqueadas», `POST /panel/warp-pool`):
 
 ```json
 {
@@ -952,7 +953,7 @@ quien lo publicó fuera confiable.
 | `PI_FREE_BRIDGE_WARP_BIN` | Ruta al binario `warp-minimal` (precedencia sobre `warpBin` en config) |
 | `~/.pi/agent/pi-free-bridge.json` → `warpBin` | Ruta al binario; si no hay ninguna y no responde, Pi ofrece descargar e instalar la release oficial (te lo pregunta antes) |
 | `~/.pi/agent/pi-free-bridge.json` → `watchdog` | Watchdog de salidas (opt-in): `true` o `{ "enabled", "intervalSeconds", "model" }`. Apagado si falta |
-| `~/.pi/agent/pi-free-bridge.json` → `warpPool` | Regla de reemplazo de salidas parqueadas: `{ "minParkSecondsToReplace", "minUsableExits", "maxReplacesPerTick" }` (defaults 600 / 1 / 2) |
+| `~/.pi/agent/pi-free-bridge.json` → `warpPool` | Regla de reemplazo de salidas parqueadas: `{ "minParkSecondsToReplace", "minUsableExits", "maxReplacesPerTick" }` (defaults 600 / 1 / 2); editable desde el panel |
 | `~/.pi/agent/pi-free-bridge.json` → `relayPort` | Puerto del relay (por defecto `8788`) |
 | `PI_FREE_BRIDGE_RELAY_PORT` | Pisa el puerto del relay |
 | `PI_FREE_BRIDGE_BUN` | Ruta explícita al ejecutable de Bun |

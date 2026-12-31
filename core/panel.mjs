@@ -207,6 +207,10 @@ export function renderPanel(state = {}) {
 	const settings = state.settings && typeof state.settings === "object" ? state.settings : null;
 	const maxExits = settings && Number.isInteger(settings.warpMaxExits) && settings.warpMaxExits >= 1 ? settings.warpMaxExits : null;
 	const poolSize = settings && Number.isInteger(settings.warpPoolSize) && settings.warpPoolSize >= 1 ? settings.warpPoolSize : null;
+	const warpPool = settings && settings.warpPool && typeof settings.warpPool === "object" ? settings.warpPool : null;
+	const poolMinPark = warpPool && Number.isFinite(warpPool.minParkSecondsToReplace) ? warpPool.minParkSecondsToReplace : null;
+	const poolMinUsable = warpPool && Number.isFinite(warpPool.minUsableExits) ? warpPool.minUsableExits : null;
+	const poolMaxReplaces = warpPool && Number.isFinite(warpPool.maxReplacesPerTick) ? warpPool.maxReplacesPerTick : null;
 	const poolSource = settings && typeof settings.warpPoolSizeSource === "string" ? settings.warpPoolSizeSource : null;
 	const exitRows = Array.isArray(state.exits) ? state.exits : null;
 	const parkedRows = Array.isArray(state.parked) ? state.parked : null;
@@ -450,6 +454,24 @@ export function renderPanel(state = {}) {
 					<p class="hint">Cada tick manda una petición mínima por cada salida usable con el modelo fijado; un 429 la parkea y pide otra si el proxy puede levantarla.</p>
 					${watchdogBlock}
 				</div>
+				<div class="sub">
+					<h3>Reemplazo de salidas parqueadas</h3>
+					<p class="hint">Una salida parqueada se reemplaza solo si le queda más tiempo que el umbral y el reemplazo no rompe el piso de salidas usables. Un parqueo corto se espera.</p>
+					<div class="row">
+						<label for="pool-min-park">Reemplazar si le queda más de (segundos)</label>
+						<input id="pool-min-park" type="number" min="0" max="86400" step="1" inputmode="numeric" value="${poolMinPark === null ? "" : escapeHtml(String(poolMinPark))}" placeholder="600" aria-describedby="pool-min-park-hint">
+					</div>
+					<div class="row">
+						<label for="pool-min-usable">Piso de salidas usables (0–100)</label>
+						<input id="pool-min-usable" type="number" min="0" max="100" step="1" inputmode="numeric" value="${poolMinUsable === null ? "" : escapeHtml(String(poolMinUsable))}" placeholder="1">
+					</div>
+					<div class="row">
+						<label for="pool-max-replaces">Tope de reemplazos por tick (0–100)</label>
+						<input id="pool-max-replaces" type="number" min="0" max="100" step="1" inputmode="numeric" value="${poolMaxReplaces === null ? "" : escapeHtml(String(poolMaxReplaces))}" placeholder="2">
+						<button type="button" id="apply-warp-pool">Aplicar</button>
+					</div>
+					<p class="hint" id="pool-min-park-hint">${poolMinPark !== null ? `Hoy: reemplaza parqueos de más de ${escapeHtml(String(poolMinPark))} s; piso ${escapeHtml(String(poolMinUsable))}; tope ${escapeHtml(String(poolMaxReplaces))} por tick.` : "Sin datos del relay."}</p>
+				</div>
 			</div>
 		</section>
 
@@ -692,6 +714,12 @@ export function renderPanel(state = {}) {
 			const input = document.getElementById("pool-size");
 			if (input && Number.isInteger(settings.warpPoolSize)) input.value = String(settings.warpPoolSize);
 		}
+		if (settings && settings.warpPool && typeof settings.warpPool === "object") {
+			for (const [id, key] of [["pool-min-park", "minParkSecondsToReplace"], ["pool-min-usable", "minUsableExits"], ["pool-max-replaces", "maxReplacesPerTick"]]) {
+				const input = document.getElementById(id);
+				if (input && document.activeElement !== input && Number.isFinite(settings.warpPool[key])) input.value = String(settings.warpPool[key]);
+			}
+		}
 		const wd = state.watchdog && typeof state.watchdog === "object" ? state.watchdog : null;
 		const wdToggle = document.getElementById("watchdog-toggle");
 		if (wd && wdToggle) {
@@ -795,6 +823,21 @@ export function renderPanel(state = {}) {
 		watchdogToggle.addEventListener("click", async () => {
 			const enabled = watchdogToggle.getAttribute("aria-pressed") !== "true";
 			const result = await post("${PANEL_PATH}/watchdog", { enabled });
+			announce((result.title ?? "") + " " + (result.lines ?? []).join(" "));
+			showToast(result);
+			if (result.ok) setTimeout(refresh, 400);
+		});
+	}
+
+	const warpPoolButton = document.getElementById("apply-warp-pool");
+	if (warpPoolButton) {
+		warpPoolButton.addEventListener("click", async () => {
+			const payload = {};
+			for (const [id, key] of [["pool-min-park", "minParkSecondsToReplace"], ["pool-min-usable", "minUsableExits"], ["pool-max-replaces", "maxReplacesPerTick"]]) {
+				const raw = String(document.getElementById(id)?.value ?? "").trim();
+				if (raw !== "") payload[key] = Number(raw);
+			}
+			const result = await post("${PANEL_PATH}/warp-pool", payload);
 			announce((result.title ?? "") + " " + (result.lines ?? []).join(" "));
 			showToast(result);
 			if (result.ok) setTimeout(refresh, 400);
@@ -1029,6 +1072,40 @@ export async function handlePanel(request, deps) {
 			};
 		}
 		const result = await deps.setWatchdog(payload);
+		return { status: result?.ok === false ? 409 : 200, headers: { "content-type": "application/json" }, body: JSON.stringify(result) };
+	}
+
+	if (pathname === `${PANEL_PATH}/warp-pool` && method === "POST") {
+		const body = request.body && typeof request.body === "object" ? request.body : {};
+		const payload = {};
+		const limits = { minParkSecondsToReplace: [0, 86400], minUsableExits: [0, 100], maxReplacesPerTick: [0, 100] };
+		for (const [key, [min, max]] of Object.entries(limits)) {
+			if (body[key] === undefined) continue;
+			const n = Number(body[key]);
+			if (!Number.isFinite(n) || n < min || n > max) {
+				return {
+					status: 400,
+					headers: { "content-type": "application/json" },
+					body: JSON.stringify({ ok: false, title: "Valor inválido", lines: [`${key}: «${String(body[key])}» tiene que ser un número entre ${min} y ${max}. Nada cambió.`] }),
+				};
+			}
+			payload[key] = Math.floor(n);
+		}
+		if (Object.keys(payload).length === 0) {
+			return {
+				status: 400,
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify({ ok: false, title: "Nada que cambiar", lines: ["Mandá minParkSecondsToReplace, minUsableExits o maxReplacesPerTick."] }),
+			};
+		}
+		if (typeof deps.setWarpPool !== "function") {
+			return {
+				status: 503,
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify({ ok: false, title: "Sin cablear", lines: ["Este relay no puede cambiar el reemplazo todavía. Nada cambió."] }),
+			};
+		}
+		const result = await deps.setWarpPool(payload);
 		return { status: result?.ok === false ? 409 : 200, headers: { "content-type": "application/json" }, body: JSON.stringify(result) };
 	}
 
