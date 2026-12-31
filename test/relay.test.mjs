@@ -5159,6 +5159,7 @@ test("the proxy update lives in the WARP sector, and nowhere else", () => {
 		MENU_RECYCLE,
 		MENU_WARP_MAX_EXITS,
 		MENU_WARP_POOL_SIZE,
+		MENU_WATCHDOG,
 		visibleMenuIndices,
 	} = releaseMod;
 
@@ -5166,8 +5167,8 @@ test("the proxy update lives in the WARP sector, and nowhere else", () => {
 	assert.ok(warpSector, "the WARP sector exists");
 	assert.deepEqual(
 		warpSector.actions,
-		[MENU_WARP, MENU_UPDATE_WARP, MENU_RECYCLE, MENU_WARP_MAX_EXITS, MENU_WARP_POOL_SIZE],
-		"mode first, then the binary, the rotation, and the two tuning rows",
+		[MENU_WARP, MENU_UPDATE_WARP, MENU_RECYCLE, MENU_WARP_MAX_EXITS, MENU_WARP_POOL_SIZE, MENU_WATCHDOG],
+		"mode first, then the binary, the rotation, the two tuning rows, and the watchdog",
 	);
 	assert.equal(
 		MENU_ITEMS[MENU_UPDATE_WARP],
@@ -5206,7 +5207,7 @@ test("the proxy update lives in the WARP sector, and nowhere else", () => {
 
 test("the install item exists only for machines without Bun", () => {
 	const { visibleMenuIndices, MENU_INSTALL, MENU_ITEMS } = releaseMod;
-	assert.equal(MENU_ITEMS.length, 10);
+	assert.equal(MENU_ITEMS.length, 11);
 
 	// Nothing at all: installing is the only real action.
 	assert.deepEqual(
@@ -5217,19 +5218,19 @@ test("the install item exists only for machines without Bun", () => {
 	// A binary without Bun: the row is how it gets installed and updated.
 	assert.deepEqual(
 		visibleMenuIndices({ bunReady: false, binaryPresent: true, warpReady: false }),
-		[0, 1, 2, 4, 5, 6, 7, 8, 9],
+		[0, 1, 2, 4, 5, 6, 7, 8, 9, 10],
 		"a binary still needs the row to update itself, and Bun is absent",
 	);
 	// Bun, with or without a binary: the row means nothing. npm carries the
 	// relay source, and a binary next to Bun is dead weight rather than a path.
 	assert.deepEqual(
 		visibleMenuIndices({ bunReady: true, binaryPresent: false, warpReady: false }),
-		[1, 2, 4, 5, 6, 7, 8, 9],
+		[1, 2, 4, 5, 6, 7, 8, 9, 10],
 		"Bun runs the relay: nothing to install, and npm carries the update",
 	);
 	assert.deepEqual(
 		visibleMenuIndices({ bunReady: true, binaryPresent: true, warpReady: false }),
-		[1, 2, 4, 5, 6, 7, 8, 9],
+		[1, 2, 4, 5, 6, 7, 8, 9, 10],
 		"Bun present hides the row even when an old binary is still on disk",
 	);
 });

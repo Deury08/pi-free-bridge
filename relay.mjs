@@ -6073,6 +6073,69 @@ export function panelDeps(config) {
 				};
 			}
 		},
+		// The watchdog switch the console edits. Accepts a boolean (toggle) or a
+		// partial `{ enabled, intervalSeconds, model }` merged over the current
+		// value, so the toggle never erases the model or the interval. Same
+		// two-step write discipline as the exit mode.
+		setWatchdog: async (value) => {
+			const current = normalizeWatchdog(config.watchdog);
+			const merged = value && typeof value === "object" ? { ...current, ...value } : { ...current, enabled: value === true };
+			const next = normalizeWatchdog(merged);
+			if (!config.warpConfigPath) {
+				return {
+					ok: false,
+					title: "No hay configuración que escribir",
+					lines: ["El relay no recibió RELAY_CONFIG_PATH."],
+				};
+			}
+			if (config.warpConfigPath === BRIDGE_CONFIG_PATH()) {
+				const written = writeBridgeConfig({ watchdog: next });
+				if (written) {
+					config.watchdog = next;
+					return {
+						ok: true,
+						title: next.enabled ? "Watchdog activado" : "Watchdog desactivado",
+						lines: [
+							next.enabled
+								? `Sondea cada ${next.intervalSeconds} s con el modelo ${next.model || "(sin modelo)"}.`
+								: "El relay ya no sondea las salidas.",
+						],
+					};
+				}
+				return {
+					ok: false,
+					title: "No se pudo escribir el watchdog",
+					lines: ["writeBridgeConfig refused to write the config file."],
+				};
+			}
+			try {
+				const raw = readFileSync(config.warpConfigPath, "utf8");
+				const parsed = JSON.parse(raw.startsWith("\ufeff") ? raw.slice(1) : raw);
+				const nextFile = {
+					...(parsed && typeof parsed === "object" ? parsed : {}),
+					watchdog: next,
+				};
+				const temp = `${config.warpConfigPath}.panel-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
+				writeFileSync(temp, JSON.stringify(nextFile, null, 2));
+				renameSync(temp, config.warpConfigPath);
+				config.watchdog = next;
+				return {
+					ok: true,
+					title: next.enabled ? "Watchdog activado" : "Watchdog desactivado",
+					lines: [
+						next.enabled
+							? `Sondea cada ${next.intervalSeconds} s con el modelo ${next.model || "(sin modelo)"}.`
+							: "El relay ya no sondea las salidas.",
+					],
+				};
+			} catch (error) {
+				return {
+					ok: false,
+					title: "No se pudo escribir el watchdog",
+					lines: [String(error?.message ?? error)],
+				};
+			}
+		},
 		// S2 (panel-vivo): how many exits of the pool the relay may use. Same
 		// two-step write discipline as the exit mode: canonical pointer through
 		// writeBridgeConfig, otherwise a direct atomic merge of the target file.

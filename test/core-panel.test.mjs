@@ -517,3 +517,50 @@ test("the panel's inline script parses: a broken script leaves every control dea
 	assert.ok(match, "the panel carries its inline script");
 	assert.doesNotThrow(() => new Function(match[1]), "the script the browser receives has no syntax error");
 });
+
+test("the watchdog toggle posts the switch and refuses an invalid interval", async () => {
+	let written = null;
+	const deps = {
+		loadState: async () => state(),
+		setWatchdog: async (payload) => {
+			written = payload;
+			return { ok: true, title: "Watchdog", lines: [] };
+		},
+		recycle: async () => ({ ok: true }),
+	};
+	const on = await handlePanel({ method: "POST", pathname: `${PANEL_PATH}/watchdog`, body: { enabled: true } }, deps);
+	assert.equal(on.status, 200);
+	assert.deepEqual(written, { enabled: true });
+
+	const bad = await handlePanel(
+		{ method: "POST", pathname: `${PANEL_PATH}/watchdog`, body: { intervalSeconds: 0 } },
+		deps,
+	);
+	assert.equal(bad.status, 400);
+	assert.match(bad.body, /intervalo/i);
+	assert.deepEqual(written, { enabled: true }, "a refused interval never reaches the writer");
+
+	const empty = await handlePanel({ method: "POST", pathname: `${PANEL_PATH}/watchdog`, body: {} }, deps);
+	assert.equal(empty.status, 400);
+});
+
+test("the panel renders the watchdog toggle and its live state", () => {
+	const html = renderPanel({
+		...state(),
+		watchdog: {
+			enabled: true,
+			intervalSeconds: 30,
+			model: "m1",
+			probes: 4,
+			parks: 1,
+			lastTickAt: 1700000000000,
+			exits: { "warp-a": { status: 429, parked: true } },
+		},
+	});
+	assert.match(html, /id="watchdog-toggle"[^>]*aria-pressed="true"/);
+	assert.match(html, /Activo · sondeo cada 30 s · modelo m1/);
+	assert.match(html, /4 sondas · 1 parqueos/);
+	assert.match(html, /warp-a/);
+	assert.match(html, /parqueada/);
+});
+

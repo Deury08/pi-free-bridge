@@ -210,6 +210,27 @@ export function renderPanel(state = {}) {
 	const poolSource = settings && typeof settings.warpPoolSizeSource === "string" ? settings.warpPoolSizeSource : null;
 	const exitRows = Array.isArray(state.exits) ? state.exits : null;
 	const parkedRows = Array.isArray(state.parked) ? state.parked : null;
+	// The opt-in watchdog: setting plus the last tick's per-exit probe state.
+	const watchdog = state.watchdog && typeof state.watchdog === "object" ? state.watchdog : null;
+	const watchdogEnabled = watchdog ? watchdog.enabled === true : false;
+	const watchdogExits = watchdog && watchdog.exits && typeof watchdog.exits === "object" ? Object.entries(watchdog.exits) : [];
+	const watchdogLine = !watchdog
+		? "El relay no publica el watchdog."
+		: watchdogEnabled
+			? `Activo · sondeo cada ${watchdog.intervalSeconds} s · modelo ${watchdog.model || "(sin modelo)"}`
+			: "Apagado.";
+	const watchdogStats = watchdog
+		? `${watchdog.probes ?? 0} sondas · ${watchdog.parks ?? 0} parqueos · última ${watchdog.lastTickAt ? new Date(watchdog.lastTickAt).toISOString() : "—"}${watchdog.lastError ? ` · error: ${watchdog.lastError}` : ""}`
+		: "sin datos";
+	const watchdogBlock = `<p class="hint" id="watchdog-line">${escapeHtml(watchdogLine)}</p>
+					<p class="hint" id="watchdog-stats">${escapeHtml(watchdogStats)}</p>
+					<div class="table-wrap" id="watchdog-exits"><table><thead><tr><th scope="col">salida</th><th scope="col">último sondeo</th></tr></thead><tbody>${
+						watchdogExits.length === 0
+							? `<tr><td colspan="2" class="hint">Sin sondas todavía.</td></tr>`
+							: watchdogExits
+									.map(([id, entry]) => `<tr><td>${escapeHtml(id)}</td><td>${escapeHtml(String(entry?.status ?? "—"))}${entry?.parked ? " · parqueada" : ""}</td></tr>`)
+									.join("")
+					}</tbody></table></div>`;
 	const egress = state.egress && typeof state.egress === "object" ? state.egress : null;
 	const egressNow = egress && egress.now && typeof egress.now === "object" ? egress.now : null;
 	const egressNowBlock = egressNow
@@ -419,6 +440,15 @@ export function renderPanel(state = {}) {
 							? `El proxy WARP trabaja con ${escapeHtml(String(poolSize))} ${poolSize === 1 ? "salida" : "salidas"}${poolSource === "proxy" ? " (publicado por el proxy)" : " (configurado)"}. Escribir un número lo guarda en la config del proxy; se aplica cuando el proxy reinicie.`
 							: "El proxy no publicó su tamaño de pool. Escribí un número para fijarlo; se aplica cuando el proxy reinicie."
 					}</p>
+				</div>
+				<div class="sub">
+					<h3>Watchdog de salidas</h3>
+					<div class="row">
+						<label for="watchdog-toggle">Sondear las salidas cada tanto y parkear las que dan 429</label>
+						<button type="button" id="watchdog-toggle" aria-pressed="${watchdogEnabled}">${watchdogEnabled ? "Desactivar" : "Activar"}</button>
+					</div>
+					<p class="hint">Cada tick manda una petición mínima por cada salida usable con el modelo fijado; un 429 la parkea y pide otra si el proxy puede levantarla.</p>
+					${watchdogBlock}
 				</div>
 			</div>
 		</section>
@@ -662,6 +692,25 @@ export function renderPanel(state = {}) {
 			const input = document.getElementById("pool-size");
 			if (input && Number.isInteger(settings.warpPoolSize)) input.value = String(settings.warpPoolSize);
 		}
+		const wd = state.watchdog && typeof state.watchdog === "object" ? state.watchdog : null;
+		const wdToggle = document.getElementById("watchdog-toggle");
+		if (wd && wdToggle) {
+			wdToggle.setAttribute("aria-pressed", wd.enabled ? "true" : "false");
+			wdToggle.textContent = wd.enabled ? "Desactivar" : "Activar";
+		}
+		const wdLine = document.getElementById("watchdog-line");
+		if (wd && wdLine) {
+			wdLine.textContent = wd.enabled
+				? "Activo · sondeo cada " + wd.intervalSeconds + " s · modelo " + (wd.model || "(sin modelo)")
+				: "Apagado.";
+		}
+		const wdStats = document.getElementById("watchdog-stats");
+		if (wd && wdStats) {
+			wdStats.textContent =
+				(wd.probes ?? 0) + " sondas · " + (wd.parks ?? 0) + " parqueos · última " +
+				(wd.lastTickAt ? new Date(wd.lastTickAt).toISOString() : "—") +
+				(wd.lastError ? " · error: " + wd.lastError : "");
+		}
 	}
 
 	async function refresh() {
@@ -735,6 +784,17 @@ export function renderPanel(state = {}) {
 		poolButton.addEventListener("click", async () => {
 			const input = document.getElementById("pool-size");
 			const result = await post("${PANEL_PATH}/pool-size", { size: String(input?.value ?? "").trim() });
+			announce((result.title ?? "") + " " + (result.lines ?? []).join(" "));
+			showToast(result);
+			if (result.ok) setTimeout(refresh, 400);
+		});
+	}
+
+	const watchdogToggle = document.getElementById("watchdog-toggle");
+	if (watchdogToggle) {
+		watchdogToggle.addEventListener("click", async () => {
+			const enabled = watchdogToggle.getAttribute("aria-pressed") !== "true";
+			const result = await post("${PANEL_PATH}/watchdog", { enabled });
 			announce((result.title ?? "") + " " + (result.lines ?? []).join(" "));
 			showToast(result);
 			if (result.ok) setTimeout(refresh, 400);
@@ -929,6 +989,46 @@ export async function handlePanel(request, deps) {
 			};
 		}
 		const result = await deps.setPoolSize(size);
+		return { status: result?.ok === false ? 409 : 200, headers: { "content-type": "application/json" }, body: JSON.stringify(result) };
+	}
+
+	if (pathname === `${PANEL_PATH}/watchdog` && method === "POST") {
+		// A toggle or a partial setting: the relay's writer merges it over the value
+		// it already has, so toggling never erases the model or the interval.
+		const body = request.body && typeof request.body === "object" ? request.body : {};
+		const payload = {};
+		if (typeof body.enabled === "boolean") payload.enabled = body.enabled;
+		if (body.intervalSeconds !== undefined) {
+			const interval = Number(body.intervalSeconds);
+			if (!Number.isFinite(interval) || interval < 1) {
+				return {
+					status: 400,
+					headers: { "content-type": "application/json" },
+					body: JSON.stringify({
+						ok: false,
+						title: "Intervalo inválido",
+						lines: [`«${String(body.intervalSeconds)}» no es un intervalo. Tiene que ser un número de segundos mayor o igual a 1. Nada cambió.`],
+					}),
+				};
+			}
+			payload.intervalSeconds = Math.floor(interval);
+		}
+		if (typeof body.model === "string") payload.model = body.model.trim();
+		if (Object.keys(payload).length === 0) {
+			return {
+				status: 400,
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify({ ok: false, title: "Nada que cambiar", lines: ["Mandá enabled, intervalSeconds o model."] }),
+			};
+		}
+		if (typeof deps.setWatchdog !== "function") {
+			return {
+				status: 503,
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify({ ok: false, title: "Sin cablear", lines: ["Este relay no puede cambiar el watchdog todavía. Nada cambió."] }),
+			};
+		}
+		const result = await deps.setWatchdog(payload);
 		return { status: result?.ok === false ? 409 : 200, headers: { "content-type": "application/json" }, body: JSON.stringify(result) };
 	}
 

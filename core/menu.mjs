@@ -38,6 +38,7 @@ export const ACTION_IDS = [
 	"set-warp-exit-mode",
 	"set-warp-max-exits",
 	"set-warp-pool-size",
+	"set-watchdog",
 	"install-warp",
 	"recycle-warp",
 	"set-wire-mode",
@@ -129,6 +130,31 @@ function storedWarpExitMode(config) {
 	return { value: stored ?? DEFAULT_WARP_EXIT_MODE, chosen: stored !== undefined };
 }
 
+/** The `watchdog` block of the bridge config, in its normalized shape. Absent
+ *  or malformed means off with the relay's default interval. */
+function normalizeWatchdogBlock(value) {
+	const off = { enabled: false, intervalSeconds: 60, model: "" };
+	if (value === true) return { ...off, enabled: true };
+	if (!value || typeof value !== "object" || Array.isArray(value)) return off;
+	const raw = Number(value.intervalSeconds);
+	return {
+		enabled: value.enabled === true,
+		intervalSeconds: Number.isFinite(raw) && raw >= 1 ? Math.floor(raw) : 60,
+		model: typeof value.model === "string" ? value.model.trim() : "",
+	};
+}
+
+function storedWatchdog(config) {
+	const wd = normalizeWatchdogBlock(config?.watchdog);
+	return {
+		value: wd.enabled ? "on" : "off",
+		chosen: config?.watchdog !== undefined,
+		enabled: wd.enabled,
+		intervalSeconds: wd.intervalSeconds,
+		model: wd.model,
+	};
+}
+
 /** @returns {string} the selected exit mode; `default` when the configuration
  *  names nothing, an empty string or a value this module does not know. */
 export function resolveWarpExitMode(config) {
@@ -207,6 +233,19 @@ export function menuActions() {
 			max: MAX_WARP_TUNING_VALUE,
 		},
 		{
+			id: "set-watchdog",
+			label: "Watchdog de salidas",
+			description:
+				"Sondea cada tanto cada salida WARP con una petición mínima: si da 429 la parkea y pide otra",
+			kind: "choice",
+			field: "watchdog",
+			choices: [
+				{ value: "on", label: "on — sondear las salidas y parkear las que dan 429" },
+				{ value: "off", label: "off — sin sondeo" },
+			],
+			currentValue: storedWatchdog,
+		},
+		{
 			id: "install-warp",
 			label: "Instalar / actualizar WARP",
 			description: "Descarga y verifica la última versión de warp-minimal",
@@ -263,6 +302,7 @@ export function menuSections() {
 				"set-warp-exit-mode",
 				"set-warp-max-exits",
 				"set-warp-pool-size",
+				"set-watchdog",
 				"install-warp",
 				"recycle-warp",
 			]),
@@ -458,6 +498,10 @@ export async function runMenuAction(id, options = {}) {
 			if (!warpConfig || typeof warpConfig.write !== "function") return missingDependency(id, "warpConfig");
 			return await applyWarpPoolSize(options.value, warpConfig);
 		}
+		if (id === "set-watchdog") {
+			if (!config || typeof config.write !== "function") return missingDependency(id, "config");
+			return await applyWatchdog(options.value, config);
+		}
 		if (id === "set-wire-mode") {
 			if (!config || typeof config.write !== "function") return missingDependency(id, "config");
 			return await applyWireMode(options.value, config);
@@ -610,6 +654,41 @@ async function applyWarpMaxExits(value, config) {
 		ok: true,
 		title: `Tope de salidas WARP: ${chosen}`,
 		lines: ["Guardado. El relay lo toma en la próxima petición, sin reiniciar."],
+	};
+}
+
+/** Writes the watchdog's `enabled` switch, keeping the model and interval the
+ *  configuration already holds. Same store and same writer the panel uses. */
+async function applyWatchdog(value, config) {
+	const choice = String(value ?? "").trim().toLowerCase();
+	if (choice !== "on" && choice !== "off") {
+		return {
+			ok: false,
+			title: "Watchdog inválido",
+			lines: [`«${value}» no es on ni off. Nada cambió.`],
+		};
+	}
+	let stored = {};
+	try {
+		stored = (await (typeof config.read === "function" ? config.read() : {})) ?? {};
+	} catch {
+		stored = {};
+	}
+	const current = normalizeWatchdogBlock(stored.watchdog);
+	const next = { ...current, enabled: choice === "on" };
+	const written = await config.write({ watchdog: next });
+	if (!written) {
+		return { ok: false, title: "No se pudo guardar", lines: ["La configuración no se pudo escribir."] };
+	}
+	return {
+		ok: true,
+		title: `Watchdog: ${choice}`,
+		lines: [
+			choice === "on"
+				? `Sondea cada ${next.intervalSeconds} s con ${next.model ? `el modelo ${next.model}` : "el primer modelo gratis del catálogo"}.`
+				: "El relay ya no sondea las salidas.",
+			"Se aplica en la próxima petición, sin reiniciar el relay.",
+		],
 	};
 }
 
