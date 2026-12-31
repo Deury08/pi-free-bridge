@@ -345,7 +345,7 @@ test("T1 S2: settings publishes the effective warp, exit and wire modes without 
 			quotaLedgerPath: ledgerFile(),
 			port: 9999,
 		}).loadState();
-		assert.deepEqual(state.settings, { warpMode: "auto", warpExitMode: "fifo", warpMaxExits: null, warpPoolSize: null, warpPoolSizeSource: null, wireMode: "v2" });
+		assert.deepEqual(state.settings, { warpMode: "auto", warpExitMode: "fifo", warpPool: { minParkSecondsToReplace: 600, minUsableExits: 1, maxReplacesPerTick: 2 }, warpMaxExits: null, warpPoolSize: null, warpPoolSizeSource: null, wireMode: "v2" });
 		const capped = await panelDeps({
 			warpProxy: TEST_WARP_PROXY,
 			warpMode: "auto",

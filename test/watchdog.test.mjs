@@ -255,7 +255,11 @@ test("with the hot-exit contract, the parked exit is retired and replaced", asyn
 	try {
 		const result = await watchdogTick(baseConfig(), Date.now());
 		assert.equal(result.ran, true);
-		assert.deepEqual(result.hotExit, [{ exitId: "warp-a", retired: true, added: true }]);
+		assert.equal(result.hotExit.length, 1);
+		assert.equal(result.hotExit[0].exitId, "warp-a");
+		assert.equal(result.hotExit[0].retired, true);
+		assert.equal(result.hotExit[0].added, true);
+		assert.equal(result.hotExit[0].reason, "long_park");
 		assert.ok(
 			world.calls.some((call) => call.startsWith("DELETE ") && call.includes("/exit/warp-a?drain=true")),
 			"the parked exit is retired with drain",
@@ -366,5 +370,83 @@ test("verifyLocalIp keeps the local park when the address did not move (or the e
 	const state = await deps.loadState();
 	assert.ok(state.egress.local.parkedForMs > 0, "no evidence never lifts the park");
 	assert.equal(state.egress.local.ip, "203.0.113.20");
+});
+
+test("normalizeWarpPool defaults, clamps and refuses out-of-range values", () => {
+	assert.deepEqual(relay.normalizeWarpPool(undefined), {
+		minParkSecondsToReplace: 600,
+		minUsableExits: 1,
+		maxReplacesPerTick: 2,
+	});
+	assert.deepEqual(relay.normalizeWarpPool({ minParkSecondsToReplace: 0, minUsableExits: 0, maxReplacesPerTick: 0 }), {
+		minParkSecondsToReplace: 0,
+		minUsableExits: 0,
+		maxReplacesPerTick: 0,
+	});
+	const bad = relay.normalizeWarpPool({ minParkSecondsToReplace: -1, minUsableExits: 999, maxReplacesPerTick: "x" });
+	assert.deepEqual(bad, { minParkSecondsToReplace: 600, minUsableExits: 1, maxReplacesPerTick: 2 });
+});
+
+test("replacePolicyForParkedExit waits out short parks and only enforces the pool floor", () => {
+	assert.deepEqual(relay.replacePolicyForParkedExit({ remainingMs: 60_000, usableAfterPark: 3 }), {
+		replace: false,
+		reason: "short_park",
+	});
+	assert.deepEqual(relay.replacePolicyForParkedExit({ remainingMs: 600_000, usableAfterPark: 3 }), {
+		replace: false,
+		reason: "short_park",
+	});
+	assert.deepEqual(relay.replacePolicyForParkedExit({ remainingMs: 600_001, usableAfterPark: 3 }), {
+		replace: true,
+		reason: "long_park",
+	});
+	assert.deepEqual(relay.replacePolicyForParkedExit({ remainingMs: 3_600_000, usableAfterPark: 0 }), {
+		replace: true,
+		reason: "long_park",
+	});
+	assert.deepEqual(relay.replacePolicyForParkedExit({ remainingMs: undefined, usableAfterPark: 0 }), {
+		replace: true,
+		reason: "long_park",
+	});
+	assert.deepEqual(
+		relay.replacePolicyForParkedExit({ remainingMs: 3_600_000, usableAfterPark: 0, pool: { minUsableExits: 2 } }),
+		{ replace: false, reason: "pool_floor" },
+	);
+});
+
+test("watchdogTick parks a short-parked exit without retiring it, and caps replacements per tick", async () => {
+	resetWarpStateForTests();
+	rmSync(quotaPath, { force: true });
+	const shortWorld = mockWorld({ chatStatus: { "warp-a": 429, "warp-b": 200 }, exitControl: true, retryAfter: "120" });
+	try {
+		const short = await watchdogTick(baseConfig(), Date.now());
+		assert.equal(short.ran, true);
+		assert.equal(short.hotExit.length, 1);
+		assert.equal(short.hotExit[0].retired, false);
+		assert.equal(short.hotExit[0].reason, "short_park");
+		assert.ok(!shortWorld.calls.some((call) => call.startsWith("DELETE ")), "short park is never retired");
+		assert.ok(!shortWorld.calls.some((call) => call.startsWith("POST ") && call.includes("/exits")));
+	} finally {
+		shortWorld.restore();
+	}
+
+	resetWarpStateForTests();
+	rmSync(quotaPath, { force: true });
+	const cappedWorld = mockWorld({ chatStatus: { "warp-a": 429, "warp-b": 429 }, exitControl: true });
+	try {
+		const capped = await watchdogTick(baseConfig({ warpPool: { maxReplacesPerTick: 1 } }), Date.now());
+		assert.equal(capped.ran, true);
+		assert.equal(capped.hotExit.length, 2);
+		assert.equal(capped.hotExit[0].retired, true);
+		assert.equal(capped.hotExit[1].retired, false);
+		assert.equal(capped.hotExit[1].reason, "tick_cap");
+		assert.equal(
+			cappedWorld.calls.filter((call) => call.startsWith("DELETE ")).length,
+			1,
+			"only one exit is retired under the tick cap",
+		);
+	} finally {
+		cappedWorld.restore();
+	}
 });
 

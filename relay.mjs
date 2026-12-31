@@ -844,6 +844,59 @@ function refreshWarpExitMode(config) {
 	config.warpExitMode = fileMode;
 }
 
+// Replacement policy of a parked exit (S9): parking is free, enrolling a new
+// exit is not, so a park that is nearly over is waited out and the pool never
+// churns more than a few replacements per tick.
+export const WARP_POOL_MIN_PARK_SECONDS_DEFAULT = 600;
+export const WARP_POOL_MIN_USABLE_DEFAULT = 1;
+export const WARP_POOL_MAX_REPLACES_PER_TICK_DEFAULT = 2;
+
+function boundedInt(value, fallback, min, max) {
+	const n = Number(value);
+	if (!Number.isFinite(n) || n < min || n > max) return fallback;
+	return Math.floor(n);
+}
+
+/** Pure: normalize the `warpPool` config block. Absent, wrong type or
+ *  out-of-range values fall back to the conservative defaults. */
+export function normalizeWarpPool(value) {
+	const source = value && typeof value === "object" ? value : {};
+	return {
+		minParkSecondsToReplace: boundedInt(
+			source.minParkSecondsToReplace,
+			WARP_POOL_MIN_PARK_SECONDS_DEFAULT,
+			0,
+			86400,
+		),
+		minUsableExits: boundedInt(source.minUsableExits, WARP_POOL_MIN_USABLE_DEFAULT, 0, 100),
+		maxReplacesPerTick: boundedInt(
+			source.maxReplacesPerTick,
+			WARP_POOL_MAX_REPLACES_PER_TICK_DEFAULT,
+			0,
+			100,
+		),
+	};
+}
+
+/** Read `warpPool` from the bridge config file, or undefined when absent or
+ *  unreadable so the caller keeps the last known policy. Never throws. */
+export function readFileWarpPool(path) {
+	try {
+		const raw = readFileSync(path, "utf8");
+		const parsed = JSON.parse(raw.startsWith("\uFEFF") ? raw.slice(1) : raw);
+		if (!parsed || typeof parsed !== "object" || !parsed.warpPool) return undefined;
+		return normalizeWarpPool(parsed.warpPool);
+	} catch {
+		return undefined;
+	}
+}
+
+function refreshWarpPool(config) {
+	if (!config.warpConfigPath) return;
+	const filePool = readFileWarpPool(config.warpConfigPath);
+	if (filePool) config.warpPool = filePool;
+}
+
 /** Pure: the first N exits of the pool, or the pool itself with no cap. */
 export function capWarpExits(entries, max) {
 	const limit = normalizeWarpMaxExits(max);
@@ -979,6 +1032,54 @@ export function watchdogProbeBody(model, cwd) {
 	);
 }
 
+/** Remaining park time for an exit (ms) from the ledger: the largest deadline
+ *  among `parked_until` and the per-model parks, for one model when given.
+ *  `undefined` when the ledger knows nothing about this exit. */
+export function exitParkRemainingMs(exitId, model, now = Date.now()) {
+	let until = 0;
+	let known = false;
+	for (const entry of Object.values(quotaLedger?.egresses ?? {})) {
+		if (!entry || entry.exit_id !== exitId) continue;
+		known = true;
+		const modelParks =
+			entry.parked_by_model && typeof entry.parked_by_model === "object" ? entry.parked_by_model : {};
+		if (model) {
+			if (typeof modelParks[model] === "number" && Number.isFinite(modelParks[model])) {
+				until = Math.max(until, modelParks[model]);
+			}
+			if (typeof entry.parked_until === "number" && Number.isFinite(entry.parked_until)) {
+				until = Math.max(until, entry.parked_until);
+			}
+		} else {
+			if (typeof entry.parked_until === "number" && Number.isFinite(entry.parked_until)) {
+				until = Math.max(until, entry.parked_until);
+			}
+			for (const value of Object.values(modelParks)) {
+				if (typeof value === "number" && Number.isFinite(value)) until = Math.max(until, value);
+			}
+		}
+	}
+	return known ? Math.max(0, until - now) : undefined;
+}
+
+/** Pure: should this parked exit be retired and replaced? A short park is
+ *  waited out (enrolling a replacement costs more than the remaining time); a
+ *  long park is replaced unless doing so could not even restore the pool floor
+ *  (`usableAfterPark + 1 < minUsableExits`). Unknown remaining counts as long:
+ *  the proxy put the exit in cooldown and nothing recorded an expiry. */
+export function replacePolicyForParkedExit({ remainingMs, usableAfterPark, pool } = {}) {
+	const policy = normalizeWarpPool(pool);
+	if (typeof remainingMs === "number" && Number.isFinite(remainingMs)) {
+		if (remainingMs <= policy.minParkSecondsToReplace * 1000) {
+			return { replace: false, reason: "short_park" };
+		}
+	}
+	if (Number.isFinite(usableAfterPark) && usableAfterPark + 1 < policy.minUsableExits) {
+		return { replace: false, reason: "pool_floor" };
+	}
+	return { replace: true, reason: "long_park" };
+}
+
 /** One probe through one exit's credential. Returns the status the exit
  *  answered and whether the exit was parked; never throws. */
 async function probeWarpExit(config, exit, model, now = Date.now()) {
@@ -1059,16 +1160,47 @@ async function runWatchdogTick(config, wd, now) {
 		let hotExit;
 		if (parked.length > 0 && hotExitCapable(snapshot)) {
 			hotExit = [];
+			const poolPolicy = normalizeWarpPool(config.warpPool);
+			const usableAfterPark = Math.max(0, usable.length - parked.length);
+			let replaced = 0;
 			for (const exit of parked) {
+				const remainingMs = exitParkRemainingMs(exit.id, model, now);
+				const decision = replacePolicyForParkedExit({ remainingMs, usableAfterPark, pool: poolPolicy });
+				if (!decision.replace) {
+					hotExit.push({
+						exitId: exit.id,
+						retired: false,
+						reason: decision.reason,
+						...(remainingMs !== undefined ? { remainingMs } : {}),
+					});
+					continue;
+				}
+				if (replaced >= poolPolicy.maxReplacesPerTick) {
+					hotExit.push({
+						exitId: exit.id,
+						retired: false,
+						reason: "tick_cap",
+						...(remainingMs !== undefined ? { remainingMs } : {}),
+					});
+					continue;
+				}
 				const remove = await retireWarpExit(config, exit.id);
+				if (remove.retired) replaced += 1;
 				const add = remove.retired ? await addWarpExits(config, 1) : undefined;
 				hotExit.push({
 					exitId: exit.id,
 					retired: remove.retired === true,
+					reason: decision.reason,
+					...(remainingMs !== undefined ? { remainingMs } : {}),
 					...(remove.reason ? { removeReason: remove.reason } : {}),
 					...(add ? { added: add.added === true, ...(add.reason ? { addReason: add.reason } : {}) } : {}),
 				});
 			}
+			logWarpEvent("watchdog_replace_decisions", {
+				model,
+				usableAfterPark,
+				decisions: hotExit.map((entry) => ({ exitId: entry.exitId, retired: entry.retired === true, reason: entry.reason })),
+			});
 		}
 		watchdogState.exits = exits;
 		watchdogState.probes += results.length;
@@ -3860,6 +3992,7 @@ async function maybeRecycleWarp(config, model) {
 			const snapshot = await readWarpSnapshot(config);
 			const hot = await hotRetireParkedExits(config, snapshot);
 			if (hot.handled && !hot.fallback) {
+				if (hot.skipped) return;
 				if (hot.ok) {
 					const replaced = await waitForPoolReplacement(config, snapshot, [], undefined, {
 						requireUsableNew: true,
@@ -4026,6 +4159,9 @@ async function runWarpRotation(config, client, snapshot, clock) {
 		// is sent. A refusal before anything was retired falls back to the recycle.
 		const hot = await hotRetireParkedExits(config, before);
 		if (hot.handled && !hot.fallback) {
+			if (hot.skipped) {
+				return { rotated: false, accepted: false, usable, via: "hot_exit", reason: "short_park" };
+			}
 			if (!hot.ok) {
 				return {
 					rotated: false,
@@ -4442,14 +4578,43 @@ export async function addWarpExits(config, count = 1) {
  *  recycle is still the repair path, whether or not anything was retired. */
 export async function hotRetireParkedExits(config, snapshot) {
 	if (!hotExitCapable(snapshot)) return { handled: false, steps: [], retired: [] };
-	const parked = (Array.isArray(snapshot.exits) ? snapshot.exits : []).filter(
-		(exit) => exit && exit.id && exit.state === "cooldown",
-	);
+	const exitsInSnapshot = Array.isArray(snapshot.exits) ? snapshot.exits : [];
+	const parked = exitsInSnapshot.filter((exit) => exit && exit.id && exit.state === "cooldown");
 	if (parked.length === 0) return { handled: false, steps: [], retired: [], fallback: false };
+	const poolPolicy = normalizeWarpPool(config.warpPool);
+	const usableAfterPark = exitsInSnapshot.filter(
+		(exit) => exit && exit.id && exit.state !== "cooldown" && exit.state !== "draining",
+	).length;
+	let replaced = 0;
+	let skipped = 0;
 	const steps = [];
 	const retired = [];
 	let reason;
 	for (const exit of parked) {
+		const remainingMs = exitParkRemainingMs(exit.id, undefined);
+		const decision = replacePolicyForParkedExit({ remainingMs, usableAfterPark, pool: poolPolicy });
+		if (!decision.replace) {
+			skipped += 1;
+			steps.push({
+				action: "keep",
+				exit: exit.id,
+				outcome: "skipped",
+				reason: decision.reason,
+				...(remainingMs !== undefined ? { remainingMs } : {}),
+			});
+			continue;
+		}
+		if (replaced >= poolPolicy.maxReplacesPerTick) {
+			skipped += 1;
+			steps.push({
+				action: "keep",
+				exit: exit.id,
+				outcome: "skipped",
+				reason: "tick_cap",
+				...(remainingMs !== undefined ? { remainingMs } : {}),
+			});
+			continue;
+		}
 		const remove = await retireWarpExit(config, exit.id);
 		steps.push({
 			action: "remove",
@@ -4462,6 +4627,7 @@ export async function hotRetireParkedExits(config, snapshot) {
 			break;
 		}
 		retired.push(exit.id);
+		replaced += 1;
 		const add = await addWarpExits(config, 1);
 		steps.push({
 			action: "add",
@@ -4476,6 +4642,12 @@ export async function hotRetireParkedExits(config, snapshot) {
 		}
 	}
 	const ok = steps.length > 0 && steps.every((step) => step.outcome === "accepted");
+	// Policy kept every parked exit: not a failure and not a fallback — the
+	// caller must not recycle the pool for a park that is about to expire.
+	if (retired.length === 0 && skipped > 0) {
+		logWarpEvent("hot_exit_skipped", { skipped, steps: steps.length });
+		return { handled: true, ok: true, skipped: true, steps, retired: [], fallback: false };
+	}
 	if (ok) logWarpEvent("hot_exit_ok", { retired, steps: steps.length });
 	else logWarpEvent("hot_exit_failed", { retired, ...(reason ? { reason } : {}) });
 	return {
@@ -5983,6 +6155,7 @@ export function panelDeps(config) {
 				settings: {
 					warpMode: mode,
 					warpExitMode: exitMode,
+					warpPool: normalizeWarpPool(config.warpPool),
 					warpMaxExits: normalizeWarpMaxExits(config.warpMaxExits) ?? null,
 					warpPoolSize: poolFromFile ?? poolSize,
 					warpPoolSizeSource: poolFromFile ? "config" : poolSize ? "proxy" : null,
@@ -6405,6 +6578,7 @@ export async function handle(req, res, config) {
 	// drives both /health and /v1.
 	refreshWarpMode(config);
 	refreshWarpExitMode(config);
+	refreshWarpPool(config);
 	refreshWarpMaxExits(config);
 	refreshWatchdog(config);
 	refreshWireMode(config);
@@ -6614,6 +6788,7 @@ async function startServer() {
 		// S1 (exit-selection-modes): `warpExitMode` in the bridge config JSON, the
 		// file the relay re-reads per request below. Absent means today's rule.
 		warpExitMode: readFileWarpExitMode(process.env.RELAY_CONFIG_PATH || "") ?? DEFAULT_WARP_EXIT_MODE,
+		warpPool: readFileWarpPool(process.env.RELAY_CONFIG_PATH || "") ?? normalizeWarpPool(undefined),
 		warpMaxExits: readFileWarpMaxExits(process.env.RELAY_CONFIG_PATH || ""),
 		watchdog: readFileWatchdog(process.env.RELAY_CONFIG_PATH || "") ?? normalizeWatchdog(undefined),
 		watchdogConfigPath: process.env.RELAY_CONFIG_PATH || "",
