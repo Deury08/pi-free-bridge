@@ -242,7 +242,7 @@ export function renderPanel(state = {}) {
 							["estado", egressNow.parked ? `parkeada ${humanWindow(egressNow.parkedForMs)}` : "disponible", egressNow.parked ? "warn" : "ok"],
 						]
 					: [
-							["egress actual", "local (IP de la máquina)"],
+							["egress actual", egressNow.ip ? `local (${egressNow.ip})` : "local (IP de la máquina)"],
 							["estado", egressNow.parked ? `parkeada ${humanWindow(egressNow.parkedForMs)}` : "disponible", egressNow.parked ? "warn" : "ok"],
 						],
 			)}</div>`
@@ -614,7 +614,7 @@ export function renderPanel(state = {}) {
 		}
 		const rows = now.kind === "warp"
 			? [["salida actual", now.exitId ?? "—"], ["IP", now.ip ?? "—"], ["estado", now.parked ? "parkeada " + winText(now.parkedForMs) : "disponible"]]
-			: [["egress actual", "local (IP de la máquina)"], ["estado", now.parked ? "parkeada " + winText(now.parkedForMs) : "disponible"]];
+			: [["egress actual", now.ip ? "local (" + now.ip + ")" : "local (IP de la máquina)"], ["estado", now.parked ? "parkeada " + winText(now.parkedForMs) : "disponible"]];
 		let html = '<dl class="kv">';
 		for (const row of rows) {
 			const tone = row[0] === "estado" ? (now.parked ? "warn" : "ok") : "";
