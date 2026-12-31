@@ -665,6 +665,12 @@ omite el modelo, el watchdog usa el primer modelo gratis que publica el catálog
 También acepta el atajo `"watchdog": true` (equivalente a activado con los
 defaults).
 
+En cada tick el relay también **muestrea la IP pública local** (`verifyLocalIp`,
+mismo echo que la revalidación del parqueo local), la publica en el panel
+(`egress.local.ip` / `ipCheckedAt`) y, si hay un parqueo local vivo cuyo
+`local_ip` no coincide, lo levanta: en modo `auto` la salida local es la primera,
+así que un cambio de IP deja de quedar invisible hasta que expire el reloj.
+
 En cada tick el relay manda **una petición mínima por cada salida usable**
 (`max_tokens: 1`, `stream: true`, con el `<env>` y la tool `read` que exige el
 gate), cada una por la credencial de su salida:
