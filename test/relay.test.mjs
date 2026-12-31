@@ -5985,6 +5985,8 @@ import {
 	isEgressParked,
 	LOCAL_EGRESS_KEY,
 	loadQuotaLedgerAtStartup,
+	localParkVerdict,
+	revalidateLocalPark,
 	nearestQuotaReset,
 	parkQuotaEgress,
 	parseQuotaLedger,
@@ -6640,6 +6642,114 @@ test("loadQuotaLedgerAtStartup: a malformed or missing file degrades to empty (S
 			resetWarpStateForTests();
 		}
 	});
+});
+
+test("localParkVerdict: only a different recorded address lifts the local park", () => {
+	assert.equal(localParkVerdict({ local_ip: V4_A }, V4_A), true, "the address that earned the park keeps it");
+	assert.equal(localParkVerdict({ local_ip: V4_A }, V4_B), false, "a moved address is the one verdict that lifts it");
+	assert.equal(localParkVerdict({ local_ip: V4_A }, undefined), undefined, "no echo answer is not an answer");
+	assert.equal(localParkVerdict({}, V4_B), undefined, "a park recorded without an address compares to nothing");
+});
+
+test("parseQuotaLedger: the local park keeps the address that earned it", () => {
+	const text = serializeQuotaLedger(
+		parkQuotaEgress(parseQuotaLedger(""), {
+			ip: LOCAL_EGRESS_KEY,
+			parkedUntil: LEDGER_NOW + 60_000,
+			reason: "gate_429",
+			now: LEDGER_NOW,
+			localIp: V4_A,
+		}),
+	);
+	const ledger = parseQuotaLedger(text);
+	assert.equal(ledger.egresses[LOCAL_EGRESS_KEY].local_ip, V4_A);
+	assert.equal(serializeQuotaLedger(ledger), text, "a round trip is byte-identical");
+});
+
+test("revalidateLocalPark: a moved address lifts the local park and drops the ledger entry", async () => {
+	await withQuotaDir(async (file) => {
+		process.env.RELAY_QUOTA_PATH = file;
+		const now = Date.now();
+		writeFileSync(
+			file,
+			JSON.stringify({
+				version: 1,
+				egresses: {
+					local: {
+						parked_until: now + 3_600_000,
+						observed_at: now,
+						reason: "gate_429",
+						hits: 1,
+						local_ip: V4_A,
+					},
+				},
+			}),
+		);
+		try {
+			resetWarpStateForTests();
+			loadQuotaLedgerAtStartup(file);
+			const result = await revalidateLocalPark({ now, echo: async () => V4_B });
+			assert.equal(result.unparked, true);
+			assert.equal(warpStateForTests().localParkedUntil, 0, "a new address is not the one the gate refused");
+			const after = parseQuotaLedger(readFileSync(file, "utf8"));
+			assert.equal(after.egresses[LOCAL_EGRESS_KEY], undefined, "the stale park does not survive in the ledger");
+		} finally {
+			delete process.env.RELAY_QUOTA_PATH;
+			resetWarpStateForTests();
+		}
+	});
+});
+
+test("revalidateLocalPark: the same address or no echo answer keeps the local park", async () => {
+	await withQuotaDir(async (file) => {
+		process.env.RELAY_QUOTA_PATH = file;
+		const now = Date.now();
+		writeFileSync(
+			file,
+			JSON.stringify({
+				version: 1,
+				egresses: {
+					local: {
+						parked_until: now + 3_600_000,
+						observed_at: now,
+						reason: "gate_429",
+						hits: 1,
+						local_ip: V4_A,
+					},
+				},
+			}),
+		);
+		try {
+			resetWarpStateForTests();
+			loadQuotaLedgerAtStartup(file);
+			const same = await revalidateLocalPark({ now, echo: async () => V4_A });
+			assert.equal(same.unparked, false, "the address that earned the park keeps it");
+			assert.ok(warpStateForTests().localParkedUntil > now);
+			const silent = await revalidateLocalPark({ now, echo: async () => undefined });
+			assert.equal(silent.unparked, false, "no echo answer is not evidence the address moved");
+			assert.ok(warpStateForTests().localParkedUntil > now);
+		} finally {
+			delete process.env.RELAY_QUOTA_PATH;
+			resetWarpStateForTests();
+		}
+	});
+});
+
+test("revalidateLocalPark: an unparked relay never reaches the echo service", async () => {
+	let called = 0;
+	resetWarpStateForTests();
+	try {
+		const result = await revalidateLocalPark({
+			echo: async () => {
+				called += 1;
+				return V4_A;
+			},
+		});
+		assert.equal(result.checked, false, "nothing is parked, so there is nothing to re-check");
+		assert.equal(called, 0, "a healthy local egress costs no external echo");
+	} finally {
+		resetWarpStateForTests();
+	}
 });
 
 test("forward: a local 429 writes the ledger, and a restart re-parks it (S10)", async () => {

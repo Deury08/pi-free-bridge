@@ -640,8 +640,13 @@ y no vuelve a ofrecer local primero hasta ese momento más 10s de margen.
   nunca se usa local.
 - `/health` publica `localParkedForMs`: 0 significa que local volvió a estar
   disponible.
-- El estado vive en memoria: reiniciar el relay lo olvida y lo vuelve a aprender
-  con un request que no cuesta cuota.
+- El parqueo no sobrevive a un cambio de IP: al parquear se guarda la IP pública
+  local en el ledger (`local_ip`, consultada a un echo best-effort) y el relay la
+  revalida al arrancar y cada 5 minutos mientras el parqueo siga vivo. Si la IP
+  cambió, el parqueo se levanta y la entrada `local` se borra del ledger, así el
+  panel deja de mostrarlo como parkeado. Sin respuesta del echo no se levanta
+  nada: un parqueo sin evidencia se conserva.
+- El estado se persiste en el ledger (S10) y se relee al arrancar.
 
 ### Instalación desde Pi (opción 2)
 

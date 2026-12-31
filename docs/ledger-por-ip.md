@@ -10,8 +10,12 @@ que la dirección que respondió se sabe sin adivinar. Se guarda por **IP**, no 
 exit (`quotaEgressKey`), porque la IP es lo que el gate castiga: un exit rota y
 puede volver con otra dirección, y una dirección puede reaparecer en otro exit.
 Una salida sin dirección nombrable no parquea nada, porque esa entrada no la
-podría casar ningún request posterior; el egress local, que no tiene IP, usa la
-clave `local`.
+podría casar ningún request posterior; el egress local, que no tiene IP de
+salida nombrable, usa la clave `local` y además guarda en `local_ip` la IP
+pública que consiguió el `429` (echo best-effort al parquear). El parqueo local
+se revalida al arrancar y cada cinco minutos mientras siga vivo: si la IP
+pública cambió, el parqueo se levanta y la entrada se borra. Un echo que no
+responde no levanta nada.
 
 El campo es `parked_until`, un instante **absoluto** en milisegundos
 (`parkQuotaEgress`). No existe `reset_at` en el relay: el proxy no interpreta
