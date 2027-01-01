@@ -917,10 +917,9 @@ export function readFileWarpMaxExits(path) {
 	}
 }
 
-/** The pool size the proxy reports about itself (`pool_size` in its `/health`).
- *  Read-only, bounded timeout, never throws: absent means "the proxy did not
- *  say", which the panel renders as its own state, not as zero. */
-export async function readWarpProxyPoolSize(config) {
+/** The proxy's `/health` body, bounded and never throwing. Undefined means the
+ *  proxy did not answer or answered something that is not a health object. */
+export async function readWarpProxyHealth(config) {
 	const proxy = String(config?.warpProxy ?? "").trim().replace(/\/+$/, "");
 	if (!proxy) return undefined;
 	try {
@@ -930,10 +929,21 @@ export async function readWarpProxyPoolSize(config) {
 		});
 		if (!res.ok) return undefined;
 		const body = await res.json();
-		return normalizeWarpMaxExits(body?.pool_size);
+		if (!body || typeof body !== "object" || Array.isArray(body)) return undefined;
+		return body;
 	} catch {
 		return undefined;
 	}
+}
+
+/** The pool size the proxy reports about itself. `desired` is the membership it
+ *  actually reconciles right now (membership.json can override the startup
+ *  `pool_size`); an older build only publishes `pool_size`. Read-only, bounded
+ *  timeout, never throws: absent means "the proxy did not say", which the panel
+ *  renders as its own state, not as zero. */
+export async function readWarpProxyPoolSize(config) {
+	const body = await readWarpProxyHealth(config);
+	return normalizeWarpMaxExits(body?.desired) ?? normalizeWarpMaxExits(body?.pool_size);
 }
 
 /** Hot reload, same one-read-per-request cost as the other switches. */
@@ -4967,6 +4977,114 @@ export async function hotRetireParkedExits(config, snapshot) {
 	};
 }
 
+/** Change the WARP proxy's pool size. The target is always persisted in the
+ *  proxy config, preserving every other key, so a restart keeps it. When the
+ *  running proxy declares `capabilities.exit_control.add && remove`, the change
+ *  is also applied in hot: grow with `POST /exits`, shrink by retiring exits
+ *  with `DELETE /exit/<id>?drain=true` until the proxy reports the target
+ *  `desired`. A legacy, stopped or unreachable proxy keeps the config-only
+ *  behavior and the result says so instead of pretending the pool changed. */
+export async function resizeWarpPool(config, size) {
+	const chosen = normalizeWarpMaxExits(size);
+	if (!chosen || chosen > MAX_WARP_TUNING_VALUE) {
+		return {
+			ok: false,
+			title: "Tamaño de pool inválido",
+			lines: [`Tiene que ser un entero entre 1 y ${MAX_WARP_TUNING_VALUE}. Nada cambió.`],
+		};
+	}
+	const written = writeWarpPoolSize(chosen, config?.warpPoolConfigPath);
+	if (!written.ok) return written;
+	const savedLine = `Config del proxy WARP guardada con pool_size ${chosen}.`;
+	if (normalizeWarpMode(config?.warpMode) === "off") {
+		return {
+			...written,
+			lines: [`${savedLine} El proxy WARP está apagado; se aplica cuando arranque.`],
+		};
+	}
+	const health = await readWarpProxyHealth(config);
+	if (!health) {
+		return {
+			ok: true,
+			title: written.title,
+			lines: [`${savedLine} El proxy WARP no respondió; se aplica cuando arranque o reinicie.`],
+		};
+	}
+	const control = warpExitControl(health);
+	const current = normalizeWarpMaxExits(health?.desired) ?? normalizeWarpMaxExits(health?.pool_size);
+	if (!control || !control.add || !control.remove || current === undefined) {
+		return {
+			ok: true,
+			title: written.title,
+			lines: [`${savedLine} Este proxy WARP no permite cambiar el pool en caliente; se aplica cuando reinicie.`],
+		};
+	}
+	if (current === chosen) {
+		return {
+			ok: true,
+			title: `Pool del proxy WARP en ${chosen}`,
+			lines: [`El proxy WARP ya trabaja con ${chosen} ${chosen === 1 ? "salida" : "salidas"}.`],
+		};
+	}
+	if (current < chosen) {
+		const delta = chosen - current;
+		const added = await addWarpExits(config, delta);
+		if (!added.added) {
+			return {
+				ok: false,
+				title: "No se pudo ampliar el pool en caliente",
+				lines: [`${savedLine} El proxy sigue con ${current} salidas (${added.reason ?? "sin detalle"}).`],
+			};
+		}
+		warpExitsDetailCache = undefined;
+		const desired = Number.isInteger(added.desired) ? added.desired : chosen;
+		return {
+			ok: desired === chosen,
+			title: `Pool del proxy WARP en ${chosen}`,
+			lines: [`Se pidieron ${delta} salidas nuevas en caliente (${current} → ${desired}).`],
+		};
+	}
+	const removed = [];
+	let desired = current;
+	let reason;
+	const seen = new Set();
+	while (desired > chosen && removed.length <= MAX_WARP_TUNING_VALUE) {
+		const fresh = await readWarpProxyHealth(config);
+		if (!fresh) {
+			reason = "el proxy no respondió";
+			break;
+		}
+		const entries = (warpExitSnapshot(fresh)?.exits ?? []).filter((exit) => exit.id && !seen.has(exit.id));
+		const candidate =
+			entries.find((exit) => exit.state && exit.state !== "healthy" && exit.state !== "in_use") ?? entries[0];
+		if (!candidate) {
+			reason = "no hay salidas disponibles para quitar";
+			break;
+		}
+		const retired = await retireWarpExit(config, candidate.id);
+		if (!retired.retired) {
+			reason = retired.reason ?? "rechazado";
+			break;
+		}
+		seen.add(candidate.id);
+		removed.push(candidate.id);
+		desired = Number.isInteger(retired.desired) ? retired.desired : desired - 1;
+	}
+	warpExitsDetailCache = undefined;
+	if (desired !== chosen) {
+		return {
+			ok: false,
+			title: "No se pudo reducir el pool en caliente",
+			lines: [`${savedLine} El proxy quedó con ${desired} salidas (${reason ?? "sin detalle"}).`],
+		};
+	}
+	return {
+		ok: true,
+		title: `Pool del proxy WARP en ${chosen}`,
+		lines: [`Se quitaron ${removed.length} ${removed.length === 1 ? "salida" : "salidas"} en caliente (${current} → ${chosen}).`],
+	};
+}
+
 /** The exit ids of a snapshot, in pool order. The waits below compare sets of
  *  ids, and a failed read has no ids to compare. */
 function exitIds(snapshot) {
@@ -6316,7 +6434,12 @@ export function panelDeps(config) {
 			// the console only observes it (no pruning, no rewrite, no mutation).
 			const poolFromFile = readWarpPoolSize(config.warpPoolConfigPath) ?? null;
 			const probeWarpProxy = mode !== "off";
-			const poolSize = poolFromFile ?? (probeWarpProxy ? (await readWarpProxyPoolSize(config)) ?? null : null);
+			const proxyPoolSize = probeWarpProxy ? (await readWarpProxyPoolSize(config)) ?? null : null;
+			// The running proxy is the truth about how many exits it is using: a
+			// config file can lag behind a live resize or be overridden by the
+			// membership store. Fall back to the file only when the proxy is silent.
+			const poolSize = (probeWarpProxy ? proxyPoolSize : null) ?? poolFromFile;
+			const poolSizeSource = probeWarpProxy && proxyPoolSize !== null ? "proxy" : poolFromFile !== null ? "config" : null;
 			const ledger = readQuotaLedger(panelQuotaLedgerPath(config));
 			const ledgerEgresses =
 				ledger && ledger.egresses && typeof ledger.egresses === "object" ? ledger.egresses : {};
@@ -6465,8 +6588,8 @@ export function panelDeps(config) {
 					warpExitMode: exitMode,
 					warpPool: normalizeWarpPool(config.warpPool),
 					warpMaxExits: normalizeWarpMaxExits(config.warpMaxExits) ?? null,
-					warpPoolSize: poolFromFile ?? poolSize,
-					warpPoolSizeSource: poolFromFile ? "config" : poolSize ? "proxy" : null,
+					warpPoolSize: poolSize,
+					warpPoolSizeSource: poolSizeSource,
 					wireMode,
 				},
 				// The opt-in watchdog: the setting the console edits plus the live state
@@ -6736,8 +6859,9 @@ export function panelDeps(config) {
 			}
 		},
 		// S2 (panel-vivo): warp-minimal's pool size, written into its own config
-		// file with every other key preserved.
-		setPoolSize: async (size) => writeWarpPoolSize(size, config.warpPoolConfigPath),
+		// file with every other key preserved and, when the running proxy declares
+		// the hot-exit verbs, applied live without restarting it.
+		setPoolSize: async (size) => resizeWarpPool(config, size),
 		recycle: async () => manualWarpRecycle(config),
 	};
 }
