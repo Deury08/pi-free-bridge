@@ -855,3 +855,32 @@ test("the menu hands out the panel URL and opens it without ever throwing", asyn
 	assert.equal(failed.ok, false);
 	assert.match(failed.lines.join("\n"), /http:\/\/127\.0\.0\.1:8788\/panel/, "the link is still handed over");
 });
+
+test("the watchdog is a choice in the shared model and toggling keeps the stored model and interval", async () => {
+	const action = menuAction("set-watchdog");
+	assert.ok(action, "a host finds the watchdog where it finds every other action");
+	assert.equal(action.kind, "choice");
+	assert.deepEqual(
+		action.choices.map((choice) => choice.value),
+		["on", "off"],
+	);
+	const writes = [];
+	const on = await runMenuAction("set-watchdog", {
+		value: "on",
+		deps: { config: fakeConfig({ watchdog: { enabled: false, intervalSeconds: 15, model: "m1" } }, writes) },
+	});
+	assert.equal(on.ok, true);
+	assert.deepEqual(writes, [{ watchdog: { enabled: true, intervalSeconds: 15, model: "m1" } }]);
+	const off = await runMenuAction("set-watchdog", {
+		value: "off",
+		deps: { config: fakeConfig({}, writes) },
+	});
+	assert.equal(off.ok, true);
+	assert.deepEqual(writes[1], { watchdog: { enabled: false, intervalSeconds: 60, model: "" } });
+	const bad = await runMenuAction("set-watchdog", {
+		value: "maybe",
+		deps: { config: fakeConfig({}, writes) },
+	});
+	assert.equal(bad.ok, false);
+	assert.equal(writes.length, 2, "an invalid value must not reach the configuration");
+});
