@@ -665,6 +665,35 @@ omite el modelo, el watchdog usa el primer modelo gratis que publica el catálog
 También acepta el atajo `"watchdog": true` (equivalente a activado con los
 defaults).
 
+### Reemplazo de salidas parqueadas (`warpPool`)
+
+Parquear una salida es siempre obligatorio; **retirarla y pedir otra** (hot-exit)
+es caro (enrollment MASQUE y una IP nueva que puede venir quemada), así que la
+regla es condicional y compartida por el watchdog y el tráfico real:
+
+- Si al parqueo le queda **≤ `minParkSecondsToReplace`** (default **600 s**), se
+  espera: no se reemplaza. Un parqueo corto no justifica enrollar otra salida.
+- Si le queda más (los 429 reales del gate suelen traer ~1 hora), se parquea y
+  se reemplaza, salvo que el reemplazo no alcance a restaurar el piso
+  `minUsableExits` (default **1**): con `usableAfterPark + 1 < minUsableExits`
+  no se reemplaza (`pool_floor`).
+- Como máximo **`maxReplacesPerTick`** (default **2**) reemplazos por tick; el
+  resto queda `tick_cap` para el tick siguiente.
+- Sin dato de vencimiento en el ledger, el parqueo cuenta como largo.
+
+Se configura en la clave `warpPool` del config JSON:
+
+```json
+{
+  "warpPool": { "minParkSecondsToReplace": 600, "minUsableExits": 1, "maxReplacesPerTick": 2 }
+}
+```
+
+El resultado de cada decisión queda en `watchdog.lastHotExit` (por salida:
+`retired`, `reason` — `long_park`, `short_park`, `tick_cap`, `pool_floor` — y
+`remainingMs`) y en el log de eventos (`watchdog_replace_decisions`,
+`hot_exit_skipped`).
+
 En cada tick el relay también **muestrea la IP pública local** (`verifyLocalIp`,
 mismo echo que la revalidación del parqueo local), la publica en el panel
 (`egress.local.ip` / `ipCheckedAt`) y, si hay un parqueo local vivo cuyo
@@ -923,6 +952,7 @@ quien lo publicó fuera confiable.
 | `PI_FREE_BRIDGE_WARP_BIN` | Ruta al binario `warp-minimal` (precedencia sobre `warpBin` en config) |
 | `~/.pi/agent/pi-free-bridge.json` → `warpBin` | Ruta al binario; si no hay ninguna y no responde, Pi ofrece descargar e instalar la release oficial (te lo pregunta antes) |
 | `~/.pi/agent/pi-free-bridge.json` → `watchdog` | Watchdog de salidas (opt-in): `true` o `{ "enabled", "intervalSeconds", "model" }`. Apagado si falta |
+| `~/.pi/agent/pi-free-bridge.json` → `warpPool` | Regla de reemplazo de salidas parqueadas: `{ "minParkSecondsToReplace", "minUsableExits", "maxReplacesPerTick" }` (defaults 600 / 1 / 2) |
 | `~/.pi/agent/pi-free-bridge.json` → `relayPort` | Puerto del relay (por defecto `8788`) |
 | `PI_FREE_BRIDGE_RELAY_PORT` | Pisa el puerto del relay |
 | `PI_FREE_BRIDGE_BUN` | Ruta explícita al ejecutable de Bun |
@@ -935,7 +965,8 @@ Forma del archivo de config:
   "sessionId": "ses_…",
   "relayPort": 8788,
   "warpEnabled": "off",
-  "watchdog": { "enabled": false, "intervalSeconds": 60, "model": "" }
+  "watchdog": { "enabled": false, "intervalSeconds": 60, "model": "" },
+  "warpPool": { "minParkSecondsToReplace": 600, "minUsableExits": 1, "maxReplacesPerTick": 2 }
 }
 ```
 
