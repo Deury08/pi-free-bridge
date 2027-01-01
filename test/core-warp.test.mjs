@@ -855,3 +855,13 @@ test("T6: runWarpChildProcess kills SIGTERM then bounded SIGKILL on timeout and 
 	assert.deepEqual(aborting.killed, ["SIGTERM"], "a child that dies on SIGTERM is not sent SIGKILL");
 });
 
+test("T5: warpCommandLineMatches checks the binary and config path, and unknown stays unknown", () => {
+	const bin = "/home/u/warp/warp-minimal";
+	const config = "/home/u/warp/config.json";
+	assert.equal(warp.warpCommandLineMatches([bin, "-config", config], { bin, configPath: config }), true);
+	assert.equal(warp.warpCommandLineMatches([bin], { bin, configPath: config }), false, "a missing config flag does not prove our config");
+	assert.equal(warp.warpCommandLineMatches(["/usr/bin/other"], { bin, configPath: config }), false);
+	assert.equal(warp.warpCommandLineMatches([bin, "-config", "/tmp/other.json"], { bin, configPath: config }), false);
+	assert.equal(warp.warpCommandLineMatches(undefined, { bin, configPath: config }), undefined);
+});
+

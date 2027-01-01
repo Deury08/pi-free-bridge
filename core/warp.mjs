@@ -43,6 +43,8 @@ import {
 	writeBridgeConfig,
 } from "./relay.mjs";
 
+export { warpConfigPath };
+
 // ---------------------------------------------------------------------------
 // Manual rotation (relay S3)
 // ---------------------------------------------------------------------------
@@ -611,6 +613,98 @@ function runWarpChild(command, args, options = {}) {
  *  even when it is not ours, because the refusal has to name what it left
  *  alone.
  *  @typedef {{ pid: number, exe?: string, ours: boolean }} WarpPortHolder */
+
+/** Split a command line into argv tokens, honouring single and double quotes. */
+function splitCommandLine(text) {
+	const argv = [];
+	let current = "";
+	let quote = null;
+	let has = false;
+	for (const ch of String(text ?? "")) {
+		if (quote) {
+			if (ch === quote) quote = null;
+			else current += ch;
+			has = true;
+			continue;
+		}
+		if (ch === '"' || ch === "'") {
+			quote = ch;
+			has = true;
+			continue;
+		}
+		if (/\s/.test(ch)) {
+			if (has) {
+				argv.push(current);
+				current = "";
+				has = false;
+			}
+			continue;
+		}
+		current += ch;
+		has = true;
+	}
+	if (has) argv.push(current);
+	return argv;
+}
+
+/** T5: does this command line name the proxy binary and config path we own? An
+ *  unreadable command line is unknown (`undefined`), never a mismatch.
+ *  @param {string[] | string | undefined | null} commandLine
+ *  @param {{ bin?: string, configPath?: string }} [expected]
+ *  @returns {boolean | undefined} */
+export function warpCommandLineMatches(commandLine, expected = {}) {
+	if (commandLine === undefined || commandLine === null) return undefined;
+	const argv = Array.isArray(commandLine)
+		? commandLine.map((part) => String(part))
+		: splitCommandLine(commandLine);
+	if (argv.length === 0) return false;
+	if (expected.bin && !isInstalledWarpBinary(argv[0], expected.bin)) return false;
+	if (expected.configPath) {
+		let seenConfig = false;
+		for (let i = 1; i < argv.length; i++) {
+			const arg = argv[i];
+			if (arg === "-config" || arg === "--config" || arg.startsWith("-config=") || arg.startsWith("--config=")) {
+				seenConfig = true;
+				const value = arg.includes("=") ? arg.slice(arg.indexOf("=") + 1) : argv[i + 1];
+				if (!value || !isInstalledWarpBinary(value, expected.configPath)) return false;
+			}
+		}
+		if (!seenConfig) return false;
+	}
+	return true;
+}
+
+/** T5: read a pid's command line without blocking the event loop. Only Linux's
+ *  `/proc` and Windows via the async runner are read; elsewhere it is unknown. */
+async function warpCommandLineOf(pid) {
+	if (process.platform === "linux") {
+		try {
+			return readFileSync(`/proc/${pid}/cmdline`, "utf-8")
+				.split("\0")
+				.filter((part) => part.length > 0);
+		} catch {
+			return undefined;
+		}
+	}
+	if (process.platform === "win32") {
+		try {
+			const result = await runWarpChild(
+				"powershell",
+				[
+					"-NoProfile",
+					"-Command",
+					`(Get-CimInstance Win32_Process -Filter \"ProcessId = ${Number(pid)}\" -ErrorAction SilentlyContinue).CommandLine`,
+				],
+				{ timeoutMs: 4000 },
+			);
+			const text = result.stdout.trim();
+			return text ? splitCommandLine(text) : undefined;
+		} catch {
+			return undefined;
+		}
+	}
+	return undefined;
+}
 
 /** D11 + S31: stop the proxy, and refuse to guess.
  *
