@@ -51,6 +51,18 @@ region below was measured with `git diff -U0`, not guessed.
 
 Measured overlap: **none**. Different zones, hundreds of lines apart.
 
+**Watchdog exception (2026-12-13):** the opt-in exit watchdog (`odd/tasks/watchdog.md`)
+adds regions to both shared files and to two single-owner files, done in the
+`/home/polanco/Proyectos/pi-free-bridge` worktree on `master`:
+
+| File | Region added |
+| --- | --- |
+| `relay.mjs` | the `watchdog` config block after `refreshWarpMaxExits` (`normalizeWatchdog`, `readFileWatchdog`, `refreshWatchdog`, `watchdogTick`, probe helpers); `refreshWatchdog(config)` in `handle()`; the `watchdog` timer next to the local-park timer in `startServer()`; `watchdog` in `panelDeps()` `loadState`/`setWatchdog` (panel region); `resetWatchdogStateForTests()` in `resetWarpStateForTests` |
+| `core/menu.mjs` | `set-watchdog` in `ACTION_IDS`, `menuActions()` and the WARP sector; `storedWatchdog`, `applyWatchdog` |
+| `core/panel.mjs` | watchdog block in the settings section, `POST /panel/watchdog` route, live rendering |
+| `index.ts` | `MENU_ITEMS` item `Watchdog: on / off` (`MENU_WATCHDOG = 10`), WARP sector entry, label + `promptWatchdogToggle` dispatch |
+| `test/watchdog.test.mjs` | new file |
+
 ### `core/relay.mjs`
 
 | Region | Owner |

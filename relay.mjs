@@ -888,6 +888,121 @@ function refreshWarpMaxExits(config) {
 	config.warpMaxExits = readFileWarpMaxExits(config.warpConfigPath);
 }
 
+/* ---- watchdog (opt-in exit probing) -------------------------------------
+ *
+ * One opt-in timer: every `intervalSeconds` it sends one minimal, gate-shaped
+ * request through every usable exit. A 429 on an exit parks that exit for the
+ * configured model (the same per-model ledger entry a live request writes)
+ * and, when the proxy declares the hot-exit contract, retires it and asks for a
+ * fresh one. It never counts as user traffic: it does not touch the ladder's
+ * counters, the request trace or the preferred exit. */
+
+export const WATCHDOG_DEFAULT_INTERVAL_SECONDS = 60;
+export const WATCHDOG_MIN_INTERVAL_SECONDS = 1;
+export const WATCHDOG_MAX_INTERVAL_SECONDS = 86400;
+
+/** Pure: the `watchdog` config value in its three shapes (absent/`false`,
+ *  `true`, or `{enabled, intervalSeconds, model}`). An unknown shape reads as
+ *  "off" with the default interval, so a typo cannot start a probe loop. */
+export function normalizeWatchdog(value) {
+	const off = { enabled: false, intervalSeconds: WATCHDOG_DEFAULT_INTERVAL_SECONDS, model: "" };
+	if (value === true) return { ...off, enabled: true };
+	if (!value || typeof value !== "object" || Array.isArray(value)) return off;
+	const raw = Number(value.intervalSeconds);
+	const intervalSeconds =
+		Number.isFinite(raw) && raw >= WATCHDOG_MIN_INTERVAL_SECONDS
+			? Math.min(Math.floor(raw), WATCHDOG_MAX_INTERVAL_SECONDS)
+			: WATCHDOG_DEFAULT_INTERVAL_SECONDS;
+	return {
+		enabled: value.enabled === true,
+		intervalSeconds,
+		model: typeof value.model === "string" ? value.model.trim() : "",
+	};
+}
+
+/** The `watchdog` key of the bridge config file, or undefined on any
+ *  missing/foreign/malformed file so the caller keeps the last known state.
+ *  Never throws. */
+export function readFileWatchdog(path) {
+	try {
+		const raw = readFileSync(path, "utf8");
+		const parsed = JSON.parse(raw.startsWith("\uFEFF") ? raw.slice(1) : raw);
+		return normalizeWatchdog(parsed && typeof parsed === "object" ? parsed.watchdog : undefined);
+	} catch {
+		return undefined;
+	}
+}
+
+/** Hot reload, same one-read-per-request cost as the other switches. */
+function refreshWatchdog(config) {
+	if (!config.watchdogConfigPath) return;
+	const file = readFileWatchdog(config.watchdogConfigPath);
+	if (file) config.watchdog = file;
+}
+
+function freshWatchdogState() {
+	return {
+		running: false,
+		lastTickAt: undefined,
+		lastTickDurationMs: undefined,
+		probes: 0,
+		parks: 0,
+		lastError: undefined,
+		exits: {},
+		lastHotExit: undefined,
+	};
+}
+let watchdogState = freshWatchdogState();
+
+/** Test-only: the live watchdog state (a shallow copy of the counters). */
+export function watchdogStateForTests() {
+	return { ...watchdogState, exits: { ...watchdogState.exits } };
+}
+
+/** Test-only: forget every watchdog counter (the module lives across tests). */
+export function resetWatchdogStateForTests() {
+	watchdogState = freshWatchdogState();
+}
+
+/** Pure: the body of a watchdog probe. It carries exactly what the gate reads
+ *  (`<env>`, the `read` tool, `tool_choice`, `stream:true`) and asks for one
+ *  token, so a healthy exit spends the least a request can spend. */
+export function watchdogProbeBody(model, cwd) {
+	const messages = ensureEnvBlock([{ role: "user", content: "ping" }], cwd);
+	return JSON.stringify(
+		ensureGateTools({
+			model,
+			stream: true,
+			max_tokens: 1,
+			messages,
+		}),
+	);
+}
+
+/** One probe through one exit's credential. Returns the status the exit
+ *  answered and whether the exit was parked; never throws. */
+async function probeWarpExit(config, exit, model, now = Date.now()) {
+	let response;
+	try {
+		response = await egressFetch(
+			config,
+			"/chat/completions",
+			{ body: watchdogProbeBody(model, config.cwd), proxyUrl: proxyUrlWithExit(config.warpProxy, exit.id) },
+			"warp",
+		);
+	} catch (err) {
+		return { status: 0, error: String(err?.message ?? err), parked: false };
+	}
+	try {
+		await response.body?.cancel?.();
+	} catch {}
+	if (response.status === 429) {
+		parkWarpExitOn429(config, exit, response, model, now);
+		return { status: 429, parked: true };
+	}
+	return { status: response.status, parked: false };
+}
+
 export { refreshWireMode };
 
 /* relay-warp-auto-recycle (user-approved): the opencode free gate counts quota
@@ -3455,6 +3570,7 @@ export function resetWarpStateForTests() {
 	lastLadder = undefined;
 	tokenSaverStats = { blocksCompacted: 0, bytesBefore: 0, bytesAfter: 0, bytesSaved: 0 };
 	lastRequestTrace = undefined;
+	resetWatchdogStateForTests();
 }
 
 /** Test-only: the state `/health` reports, without standing a server up. */
@@ -6288,6 +6404,8 @@ async function startServer() {
 		// file the relay re-reads per request below. Absent means today's rule.
 		warpExitMode: readFileWarpExitMode(process.env.RELAY_CONFIG_PATH || "") ?? DEFAULT_WARP_EXIT_MODE,
 		warpMaxExits: readFileWarpMaxExits(process.env.RELAY_CONFIG_PATH || ""),
+		watchdog: readFileWatchdog(process.env.RELAY_CONFIG_PATH || "") ?? normalizeWatchdog(undefined),
+		watchdogConfigPath: process.env.RELAY_CONFIG_PATH || "",
 		warpConfigPath: process.env.RELAY_CONFIG_PATH || "",
 		wireConfigPath: process.env.RELAY_CONFIG_PATH || "",
 		wireModeSource: normalizeWireMode(process.env.RELAY_WIRE_MODE) ? "env" : "config",
@@ -6295,6 +6413,7 @@ async function startServer() {
 		warpHealthPath: process.env.RELAY_WARP_HEALTH_PATH || WARP_HEALTH_PATH_DEFAULT,
 		tokenSaver: process.env.RELAY_TOKEN_SAVER !== "0",
 	};
+
 
 	const server = createServer((req, res) => {
 		void handle(req, res, config).catch((err) => {
