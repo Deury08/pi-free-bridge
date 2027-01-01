@@ -6058,6 +6058,39 @@ test("quotaEgressKey: ::ffff:, zone-id and bracket spellings share one key (T4)"
 });
 
 
+test("freshExitRejection: same IP, burnt /64, and unknown is never a rejection (T2)", () => {
+	const now = 1_000_000;
+	const ledger = {
+		version: 1,
+		egresses: {
+			"2001:db8:1:2::1": {
+				prefix64: "2001:0db8:0001:0002::/64",
+				parked_until: now + 60_000,
+			},
+		},
+	};
+	assert.equal(
+		relayApi.freshExitRejection({ previousIp: "203.0.113.7", freshIp: "::ffff:203.0.113.7", ledger, now }),
+		"same_ip",
+		"the same address in another spelling is the same exit IP",
+	);
+	assert.equal(
+		relayApi.freshExitRejection({ previousIp: "203.0.113.7", freshIp: "2001:db8:1:2::99", ledger, now }),
+		"prefix_burned",
+		"a fresh exit inside a parked /64 is still burnt",
+	);
+	assert.equal(
+		relayApi.freshExitRejection({ previousIp: "203.0.113.7", freshIp: "198.51.100.9", ledger, now }),
+		undefined,
+		"a clean fresh address is the point of rotating",
+	);
+	assert.equal(
+		relayApi.freshExitRejection({ previousIp: "203.0.113.7", freshIp: undefined, ledger, now }),
+		undefined,
+		"an unknown fresh address proves nothing",
+	);
+});
+
 test("quotaPrefix64: the /64 is derived from the address, never asked of the proxy (S5)", () => {
 	assert.equal(quotaPrefix64(V6_A), "2001:0db8:0001:0002::/64");
 	assert.equal(quotaPrefix64("2001:DB8::1"), "2001:0db8:0000:0000::/64", "the padded form is the normalised one");
@@ -10342,20 +10375,18 @@ test("refill loop: an unburned egress is what makes the next attempt happen (S4,
 			reserveMs: 0,
 			estimateMs: 1_000,
 		});
-		let reads = 0;
 		const state = {
 			recycles: 0,
 			onRecycle: () => {
 				time.now += 1_000;
 			},
 			// The first pool after a round is still parked end to end; the second one
-			// publishes an address the ledger never saw.
-			detail: () => {
-				reads += 1;
-				return reads < 2
+			// publishes an address the ledger never saw. Keyed by rounds paid, not by
+			// reads: the rotation also reads /exits to confirm the fresh egress (T2).
+			detail: () =>
+				state.recycles < 2
 					? [freshExit(POOL_A), freshExit(POOL_B)]
-					: [freshExit(POOL_A), freshExit(POOL_B), freshExit(POOL_C)];
-			},
+					: [freshExit(POOL_A), freshExit(POOL_B), freshExit(POOL_C)],
 			health: () => rotatingPool(state.recycles),
 			upstream: (call) =>
 				call.proxy === credit("warp-c")
@@ -10437,7 +10468,7 @@ test("refill loop: with no live park in the ledger the ladder is exactly today's
 
 	assert.deepEqual(withClock, withoutClock, "the clock alone changes nothing: the ledger's evidence does");
 	assert.equal(withoutClock.recycles, 1, "one rotation, as before");
-	assert.equal(withoutClock.exitsReads, 0, "the room-filling pool is never re-read");
+	assert.equal(withoutClock.exitsReads, 2, "the rotation confirms the egress before and after: two reads");
 	assert.deepEqual(withoutClock.proxies, [POOL_PROXY], "the resend leaves unnamed, on the proxy's own choice");
 	assert.equal(withoutClock.status, 429, "the resend's refusal is the answer");
 	assert.equal(withoutClock.body, GATE_429_BODY);
@@ -10531,8 +10562,8 @@ test("forward: with no live park in the ledger a 429 ends the ladder exactly as 
 		assert.deepEqual(upstreamProxies(fake), [credit("warp-a"), credit("warp-b")], "round 1 spends each exit once");
 		assert.equal(
 			fake.calls.filter((call) => call.url === `${POOL_PROXY}/exits`).length,
-			1,
-			"the pool is read once: no round re-reads it when nothing was parked in advance",
+			2,
+			"one pool read plus the rotation's own pre-recycle egress read (T2)",
 		);
 		assert.equal(res.status, 429);
 		assert.equal(res.body(), bodies["warp-b"], "the last refusal of round 1 is what the client gets");

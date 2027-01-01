@@ -2866,6 +2866,37 @@ export function isEgressParked(ledger, ip, now = Date.now(), model) {
 	return typeof until === "number" && Number.isFinite(until) && until > now;
 }
 
+/** T2: a fresh exit id is not a fresh egress. The proxy can re-enroll into the
+ *  very address (or /64) that just burnt its day — the pool would look
+ *  replaced while the next request rides a burnt egress again. Unknown on the
+ *  fresh side is never a rejection; the proxy knows only connection health and
+ *  is never told about quota, the comparison happens here in the relay. */
+export function freshExitRejection({ previousIp, freshIp, ledger, now = Date.now() } = {}) {
+	const freshKey = quotaEgressKey(freshIp);
+	if (!freshKey) return undefined;
+	const previousKey = quotaEgressKey(previousIp);
+	if (previousKey && previousKey === freshKey) return "same_ip";
+	const prefix = quotaPrefix64(freshKey);
+	const egresses = ledger && ledger.egresses ? ledger.egresses : {};
+	const parked = (entry) => {
+		if (!entry) return false;
+		if (typeof entry.parked_until === "number" && entry.parked_until > now) return true;
+		const byModel = entry.parked_by_model;
+		return Boolean(
+			byModel &&
+				typeof byModel === "object" &&
+				Object.values(byModel).some((until) => typeof until === "number" && until > now),
+		);
+	};
+	if (parked(egresses[freshKey])) return "prefix_burned";
+	for (const [key, entry] of Object.entries(egresses)) {
+		if (!parked(entry)) continue;
+		if (quotaEgressKey(key) === freshKey) return "prefix_burned";
+		if (prefix && entry.prefix64 === prefix) return "prefix_burned";
+	}
+	return undefined;
+}
+
 /** Pure: the moment the nearest park ends, or 0 when nothing is parked. It is
  *  the one number that says how long waiting beats rotating (S9). */
 export function nearestQuotaReset(ledger, now = Date.now()) {
@@ -4199,6 +4230,45 @@ async function drainBeforeRotation(client, clock) {
  *  so a rotation asked for by a request is never allowed to hold that request
  *  past its own deadline. A caller with no clock (the background repair, the
  *  manual sweep) keeps the plain valve it always had. */
+/** T2/T3 wiring helpers: the egress addresses of the exits currently listed,
+ *  keyed by exit id. Reading `/exits` is the bridge's own ledger business — the
+ *  proxy is never told which addresses are burnt. */
+async function warpExitIpMap(config, now = Date.now()) {
+	const entries = await readWarpExitsDetail(config, now, { fresh: true });
+	const map = new Map();
+	for (const entry of Array.isArray(entries) ? entries : []) {
+		if (entry && entry.id) map.set(entry.id, quotaEgressKey(entry.ip));
+	}
+	return map;
+}
+
+/** T2/T3: after the pool confirms a replacement, read the fresh exit's egress
+ *  and compare it with the exit that left and with the parked ledger. Any side
+ *  unknown is not a rejection. Returns the facts the history record keeps. */
+async function judgeFreshEgress(config, { previousIps, freshExitId, beforeIds, now = Date.now() }) {
+	const afterEntries = await readWarpExitsDetail(config, now, { fresh: true });
+	const fresh =
+		Array.isArray(afterEntries) && freshExitId
+			? afterEntries.find((entry) => entry.id === freshExitId)
+			: undefined;
+	const freshIp = fresh ? quotaEgressKey(fresh.ip) : undefined;
+	const afterIds = Array.isArray(afterEntries)
+		? new Set(afterEntries.map((entry) => entry && entry.id).filter(Boolean))
+		: undefined;
+	const exitBefore = afterIds ? (beforeIds ?? []).find((id) => !afterIds.has(id)) : undefined;
+	const previousIp = exitBefore ? previousIps.get(exitBefore) : undefined;
+	let rejection = freshExitRejection({ previousIp, freshIp, ledger: quotaLedger, now });
+	if (!rejection && freshIp) {
+		for (const [id, ip] of previousIps) {
+			if (id !== freshExitId && ip === freshIp) {
+				rejection = "same_ip";
+				break;
+			}
+		}
+	}
+	return { rejection, exitBefore, previousIp, freshIp };
+}
+
 async function runWarpRotation(config, client, snapshot, clock) {
 	// A rotation already in flight belongs to another handler: a second POST
 	// would rotate the exit out from under that handler's in-flight resend and
@@ -4235,6 +4305,41 @@ async function runWarpRotation(config, client, snapshot, clock) {
 		// Snapshot BEFORE the POST: the exit list is the only observable proof
 		// that an exit was actually replaced.
 		const before = snapshot ?? (await readWarpSnapshot(config));
+		// T2/T3: the old egress addresses are read before the pool changes, so the
+		// fresh exit can be compared with the one that left.
+		const previousIps = await warpExitIpMap(config);
+		const finishRotation = async (info) => {
+			const judge = await judgeFreshEgress(config, {
+				previousIps,
+				freshExitId: info.freshExitId,
+				beforeIds: exitIds(before),
+			});
+			if (judge.rejection) {
+				logWarpEvent("rotate_rejected", {
+					reason: judge.rejection,
+					...(info.via ? { via: info.via } : {}),
+					...(judge.freshIp ? { ip_after: judge.freshIp } : {}),
+				});
+				return {
+					rotated: false,
+					accepted: true,
+					usable: info.usable,
+					reason: judge.rejection,
+					...(info.via ? { via: info.via } : {}),
+				};
+			}
+			logWarpEvent("rotate_ok", {
+				recycles: warpRecycles,
+				...(info.via ? { via: info.via } : {}),
+			});
+			return {
+				rotated: true,
+				accepted: true,
+				usable: info.usable,
+				...(info.freshExitId ? { newExit: info.freshExitId } : {}),
+				...(info.via ? { via: info.via } : {}),
+			};
+		};
 		// S1/S2: a parked exit is retired by name and replaced hot when the proxy
 		// declares both verbs; the healthy exits keep serving and no recycle POST
 		// is sent. A refusal before anything was retired falls back to the recycle.
@@ -4259,14 +4364,7 @@ async function runWarpRotation(config, client, snapshot, clock) {
 				requireUsableNew: true,
 			});
 			if (replaced.changed) {
-				logWarpEvent("rotate_ok", { recycles: warpRecycles, via: "hot_exit" });
-				return {
-					rotated: true,
-					accepted: true,
-					usable: replaced.usable,
-					newExit: replaced.newExit,
-					via: "hot_exit",
-				};
+				return await finishRotation({ freshExitId: replaced.newExit, usable: replaced.usable, via: "hot_exit" });
 			}
 			if (replaced.reason === "client_gone") {
 				logWarpEvent("rotate_abandoned", {
@@ -4306,8 +4404,11 @@ async function runWarpRotation(config, client, snapshot, clock) {
 				const state = healthFromSnapshot(current);
 				if (state && state.recycling) seenRecycling = true;
 				if (isRotationConfirmed(previous, state, seenRecycling)) {
-					logWarpEvent("rotate_ok", { recycles: warpRecycles });
-					return { rotated: true, accepted: true, usable };
+					const freshExitId =
+						current && Array.isArray(current.exits)
+							? current.exits.map((exit) => exit.id).find((id) => !exitIds(before).includes(id))
+							: undefined;
+					return await finishRotation({ freshExitId, usable });
 				}
 				await new Promise((resolve) => setTimeout(resolve, rotationPollMs));
 			}
@@ -4317,8 +4418,7 @@ async function runWarpRotation(config, client, snapshot, clock) {
 
 		const replaced = await waitForPoolReplacement(config, before, exitIds(before), client);
 		if (replaced.changed) {
-			logWarpEvent("rotate_ok", { recycles: warpRecycles });
-			return { rotated: true, accepted: true, usable: replaced.usable, newExit: replaced.newExit };
+			return await finishRotation({ freshExitId: replaced.newExit, usable: replaced.usable });
 		}
 		// The client left before the pool changed: nobody is left to answer, so
 		// nothing is resent. The rotation finishes in the proxy and the next request
