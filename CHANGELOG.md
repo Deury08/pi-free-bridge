@@ -4,6 +4,12 @@
 > `pi install` pulls this repository directly from `master`, so binary releases
 > were no longer needed). Content is verbatim from the GitHub release bodies.
 
+## 0.9.1
+
+- **Watchdog opt-in de salidas WARP**: apagado por defecto y configurable con la clave `watchdog` (`true` o `{ "enabled", "intervalSeconds", "model" }`; intervalo `1..86400` s, default 60). En cada tick sondea todas las salidas usables con una petición mínima, parquea por modelo la salida cuyo 429 es propio, publica su estado en el panel y puede retirar/reemplazar salidas parkeadas en caliente cuando el proxy declara `exit_control`. Se enciende y se pausa desde el panel, el menú de Pi y el de opencode.
+- **Reemplazo condicional de salidas parqueadas (`warpPool`)**: espera los parqueos cortos (`minParkSecondsToReplace`, default 600), respeta un piso de salidas usables (`minUsableExits`, default 1) y un tope de reemplazos por tick (`maxReplacesPerTick`, default 2); compartido por el watchdog y el tráfico real, editable en vivo desde el panel.
+- **Parqueo local atado a la IP pública**: el ledger guarda `local_ip`, revalida al arrancar y cada 5 minutos con un echo de IP, y levanta el parqueo local solo cuando la dirección cambió (confirmado con dos muestras para ignorar respuestas flapping). El watchdog verifica la IP local en modo `auto`, como máximo cada 5 minutos, y el panel muestra la última IP comprobada con su edad.
+
 ## 0.9.0
 
 - **El panel no sondea el proxy WARP cuando WARP está apagado**: con
