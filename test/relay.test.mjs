@@ -6049,6 +6049,14 @@ test("quotaEgressKey: anything that is not an address has no key", () => {
 		assert.equal(quotaEgressKey(value), undefined, `key for ${JSON.stringify(value)}`);
 	}
 });
+test("quotaEgressKey: ::ffff:, zone-id and bracket spellings share one key (T4)", () => {
+	assert.equal(quotaEgressKey("::ffff:203.0.113.7"), V4_A, "an IPv4-mapped literal keys as its IPv4 address");
+	assert.equal(quotaEgressKey("::FFFF:cb00:7107"), V4_A, "the hex spelling of the mapped address is the same key");
+	assert.equal(quotaEgressKey("fe80::1%eth0"), "fe80::1", "a zone id is not part of the address");
+	assert.equal(quotaEgressKey(`[${V6_A}%12]`), V6_A, "brackets and zone id together still key one address");
+	assert.equal(quotaPrefix64("::ffff:203.0.113.7"), V4_A, "the /64 of a mapped address follows its IPv4 key");
+});
+
 
 test("quotaPrefix64: the /64 is derived from the address, never asked of the proxy (S5)", () => {
 	assert.equal(quotaPrefix64(V6_A), "2001:0db8:0001:0002::/64");

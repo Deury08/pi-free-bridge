@@ -2619,12 +2619,27 @@ function formatIpv6(groups) {
  *  to one stable spelling; anything else — a hostname, a pool label, garbage —
  *  has no key, because a key nothing can match later is worse than no entry. */
 export function quotaEgressKey(ip) {
-	const text = typeof ip === "string" ? ip.trim().replace(/^\[|\]$/g, "").toLowerCase() : "";
+	// T4: the same address can arrive bracketed, with a zone id, in any case, or
+	// IPv4-mapped (`::ffff:a.b.c.d`, `::ffff:0a00:0001`). All spellings must land
+	// on one key or a burnt address hides behind another spelling of itself.
+	const text =
+		typeof ip === "string"
+			? ip
+					.trim()
+					.replace(/%[^%]*$/, "")
+					.trim()
+					.replace(/^\[|\]$/g, "")
+					.toLowerCase()
+			: "";
 	if (!text) return undefined;
 	const quads = ipv4Quads(text);
 	if (quads) return quads.join(".");
 	const groups = ipv6Groups(text);
-	return groups ? formatIpv6(groups) : undefined;
+	if (!groups) return undefined;
+	if (groups.slice(0, 5).every((group) => group === 0) && groups[5] === 0xffff) {
+		return [groups[6] >> 8, groups[6] & 0xff, groups[7] >> 8, groups[7] & 0xff].join(".");
+	}
+	return formatIpv6(groups);
 }
 
 /** Pure: the /64 an egress sits in, derived from its address (S5, S13). IPv4 has
