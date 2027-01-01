@@ -43,6 +43,8 @@ import {
 	writeBridgeConfig,
 } from "./relay.mjs";
 
+export { warpConfigPath };
+
 // ---------------------------------------------------------------------------
 // Manual rotation (relay S3)
 // ---------------------------------------------------------------------------
@@ -592,6 +594,11 @@ function runWarpChild(command, args, options = {}) {
  *  @property {(pid: number) => (string | undefined)} exeOf The executable behind
  *    a pid when the platform exposes it; undefined when it cannot be read, which
  *    is not the same as a mismatch.
+ *  @property {(pid: number) => (string[] | string | undefined | Promise<string[] | string | undefined>)} [cmdlineOf] T5:
+ *    the recorded pid's command line; undefined when it cannot be read, which is
+ *    unknown, never a mismatch.
+ *  @property {string} [configPath] T5: the only config path the proxy we own may
+ *    name on its command line.
  *  @property {(pid: number, signal: "SIGTERM" | "SIGKILL") => void} kill
  *  @property {(ms: number) => Promise<void>} sleep
  *  @property {number} [attempts]
@@ -611,6 +618,98 @@ function runWarpChild(command, args, options = {}) {
  *  even when it is not ours, because the refusal has to name what it left
  *  alone.
  *  @typedef {{ pid: number, exe?: string, ours: boolean }} WarpPortHolder */
+
+/** Split a command line into argv tokens, honouring single and double quotes. */
+function splitCommandLine(text) {
+	const argv = [];
+	let current = "";
+	let quote = null;
+	let has = false;
+	for (const ch of String(text ?? "")) {
+		if (quote) {
+			if (ch === quote) quote = null;
+			else current += ch;
+			has = true;
+			continue;
+		}
+		if (ch === '"' || ch === "'") {
+			quote = ch;
+			has = true;
+			continue;
+		}
+		if (/\s/.test(ch)) {
+			if (has) {
+				argv.push(current);
+				current = "";
+				has = false;
+			}
+			continue;
+		}
+		current += ch;
+		has = true;
+	}
+	if (has) argv.push(current);
+	return argv;
+}
+
+/** T5: does this command line name the proxy binary and config path we own? An
+ *  unreadable command line is unknown (`undefined`), never a mismatch.
+ *  @param {string[] | string | undefined | null} commandLine
+ *  @param {{ bin?: string, configPath?: string }} [expected]
+ *  @returns {boolean | undefined} */
+export function warpCommandLineMatches(commandLine, expected = {}) {
+	if (commandLine === undefined || commandLine === null) return undefined;
+	const argv = Array.isArray(commandLine)
+		? commandLine.map((part) => String(part))
+		: splitCommandLine(commandLine);
+	if (argv.length === 0) return false;
+	if (expected.bin && !isInstalledWarpBinary(argv[0], expected.bin)) return false;
+	if (expected.configPath) {
+		let seenConfig = false;
+		for (let i = 1; i < argv.length; i++) {
+			const arg = argv[i];
+			if (arg === "-config" || arg === "--config" || arg.startsWith("-config=") || arg.startsWith("--config=")) {
+				seenConfig = true;
+				const value = arg.includes("=") ? arg.slice(arg.indexOf("=") + 1) : argv[i + 1];
+				if (!value || !isInstalledWarpBinary(value, expected.configPath)) return false;
+			}
+		}
+		if (!seenConfig) return false;
+	}
+	return true;
+}
+
+/** T5: read a pid's command line without blocking the event loop. Only Linux's
+ *  `/proc` and Windows via the async runner are read; elsewhere it is unknown. */
+async function warpCommandLineOf(pid) {
+	if (process.platform === "linux") {
+		try {
+			return readFileSync(`/proc/${pid}/cmdline`, "utf-8")
+				.split("\0")
+				.filter((part) => part.length > 0);
+		} catch {
+			return undefined;
+		}
+	}
+	if (process.platform === "win32") {
+		try {
+			const result = await runWarpChild(
+				"powershell",
+				[
+					"-NoProfile",
+					"-Command",
+					`(Get-CimInstance Win32_Process -Filter \"ProcessId = ${Number(pid)}\" -ErrorAction SilentlyContinue).CommandLine`,
+				],
+				{ timeoutMs: 4000 },
+			);
+			const text = result.stdout.trim();
+			return text ? splitCommandLine(text) : undefined;
+		} catch {
+			return undefined;
+		}
+	}
+	return undefined;
+}
 
 /** D11 + S31: stop the proxy, and refuse to guess.
  *
@@ -700,7 +799,7 @@ export async function stopWarpProxy(deps) {
 		const targets = [holder.pid];
 		let others;
 		try {
-			others = deps.ours?.();
+			others = await deps.ours?.();
 		} catch {
 			others = undefined;
 		}
@@ -735,7 +834,18 @@ export async function stopWarpProxy(deps) {
 	} catch {
 		exe = undefined;
 	}
-	if (exe && record.bin && exe !== record.bin) return "refused";
+	if (exe && record.bin && !isInstalledWarpBinary(exe, record.bin)) return "refused";
+	let commandLine;
+	try {
+		commandLine = await deps.cmdlineOf?.(record.pid);
+	} catch {
+		commandLine = undefined;
+	}
+	const expectedBin = record.bin || warpInstallPath();
+	const expectedConfig = deps.configPath ?? warpConfigPath();
+	if (warpCommandLineMatches(commandLine, { bin: expectedBin, configPath: expectedConfig }) === false) {
+		return "refused";
+	}
 
 	for (const signal of ["SIGTERM", "SIGKILL"]) {
 		try {
@@ -764,8 +874,8 @@ export async function stopWarpProxy(deps) {
  *  own `/proc/<pid>/exe` links; Windows asks PowerShell for each process's image
  *  path. A lookup that cannot run answers undefined, and then the caller falls
  *  back to the record instead of killing by name.
- *  @returns {number[] | undefined} */
-function warpProcessesUnderInstall(installed) {
+ *  @returns {Promise<number[] | undefined>} */
+async function warpProcessesUnderInstall(installed) {
 	if (process.platform === "linux") {
 		let entries;
 		try {
@@ -783,15 +893,16 @@ function warpProcessesUnderInstall(installed) {
 	}
 	if (process.platform === "win32") {
 		try {
-			const out = execFileSync(
+			const result = await runWarpChild(
 				"powershell",
 				[
 					"-NoProfile",
 					"-Command",
 					'Get-Process -ErrorAction SilentlyContinue | ForEach-Object { "$($_.Id)\t$($_.Path)" }',
 				],
-				{ encoding: "utf-8", timeout: 5000, windowsHide: true },
+				{ timeoutMs: 5000 },
 			);
+			const out = result.stdout;
 			const pids = [];
 			for (const line of out.split(/\r?\n/)) {
 				const [rawPid, rawPath] = line.split("\t");
@@ -846,6 +957,8 @@ export async function stopWarpFromMenu(healthUrl, refuse) {
 		},
 		recorded: () => readWarpProcess(),
 		exeOf: exeBehindPid,
+		cmdlineOf: warpCommandLineOf,
+		configPath: warpConfigPath(),
 		kill: (pid, signal) => process.kill(pid, signal),
 		sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
 		// S31: the port decides who is evicted and the executable decides whether
