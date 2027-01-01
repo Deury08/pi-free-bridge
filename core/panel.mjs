@@ -544,6 +544,10 @@ export function renderPanel(state = {}) {
 	const toasts = document.getElementById("toasts");
 	let chosen = null;
 	let chosenExit = null;
+	const MODES = ["off", "auto", "on"];
+	const EXIT_MODES = ["default", "fifo", "parallel"];
+	const modeHintDefault = document.getElementById("mode-hint")?.textContent ?? "";
+	const exitHintDefault = document.getElementById("exit-hint")?.textContent ?? "";
 
 	function announce(text) {
 		announcer.textContent = text;
@@ -571,6 +575,7 @@ export function renderPanel(state = {}) {
 	function showToast(result) {
 		const toast = document.createElement("div");
 		toast.className = "toast " + (result.ok ? "ok" : "bad");
+		toast.setAttribute("role", result.ok ? "status" : "alert");
 		const title = document.createElement("b");
 		title.textContent = result.title ?? (result.ok ? "Listo" : "Falló");
 		toast.appendChild(title);
@@ -581,7 +586,32 @@ export function renderPanel(state = {}) {
 			toast.appendChild(body);
 		}
 		toasts.appendChild(toast);
-		setTimeout(() => toast.remove(), 4500);
+		setTimeout(() => toast.remove(), result.ok ? 4500 : 8000);
+	}
+
+	function setBusy(button, busy, label) {
+		if (!button) return;
+		if (busy) {
+			if (button.disabled) return;
+			button.dataset.idleLabel = button.textContent;
+			button.disabled = true;
+			button.setAttribute("aria-busy", "true");
+			if (label) button.textContent = label;
+			return;
+		}
+		button.disabled = false;
+		button.removeAttribute("aria-busy");
+		if (button.dataset.idleLabel) {
+			button.textContent = button.dataset.idleLabel;
+			delete button.dataset.idleLabel;
+		}
+	}
+
+	function setHtml(host, html) {
+		if (!host) return;
+		if (host.dataset.lastHtml === html) return;
+		host.dataset.lastHtml = html;
+		host.innerHTML = html;
 	}
 
 	function setVal(id, text, tone) {
@@ -602,56 +632,137 @@ export function renderPanel(state = {}) {
 	}
 
 	async function post(path, body) {
-		const res = await fetch(path, {
-			method: "POST",
-			headers: { "content-type": "application/json" },
-			body: JSON.stringify(body ?? {}),
-		});
-		return res.json().catch(() => ({ ok: false, title: "Respuesta ilegible", lines: ["El relay no respondió JSON."] }));
+		try {
+			const res = await fetch(path, {
+				method: "POST",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify(body ?? {}),
+			});
+			let data = null;
+			try {
+				data = await res.json();
+			} catch {
+				data = null;
+			}
+			if (!data || typeof data !== "object") {
+				return { ok: false, title: "Respuesta ilegible (HTTP " + res.status + ")", lines: ["El relay no respondió JSON."] };
+			}
+			if (!res.ok && data.ok !== false) {
+				return { ok: false, title: data.title ?? "Error HTTP " + res.status, lines: Array.isArray(data.lines) ? data.lines : [] };
+			}
+			return data;
+		} catch (error) {
+			return { ok: false, title: "No se pudo contactar al relay", lines: [String(error?.message ?? error)] };
+		}
+	}
+
+	function renderTable(caption, headers, rowsHtml) {
+		const head = headers
+			.map((header) => "<th scope='col'" + (header.right ? " class='r'" : "") + ">" + esc(header.label) + "</th>")
+			.join("");
+		return (
+			"<table><caption class='sr-only'>" +
+			esc(caption) +
+			"</caption><thead><tr>" +
+			head +
+			"</tr></thead><tbody>" +
+			rowsHtml +
+			"</tbody></table>"
+		);
 	}
 
 	function renderExits(rows) {
 		const host = document.getElementById("exits-body");
 		if (!host) return;
 		if (!Array.isArray(rows) || rows.length === 0) {
-			host.innerHTML = '<p class="hint">sin datos</p>';
+			setHtml(host, '<p class="hint">sin datos</p>');
 			return;
 		}
-		let html = "<table><thead><tr><th>salida</th><th>estado</th><th>ip</th><th>usable</th><th>parqueada</th></tr></thead><tbody>";
+		let bodyHtml = "";
 		for (const entry of rows) {
 			const parks = Array.isArray(entry && entry.parkedByModel) ? entry.parkedByModel : [];
 			const parkedText = Number((entry && entry.parkedForMs) ?? 0) > 0 ? "sí · " + winText(entry.parkedForMs) : "no";
 			const modelText = parks.length > 0 ? " (" + parks.map((m) => m.model + " " + winText(m.remainingMs)).join(" · ") + ")" : "";
-			html += "<tr><td>" + esc(entry && entry.id) + "</td><td>" + esc(entry && entry.state) + "</td><td>" + esc(entry && entry.ip) + "</td><td>" + (entry && entry.usable ? "sí" : "no") + "</td><td>" + esc(parkedText + modelText) + "</td></tr>";
+			bodyHtml += "<tr><td>" + esc(entry && entry.id) + "</td><td>" + esc(entry && entry.state) + "</td><td>" + esc(entry && entry.ip) + "</td><td>" + (entry && entry.usable ? "sí" : "no") + "</td><td>" + esc(parkedText + modelText) + "</td></tr>";
 		}
-		host.innerHTML = html + "</tbody></table>";
+		setHtml(
+			host,
+			renderTable(
+				"Salidas WARP y su estado",
+				[
+					{ label: "salida" },
+					{ label: "estado" },
+					{ label: "ip" },
+					{ label: "usable" },
+					{ label: "parqueada" },
+				],
+				bodyHtml,
+			),
+		);
 	}
 
 	function renderParked(rows) {
 		const host = document.getElementById("parked-body");
 		if (!host) return;
 		if (!Array.isArray(rows)) {
-			host.innerHTML = '<p class="hint">sin datos</p>';
+			setHtml(host, '<p class="hint">sin datos</p>');
 			return;
 		}
 		if (rows.length === 0) {
-			host.innerHTML = '<p class="hint">nada parqueado</p>';
+			setHtml(host, '<p class="hint">nada parqueado</p>');
 			return;
 		}
-		let html = "<table><thead><tr><th>egress</th><th>motivo</th><th>hits</th><th>ventana</th><th>por modelo</th></tr></thead><tbody>";
+		let bodyHtml = "";
 		for (const entry of rows) {
 			const perModel = Array.isArray(entry && entry.models) ? entry.models : [];
 			const modelText = perModel.length > 0 ? perModel.map((m) => m.model + " (" + winText(m.remainingMs) + ")").join(" · ") : "—";
-			html += "<tr><td>" + esc(entry && entry.egress) + "</td><td>" + esc(entry && entry.reason) + "</td><td class='r'>" + esc(entry && entry.hits) + "</td><td class='r'>" + esc(winText(entry && entry.remainingMs)) + "</td><td>" + esc(modelText) + "</td></tr>";
+			bodyHtml += "<tr><td>" + esc(entry && entry.egress) + "</td><td>" + esc(entry && entry.reason) + "</td><td class='r'>" + esc(entry && entry.hits) + "</td><td class='r'>" + esc(winText(entry && entry.remainingMs)) + "</td><td>" + esc(modelText) + "</td></tr>";
 		}
-		host.innerHTML = html + "</tbody></table>";
+		setHtml(
+			host,
+			renderTable(
+				"Egress parkeados por cuota",
+				[
+					{ label: "egress" },
+					{ label: "motivo" },
+					{ label: "hits", right: true },
+					{ label: "ventana", right: true },
+					{ label: "por modelo" },
+				],
+				bodyHtml,
+			),
+		);
+	}
+
+	function renderWatchdogExits(entries) {
+		const host = document.getElementById("watchdog-exits");
+		if (!host) return;
+		const list = entries && typeof entries === "object" ? Object.entries(entries) : [];
+		const bodyHtml =
+			list.length === 0
+				? "<tr><td colspan='2' class='hint'>Sin sondas todavía.</td></tr>"
+				: list
+						.map(
+							([id, entry]) =>
+								"<tr><td>" +
+								esc(id) +
+								"</td><td>" +
+								esc(String(entry?.status ?? "—")) +
+								(entry?.parked ? " · parqueada" : "") +
+								"</td></tr>",
+						)
+						.join("");
+		setHtml(
+			host,
+			renderTable("Último sondeo por salida WARP", [{ label: "salida" }, { label: "último sondeo" }], bodyHtml),
+		);
 	}
 
 	function renderEgressNow(now) {
 		const host = document.getElementById("egress-now-body");
 		if (!host) return;
 		if (!now) {
-			host.innerHTML = '<p class="hint">sin datos</p>';
+			setHtml(host, '<p class="hint">sin datos</p>');
 			return;
 		}
 		const checkedAt = Number(now.ipCheckedAt);
@@ -664,7 +775,7 @@ export function renderPanel(state = {}) {
 			const tone = row[0] === "estado" ? (now.parked ? "warn" : "ok") : "";
 			html += "<dt>" + esc(row[0]) + "</dt><dd" + (tone ? " class='" + tone + "'" : "") + ">" + esc(row[1]) + "</dd>";
 		}
-		host.innerHTML = html + "</dl>";
+		setHtml(host, html + "</dl>");
 	}
 
 	function renderLive(state) {
@@ -675,11 +786,12 @@ export function renderPanel(state = {}) {
 		const gate = relay.gate429 ?? null;
 		const parked = Number(relay.localParkedForMs ?? 0);
 		const exits = Number(warp.exitsUsable ?? 0);
+		const mode = MODES.includes(warp.mode) ? warp.mode : "off";
 		const settings = state.settings && typeof state.settings === "object" ? state.settings : null;
 		beat();
 		setVal("i-relay", (relay.port ?? "—") + " " + (relay.ok ? "up" : "caído"), relay.ok ? "ok" : "bad");
 		setVal("i-warp", (warp.port ?? "—") + " · " + exits + " " + (exits === 1 ? "exit" : "exits"), exits > 0 ? "ok" : "bad");
-		setVal("i-mode", ["off", "auto", "on"].includes(warp.mode) ? warp.mode : "off", "");
+		setVal("i-mode", mode, "");
 		setVal("i-egress", gate ? "parkeado " + winText(parked) : "libre", gate ? "warn" : "ok");
 		setVal("i-models", String(models.length || "—"), "");
 		setVal("i-429", String(Number(warp.terminal429s ?? 0)) + " terminal" + (Number(warp.terminal429s ?? 0) === 1 ? "" : "es"), Number(warp.terminal429s ?? 0) > 0 ? "bad" : "ok");
@@ -687,6 +799,11 @@ export function renderPanel(state = {}) {
 		if (localFill) {
 			localFill.className = "fill " + (gate ? "bad" : "ok");
 			localFill.style.width = gate ? "2%" : "100%";
+		}
+		const localTrack = document.getElementById("gauge-local-track");
+		if (localTrack) {
+			localTrack.setAttribute("aria-valuenow", gate ? "0" : "100");
+			localTrack.setAttribute("aria-valuetext", gate ? "parkeada" : "disponible");
 		}
 		const localState = document.getElementById("gauge-local-state");
 		if (localState) {
@@ -698,6 +815,11 @@ export function renderPanel(state = {}) {
 			warpFill.className = "fill " + (exits > 0 ? "ok" : "bad");
 			warpFill.style.width = exits > 0 ? "100%" : "2%";
 		}
+		const warpTrack = document.getElementById("gauge-warp-track");
+		if (warpTrack) {
+			warpTrack.setAttribute("aria-valuenow", exits > 0 ? "100" : "0");
+			warpTrack.setAttribute("aria-valuetext", exits + " " + (exits === 1 ? "exit usable" : "exits usables"));
+		}
 		const warpState = document.getElementById("gauge-warp-state");
 		if (warpState) warpState.textContent = String(exits);
 		const setText = (id, text, tone) => {
@@ -706,11 +828,13 @@ export function renderPanel(state = {}) {
 			el.textContent = text;
 			if (tone) el.className = tone;
 		};
-		setText("m-mode", ["off", "auto", "on"].includes(warp.mode) ? warp.mode : "off");
+		setText("m-mode", mode);
 		setText("m-origin", warp.modeSource ?? "—");
 		setText("m-recycled", String(warp.recycles ?? 0));
 		setText("m-cross", Number(warp.crossExitAttempts ?? 0) + " intentos");
 		setText("m-window", winText(parked), gate ? "warn" : "ok");
+		setText("m-version", relay.version ?? "—");
+		setText("m-moneda", warp.modeSource === "env" ? "fijada por entorno" : "desde config");
 		const gateHost = document.getElementById("gate-note");
 		if (gateHost) {
 			gateHost.className = gate ? "note" : "note calm";
@@ -728,19 +852,71 @@ export function renderPanel(state = {}) {
 		renderExits(state.exits);
 		renderParked(state.parked);
 		renderEgressNow(state.egress && state.egress.now ? state.egress.now : null);
-		if (settings && document.activeElement !== document.getElementById("max-exits")) {
-			const input = document.getElementById("max-exits");
-			if (input && Number.isInteger(settings.warpMaxExits)) input.value = String(settings.warpMaxExits);
+		const maxInput = document.getElementById("max-exits");
+		if (maxInput && document.activeElement !== maxInput) {
+			maxInput.value = settings && Number.isInteger(settings.warpMaxExits) ? String(settings.warpMaxExits) : "";
 		}
-		if (settings && document.activeElement !== document.getElementById("pool-size")) {
-			const input = document.getElementById("pool-size");
-			if (input && Number.isInteger(settings.warpPoolSize)) input.value = String(settings.warpPoolSize);
+		const maxHint = document.getElementById("max-exits-hint");
+		if (maxHint) {
+			maxHint.textContent =
+				settings && Number.isInteger(settings.warpMaxExits)
+					? "El relay usa hasta " + settings.warpMaxExits + " " + (settings.warpMaxExits === 1 ? "salida" : "salidas") + " del pool WARP."
+					: settings
+						? "El relay usa todas las salidas del pool (sin límite)."
+						: "sin datos";
+		}
+		const poolInput = document.getElementById("pool-size");
+		if (poolInput && document.activeElement !== poolInput) {
+			const value = settings && Number.isInteger(settings.warpPoolSize) && settings.warpPoolSize >= 1 ? settings.warpPoolSize : null;
+			poolInput.value = value === null ? "" : String(value);
+		}
+		const poolHint = document.getElementById("pool-size-hint");
+		if (poolHint) {
+			const value = settings && Number.isInteger(settings.warpPoolSize) && settings.warpPoolSize >= 1 ? settings.warpPoolSize : null;
+			const source = settings && settings.warpPoolSizeSource === "proxy" ? "proxy" : settings ? "config" : null;
+			poolHint.textContent =
+				value !== null
+					? "El proxy WARP trabaja con " + value + " " + (value === 1 ? "salida" : "salidas") + (source === "proxy" ? " (publicado por el proxy)" : " (configurado)") + ". Al aplicar se cambia el pool en caliente si el proxy lo permite; la config queda guardada para el próximo reinicio."
+					: "El proxy no publicó su tamaño de pool. Escribí un número para fijarlo; se aplica en caliente si el proxy lo permite o al reiniciar.";
 		}
 		if (settings && settings.warpPool && typeof settings.warpPool === "object") {
 			for (const [id, key] of [["pool-min-park", "minParkSecondsToReplace"], ["pool-min-usable", "minUsableExits"], ["pool-max-replaces", "maxReplacesPerTick"]]) {
 				const input = document.getElementById(id);
 				if (input && document.activeElement !== input && Number.isFinite(settings.warpPool[key])) input.value = String(settings.warpPool[key]);
 			}
+			const poolSummary = document.getElementById("pool-min-park-hint");
+			if (poolSummary) {
+				const park = settings.warpPool.minParkSecondsToReplace;
+				const usable = settings.warpPool.minUsableExits;
+				const replaces = settings.warpPool.maxReplacesPerTick;
+				poolSummary.textContent = Number.isFinite(park)
+					? "Hoy: reemplaza parqueos de más de " + park + " s; piso " + usable + "; tope " + replaces + " por tick."
+					: "Sin datos del relay.";
+			}
+		}
+		if (!chosen) {
+			document.querySelectorAll("[data-mode]").forEach((button) => {
+				button.setAttribute("aria-pressed", String(button.dataset.mode === mode));
+			});
+			const modeHint = document.getElementById("mode-hint");
+			if (modeHint) modeHint.textContent = modeHintDefault;
+		}
+		const exitModePublished = typeof warp.warpExitMode === "string" && warp.warpExitMode.trim() !== "";
+		const liveExitMode = EXIT_MODES.includes(warp.warpExitMode) ? warp.warpExitMode : null;
+		if (!chosenExit) {
+			document.querySelectorAll("[data-exit-mode]").forEach((button) => {
+				button.setAttribute("aria-pressed", String(button.dataset.exitMode === liveExitMode));
+			});
+			const exitHint = document.getElementById("exit-hint");
+			if (exitHint) exitHint.textContent = exitHintDefault;
+		}
+		const exitCurrent = document.getElementById("exit-current");
+		if (exitCurrent) {
+			exitCurrent.innerHTML = liveExitMode
+				? "Reparto actual: <b>" + esc(liveExitMode) + "</b>"
+				: exitModePublished
+					? "El relay publica «" + esc(warp.warpExitMode) + "», que este panel no reconoce; los válidos son " + esc(EXIT_MODES.join(", ")) + "."
+					: "El relay no está publicando el reparto de salidas: este panel no muestra un valor inventado.";
 		}
 		const wd = state.watchdog && typeof state.watchdog === "object" ? state.watchdog : null;
 		const wdToggle = document.getElementById("watchdog-toggle");
@@ -761,6 +937,7 @@ export function renderPanel(state = {}) {
 				(wd.lastTickAt ? new Date(wd.lastTickAt).toISOString() : "—") +
 				(wd.lastError ? " · error: " + wd.lastError : "");
 		}
+		if (wd) renderWatchdogExits(wd.exits);
 	}
 
 	async function refresh() {
@@ -778,26 +955,49 @@ export function renderPanel(state = {}) {
 		}
 	}
 
+	function resultText(result) {
+		return ((result.title ?? "") + " " + (result.lines ?? []).join(" ")).trim();
+	}
+
+	async function runAction(button, busyLabel, action) {
+		if (button?.disabled) return null;
+		setBusy(button, true, busyLabel);
+		try {
+			const result = await action();
+			announce(resultText(result));
+			showToast(result);
+			if (result?.ok) setTimeout(refresh, 400);
+			return result;
+		} finally {
+			setBusy(button, false);
+		}
+	}
+
 	document.querySelectorAll("[data-mode]").forEach((button) => {
 		button.addEventListener("click", () => {
 			chosen = button.dataset.mode;
 			document.querySelectorAll("[data-mode]").forEach((other) => {
 				other.setAttribute("aria-pressed", String(other === button));
 			});
-			document.getElementById("mode-hint").textContent =
-				chosen === "on"
-					? "on fuerza todo por WARP: si WARP falla, la llamada falla con 502."
-					: "Pulsá Aplicar para escribir " + chosen + " en la configuración.";
+			const hint = document.getElementById("mode-hint");
+			if (hint) {
+				hint.textContent =
+					chosen === "on"
+						? "on fuerza todo por WARP: si WARP falla, la llamada falla con 502."
+						: "Pulsá Aplicar para escribir " + chosen + " en la configuración.";
+			}
 		});
 	});
 
-	document.getElementById("apply").addEventListener("click", async () => {
-		if (!chosen) return announce("Elegí un modo primero.");
-		const result = await post("${PANEL_PATH}/mode", { mode: chosen });
-		announce((result.title ?? "") + " " + (result.lines ?? []).join(" "));
-		showToast(result);
-		if (result.ok) setTimeout(refresh, 400);
-	});
+	const applyButton = document.getElementById("apply");
+	if (applyButton) {
+		applyButton.addEventListener("click", async () => {
+			if (!chosen) return announce("Elegí un modo primero.");
+			const target = chosen;
+			const result = await runAction(applyButton, "Aplicando…", () => post("${PANEL_PATH}/mode", { mode: target }));
+			if (result?.ok) chosen = null;
+		});
+	}
 
 	document.querySelectorAll("[data-exit-mode]").forEach((button) => {
 		button.addEventListener("click", () => {
@@ -805,27 +1005,26 @@ export function renderPanel(state = {}) {
 			document.querySelectorAll("[data-exit-mode]").forEach((other) => {
 				other.setAttribute("aria-pressed", String(other === button));
 			});
-			document.getElementById("exit-hint").textContent =
-				"Pulsá Aplicar reparto para escribir " + chosenExit + " en la configuración.";
+			const hint = document.getElementById("exit-hint");
+			if (hint) hint.textContent = "Pulsá Aplicar reparto para escribir " + chosenExit + " en la configuración.";
 		});
 	});
 
-	document.getElementById("apply-exit").addEventListener("click", async () => {
-		if (!chosenExit) return announce("Elegí un reparto de salidas primero.");
-		const result = await post("${PANEL_PATH}/exit-mode", { mode: chosenExit });
-		announce((result.title ?? "") + " " + (result.lines ?? []).join(" "));
-		showToast(result);
-		if (result.ok) setTimeout(refresh, 400);
-	});
+	const applyExitButton = document.getElementById("apply-exit");
+	if (applyExitButton) {
+		applyExitButton.addEventListener("click", async () => {
+			if (!chosenExit) return announce("Elegí un reparto de salidas primero.");
+			const target = chosenExit;
+			const result = await runAction(applyExitButton, "Aplicando…", () => post("${PANEL_PATH}/exit-mode", { mode: target }));
+			if (result?.ok) chosenExit = null;
+		});
+	}
 
 	const maxButton = document.getElementById("apply-max-exits");
 	if (maxButton) {
 		maxButton.addEventListener("click", async () => {
 			const input = document.getElementById("max-exits");
-			const result = await post("${PANEL_PATH}/max-exits", { max: String(input?.value ?? "").trim() });
-			announce((result.title ?? "") + " " + (result.lines ?? []).join(" "));
-			showToast(result);
-			if (result.ok) setTimeout(refresh, 400);
+			await runAction(maxButton, "Aplicando…", () => post("${PANEL_PATH}/max-exits", { max: String(input?.value ?? "").trim() }));
 		});
 	}
 
@@ -833,10 +1032,7 @@ export function renderPanel(state = {}) {
 	if (poolButton) {
 		poolButton.addEventListener("click", async () => {
 			const input = document.getElementById("pool-size");
-			const result = await post("${PANEL_PATH}/pool-size", { size: String(input?.value ?? "").trim() });
-			announce((result.title ?? "") + " " + (result.lines ?? []).join(" "));
-			showToast(result);
-			if (result.ok) setTimeout(refresh, 400);
+			await runAction(poolButton, "Aplicando en caliente…", () => post("${PANEL_PATH}/pool-size", { size: String(input?.value ?? "").trim() }));
 		});
 	}
 
@@ -844,10 +1040,7 @@ export function renderPanel(state = {}) {
 	if (watchdogToggle) {
 		watchdogToggle.addEventListener("click", async () => {
 			const enabled = watchdogToggle.getAttribute("aria-pressed") !== "true";
-			const result = await post("${PANEL_PATH}/watchdog", { enabled });
-			announce((result.title ?? "") + " " + (result.lines ?? []).join(" "));
-			showToast(result);
-			if (result.ok) setTimeout(refresh, 400);
+			await runAction(watchdogToggle, enabled ? "Activando…" : "Desactivando…", () => post("${PANEL_PATH}/watchdog", { enabled }));
 		});
 	}
 
@@ -859,31 +1052,79 @@ export function renderPanel(state = {}) {
 				const raw = String(document.getElementById(id)?.value ?? "").trim();
 				if (raw !== "") payload[key] = Number(raw);
 			}
-			const result = await post("${PANEL_PATH}/warp-pool", payload);
-			announce((result.title ?? "") + " " + (result.lines ?? []).join(" "));
-			showToast(result);
-			if (result.ok) setTimeout(refresh, 400);
+			await runAction(warpPoolButton, "Aplicando…", () => post("${PANEL_PATH}/warp-pool", payload));
 		});
 	}
 
 	const recycle = document.getElementById("recycle");
-	let recycleArmed = false;
-	recycle.addEventListener("click", async () => {
-		if (!recycleArmed) {
-			recycleArmed = true;
-			recycle.textContent = "Confirmar reciclado";
-			return;
-		}
-		recycleArmed = false;
-		recycle.textContent = "Reciclar WARP";
-		const result = await post("${PANEL_PATH}/recycle", {});
-		announce((result.title ?? "") + " " + (result.lines ?? []).join(" "));
-		showToast(result);
-		if (result.ok) setTimeout(refresh, 400);
-	});
+	if (recycle) {
+		let recycleArmed = false;
+		let recycleTimer = null;
+		let recycleBusy = false;
+		const disarmRecycle = () => {
+			if (!recycleArmed) return false;
+			recycleArmed = false;
+			if (recycleTimer) {
+				clearTimeout(recycleTimer);
+				recycleTimer = null;
+			}
+			if (!recycleBusy) {
+				recycle.textContent = "Reciclar WARP";
+				recycle.removeAttribute("aria-label");
+			}
+			return true;
+		};
+		recycle.addEventListener("click", async () => {
+			if (recycleBusy) return;
+			if (!recycleArmed) {
+				recycleArmed = true;
+				recycle.textContent = "Confirmar reciclado";
+				recycle.setAttribute("aria-label", "Confirmar reciclado de WARP");
+				recycleTimer = setTimeout(disarmRecycle, 5000);
+				announce("Pulsá de nuevo para confirmar el reciclado de WARP.");
+				return;
+			}
+			recycleArmed = false;
+			if (recycleTimer) {
+				clearTimeout(recycleTimer);
+				recycleTimer = null;
+			}
+			recycleBusy = true;
+			recycle.disabled = true;
+			recycle.setAttribute("aria-busy", "true");
+			recycle.textContent = "Reciclando…";
+			try {
+				const result = await post("${PANEL_PATH}/recycle", {});
+				announce(resultText(result));
+				showToast(result);
+				if (result?.ok) setTimeout(refresh, 400);
+			} finally {
+				recycleBusy = false;
+				recycle.disabled = false;
+				recycle.removeAttribute("aria-busy");
+				recycle.textContent = "Reciclar WARP";
+				recycle.removeAttribute("aria-label");
+			}
+		});
+		document.addEventListener("keydown", (event) => {
+			if (event.key === "Escape" && disarmRecycle()) announce("Reciclado cancelado.");
+		});
+	}
 
 	const sync = document.getElementById("sync");
-	if (sync) sync.addEventListener("click", () => refresh());
+	if (sync) {
+		sync.addEventListener("click", async () => {
+			if (sync.disabled) return;
+			sync.disabled = true;
+			sync.setAttribute("aria-busy", "true");
+			try {
+				await refresh();
+			} finally {
+				sync.disabled = false;
+				sync.removeAttribute("aria-busy");
+			}
+		});
+	}
 
 	const copyLog = document.getElementById("copy-log");
 	if (copyLog) {
