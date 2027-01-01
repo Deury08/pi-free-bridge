@@ -379,3 +379,29 @@ test("T3 S2: Reciclar needs confirmation, times out, cancels with Escape and nev
 	assert.equal(recycle.textContent, "Reciclar WARP");
 	assert.match(byId("announcer").textContent, /Reciclado pedido/);
 });
+
+test("new config controls post watchdog interval/model and wire mode", async () => {
+	const runtime = buildRuntime(liveState({ settings: { wireMode: "v2" } }));
+	await tick();
+	await tick();
+	const { byId } = runtime;
+	byId("watchdog-interval").value = "15";
+	byId("watchdog-model").value = "m1";
+	const saving = byId("apply-watchdog").click();
+	await tick();
+	assert.equal(runtime.pending().url, `${PANEL_PATH}/watchdog`);
+	assert.deepEqual(runtime.pending().body, { intervalSeconds: "15", model: "m1" });
+	runtime.pending().resolve({ ok: true, status: 200, json: async () => ({ ok: true, title: "Watchdog guardado", lines: [] }) });
+	await saving;
+	await tick();
+	await tick();
+	byId("wire-mode").value = "v1";
+	const savingWire = byId("apply-wire-mode").click();
+	await tick();
+	assert.equal(runtime.pending().url, `${PANEL_PATH}/wire-mode`);
+	assert.deepEqual(runtime.pending().body, { mode: "v1" });
+	runtime.pending().resolve({ ok: true, status: 200, json: async () => ({ ok: true, title: "Modo de hilo escrito", lines: [] }) });
+	await savingWire;
+	await tick();
+	assert.match(byId("announcer").textContent, /Modo de hilo escrito/);
+});

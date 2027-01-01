@@ -34,3 +34,6 @@ L5. T3 y T4 van en rama apilada `feat/panel-settings` sobre `feat/panel-vivo`.
 - L6: El dueño decidió que `cpamc-free-bridge` **no se publica** (queda en el árbol, sin publicar en npm).
 - L7: origin/master quedó adelante de lo local: PR #109 `681aab0` (adapters 0.8.6) y, en camino del peer, el e2e de opencode (segundo step dentro del job `container-e2e`, archivos `Dockerfile.opencode`, `opencode-e2e.sh`, `opencode-e2e-run.sh`); required checks sin cambios: `[unit, container-e2e]`.
 - L8: extensión instalada en la máquina actualizada con `pi update npm:pi-free-bridge` → 0.8.2 a 0.8.6; el relay vivo (pid 174493) corre 0.8.6 desde `relays/relay-0.8.6/relay.mjs`.
+
+
+L9: T2 se completó con el rediseño pedido en `odd/tasks/panel-watchdog-config.md`: la consola queda en cuatro paneles (Estado y egress, Configuración por tarjetas con WARP, cantidad de salidas, watchdog con intervalo/modelo, reemplazo y modo de hilo, Actividad y Modelos), conserva accesibilidad y breakpoints 1100/900/700/380, y agrega la ruta `POST /panel/wire-mode` más los controles de watchdog que faltaban.

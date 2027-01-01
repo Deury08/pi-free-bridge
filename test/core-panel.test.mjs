@@ -678,3 +678,67 @@ test("T2 S2: the console adapts to narrow screens and exposes an accessible stru
 	assert.match(html, /publicado por el proxy/);
 	assert.match(html, /cambia el pool en caliente/);
 });
+
+test("the panel exposes all config controls including watchdog interval/model and wire mode", () => {
+	const html = renderPanel({
+		...state(),
+		watchdog: { enabled: true, intervalSeconds: 30, model: "m1", probes: 0, parks: 0, exits: {} },
+		settings: { warpMaxExits: 3, warpPoolSize: 4, warpPoolSizeSource: "proxy", wireMode: "v2", warpPool: { minParkSecondsToReplace: 600, minUsableExits: 1, maxReplacesPerTick: 2 } },
+	});
+	assert.equal((html.match(/class="panel"/g) ?? []).length, 4);
+	assert.match(html, /data-section="config"/);
+	assert.match(html, /id="watchdog-interval"[^>]*value="30"/);
+	assert.match(html, /id="watchdog-model"[^>]*value="m1"/);
+	assert.match(html, /id="apply-watchdog"/);
+	assert.match(html, /id="wire-mode"/);
+	assert.match(html, /<option value="v2" selected>/);
+	assert.match(html, /id="apply-wire-mode"/);
+	assert.match(html, /Modo actual: v2/);
+});
+
+test("the wire-mode route validates v1/v2 and passes the choice to the relay", async () => {
+	let written = null;
+	const deps = {
+		loadState: async () => state(),
+		setWireMode: async (value) => {
+			written = value;
+			return { ok: true, title: "Modo de hilo escrito", lines: [] };
+		},
+		recycle: async () => ({ ok: true }),
+	};
+	const bad = await handlePanel({ method: "POST", pathname: `${PANEL_PATH}/wire-mode`, body: { mode: "v9" } }, deps);
+	assert.equal(bad.status, 400);
+	assert.equal(written, null);
+	const ok = await handlePanel({ method: "POST", pathname: `${PANEL_PATH}/wire-mode`, body: { mode: "v2" } }, deps);
+	assert.equal(ok.status, 200);
+	assert.equal(written, "v2");
+	const missing = await handlePanel(
+		{ method: "POST", pathname: `${PANEL_PATH}/wire-mode`, body: { mode: "v1" } },
+		{ loadState: async () => state(), recycle: async () => ({ ok: true }) },
+	);
+	assert.equal(missing.status, 503);
+});
+
+test("the watchdog route accepts interval and model and refuses an interval over the ceiling", async () => {
+	let written = null;
+	const deps = {
+		loadState: async () => state(),
+		setWatchdog: async (payload) => {
+			written = payload;
+			return { ok: true, title: "Watchdog guardado", lines: [] };
+		},
+		recycle: async () => ({ ok: true }),
+	};
+	const ok = await handlePanel(
+		{ method: "POST", pathname: `${PANEL_PATH}/watchdog`, body: { intervalSeconds: 15, model: "m1" } },
+		deps,
+	);
+	assert.equal(ok.status, 200);
+	assert.deepEqual(written, { intervalSeconds: 15, model: "m1" });
+	const tooSlow = await handlePanel(
+		{ method: "POST", pathname: `${PANEL_PATH}/watchdog`, body: { intervalSeconds: 999999 } },
+		deps,
+	);
+	assert.equal(tooSlow.status, 400);
+	assert.match(tooSlow.body, /86400/);
+});

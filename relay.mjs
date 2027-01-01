@@ -952,33 +952,36 @@ function refreshWarpMaxExits(config) {
 	config.warpMaxExits = readFileWarpMaxExits(config.warpConfigPath);
 }
 
-/* ---- watchdog (opt-in exit probing) -------------------------------------
+/* ---- watchdog (default-on exit probing) ---------------------------------
  *
- * One opt-in timer: every `intervalSeconds` it sends one minimal, gate-shaped
- * request through every usable exit. A 429 on an exit parks that exit for the
- * configured model (the same per-model ledger entry a live request writes)
- * and, when the proxy declares the hot-exit contract, retires it and asks for a
- * fresh one. It never counts as user traffic: it does not touch the ladder's
- * counters, the request trace or the preferred exit. */
+ * One timer enabled by default: every `intervalSeconds` it sends one minimal,
+ * gate-shaped request through every usable exit. A 429 on an exit parks that
+ * exit for the configured model (the same per-model ledger entry a live
+ * request writes) and, when the proxy declares the hot-exit contract, retires
+ * it and asks for a fresh one. It never counts as user traffic: it does not
+ * touch the ladder's counters, the request trace or the preferred exit. The
+ * only way to turn it off is an explicit `watchdog: false` / `enabled: false`. */
 
 export const WATCHDOG_DEFAULT_INTERVAL_SECONDS = 60;
 export const WATCHDOG_MIN_INTERVAL_SECONDS = 1;
 export const WATCHDOG_MAX_INTERVAL_SECONDS = 86400;
 
-/** Pure: the `watchdog` config value in its three shapes (absent/`false`,
- *  `true`, or `{enabled, intervalSeconds, model}`). An unknown shape reads as
- *  "off" with the default interval, so a typo cannot start a probe loop. */
+/** Pure: the `watchdog` config value in its three shapes (`false` to disable,
+ *  absent/`true`/object for enabled, or `{enabled, intervalSeconds, model}`).
+ *  The watchdog is ON by default: only an explicit `false` or
+ *  `enabled: false` turns it off. A malformed shape keeps the default-on
+ *  behavior instead of silently disabling a requested probe loop. */
 export function normalizeWatchdog(value) {
-	const off = { enabled: false, intervalSeconds: WATCHDOG_DEFAULT_INTERVAL_SECONDS, model: "" };
-	if (value === true) return { ...off, enabled: true };
-	if (!value || typeof value !== "object" || Array.isArray(value)) return off;
+	const defaults = { enabled: true, intervalSeconds: WATCHDOG_DEFAULT_INTERVAL_SECONDS, model: "" };
+	if (value === false) return { ...defaults, enabled: false };
+	if (value === true || !value || typeof value !== "object" || Array.isArray(value)) return { ...defaults };
 	const raw = Number(value.intervalSeconds);
 	const intervalSeconds =
 		Number.isFinite(raw) && raw >= WATCHDOG_MIN_INTERVAL_SECONDS
 			? Math.min(Math.floor(raw), WATCHDOG_MAX_INTERVAL_SECONDS)
 			: WATCHDOG_DEFAULT_INTERVAL_SECONDS;
 	return {
-		enabled: value.enabled === true,
+		enabled: value.enabled !== false,
 		intervalSeconds,
 		model: typeof value.model === "string" ? value.model.trim() : "",
 	};
@@ -6622,7 +6625,7 @@ export function panelDeps(config) {
 					warpPoolSizeSource: poolSizeSource,
 					wireMode,
 				},
-				// The opt-in watchdog: the setting the console edits plus the live state
+				// The default-on watchdog: the setting the console edits plus the live state
 				// of the last tick (per-exit probe status, counters, errors).
 				watchdog: {
 					...normalizeWatchdog(config.watchdog),
@@ -6737,6 +6740,72 @@ export function panelDeps(config) {
 				return {
 					ok: false,
 					title: "No se pudo escribir el reparto",
+					lines: [String(error?.message ?? error)],
+				};
+			}
+		},
+		// The wire mode the console edits: v1 (default header set) or v2. An env
+		// override is absolute by design, so the panel refuses instead of writing
+		// a file the relay would ignore. Same two-step write discipline.
+		setWireMode: async (value) => {
+			const chosen = normalizeWireMode(value);
+			if (!chosen) {
+				return {
+					ok: false,
+					title: "Modo de hilo inválido",
+					lines: [`«${String(value ?? "")}» no es un modo de hilo. Elegí v1 o v2. Nada cambió.`],
+				};
+			}
+			if (config.wireModeSource === "env") {
+				return {
+					ok: false,
+					title: "El modo de hilo está fijado por el entorno",
+					lines: ["RELAY_WIRE_MODE manda sobre el archivo: cambialo en el host, no acá."],
+				};
+			}
+			if (!config.wireConfigPath) {
+				return {
+					ok: false,
+					title: "No hay configuración que escribir",
+					lines: ["El relay no recibió RELAY_CONFIG_PATH."],
+				};
+			}
+			if (config.wireConfigPath === BRIDGE_CONFIG_PATH()) {
+				const written = writeBridgeConfig({ wireMode: chosen });
+				if (written) {
+					refreshWireMode(config);
+					return {
+						ok: true,
+						title: `Modo de hilo ${chosen} escrito`,
+						lines: ["El relay lo toma en la próxima petición."],
+					};
+				}
+				return {
+					ok: false,
+					title: "No se pudo escribir el modo de hilo",
+					lines: ["writeBridgeConfig refused to write the config file."],
+				};
+			}
+			try {
+				const raw = readFileSync(config.wireConfigPath, "utf8");
+				const parsed = JSON.parse(raw.startsWith("\ufeff") ? raw.slice(1) : raw);
+				const nextFile = {
+					...(parsed && typeof parsed === "object" ? parsed : {}),
+					wireMode: chosen,
+				};
+				const temp = `${config.wireConfigPath}.panel-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
+				writeFileSync(temp, JSON.stringify(nextFile, null, 2));
+				renameSync(temp, config.wireConfigPath);
+				refreshWireMode(config);
+				return {
+					ok: true,
+					title: `Modo de hilo ${chosen} escrito`,
+					lines: ["El relay lo toma en la próxima petición."],
+				};
+			} catch (error) {
+				return {
+					ok: false,
+					title: "No se pudo escribir el modo de hilo",
 					lines: [String(error?.message ?? error)],
 				};
 			}

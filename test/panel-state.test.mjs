@@ -362,3 +362,31 @@ test("T1 S2: settings publishes the effective warp, exit and wire modes without 
 		mock.restore();
 	}
 });
+
+test("panelDeps.setWireMode writes wireMode, refuses env pinning and invalid values", async () => {
+	resetWarpStateForTests();
+	const cfgPath = join(scratch, "wire-config.json");
+	writeFileSync(cfgPath, JSON.stringify({ wireMode: "v1", warpMaxExits: 3 }));
+	const config = {
+		warpProxy: TEST_WARP_PROXY,
+		warpMode: "auto",
+		wireMode: "v1",
+		wireModeSource: "config",
+		wireConfigPath: cfgPath,
+		quotaLedgerPath: ledgerFile(),
+		port: 9999,
+	};
+	const deps = panelDeps(config);
+	const invalid = await deps.setWireMode("v3");
+	assert.equal(invalid.ok, false);
+	assert.equal(JSON.parse(readFileSync(cfgPath, "utf8")).wireMode, "v1", "invalid value never writes");
+	const ok = await deps.setWireMode("v2");
+	assert.equal(ok.ok, true, ok.lines?.join(" "));
+	const saved = JSON.parse(readFileSync(cfgPath, "utf8"));
+	assert.equal(saved.wireMode, "v2");
+	assert.equal(saved.warpMaxExits, 3, "the merge preserves every other key");
+	assert.equal(config.wireMode, "v2", "the hot value follows the file");
+	const pinned = await panelDeps({ ...config, wireModeSource: "env" }).setWireMode("v1");
+	assert.equal(pinned.ok, false);
+	assert.equal(JSON.parse(readFileSync(cfgPath, "utf8")).wireMode, "v2", "an env pinned wire mode is never overwritten");
+});
