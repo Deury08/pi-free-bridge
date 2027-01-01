@@ -248,6 +248,12 @@ export function renderPanel(state = {}) {
 					: [
 							["egress actual", egressNow.ip ? `local (${egressNow.ip})` : "local (IP de la máquina)"],
 							["estado", egressNow.parked ? `parkeada ${humanWindow(egressNow.parkedForMs)}` : "disponible", egressNow.parked ? "warn" : "ok"],
+							[
+								"IP comprobada",
+								Number.isFinite(egressNow.ipCheckedAt)
+									? `hace ${humanWindow(Math.max(0, Date.now() - egressNow.ipCheckedAt))}`
+									: "—",
+							],
 						],
 			)}</div>`
 		: `<div id="egress-now-body"><p class="hint">sin datos</p></div>`;
@@ -634,9 +640,11 @@ export function renderPanel(state = {}) {
 			host.innerHTML = '<p class="hint">sin datos</p>';
 			return;
 		}
+		const checkedAt = Number(now.ipCheckedAt);
+		const checkedText = Number.isFinite(checkedAt) ? "hace " + winText(Math.max(0, Date.now() - checkedAt)) : "—";
 		const rows = now.kind === "warp"
 			? [["salida actual", now.exitId ?? "—"], ["IP", now.ip ?? "—"], ["estado", now.parked ? "parkeada " + winText(now.parkedForMs) : "disponible"]]
-			: [["egress actual", now.ip ? "local (" + now.ip + ")" : "local (IP de la máquina)"], ["estado", now.parked ? "parkeada " + winText(now.parkedForMs) : "disponible"]];
+			: [["egress actual", now.ip ? "local (" + now.ip + ")" : "local (IP de la máquina)"], ["estado", now.parked ? "parkeada " + winText(now.parkedForMs) : "disponible"], ["IP comprobada", checkedText]];
 		let html = '<dl class="kv">';
 		for (const row of rows) {
 			const tone = row[0] === "estado" ? (now.parked ? "warn" : "ok") : "";

@@ -400,6 +400,69 @@ test("watchdogTick samples the local IP even when no model resolves", async () =
 	}
 });
 
+test("verifyLocalIp confirms a moved address before lifting a live park", async () => {
+	resetWarpStateForTests();
+	const now = Date.now();
+	writeFileSync(
+		quotaPath,
+		JSON.stringify({
+			version: 1,
+			egresses: {
+				local: { parked_until: now + 3_600_000, observed_at: now, reason: "gate_429", hits: 1, local_ip: "198.51.100.7" },
+			},
+		}),
+	);
+	relay.loadQuotaLedgerAtStartup();
+	const samples = ["203.0.113.20", "198.51.100.7"];
+	const flapping = await relay.verifyLocalIp({ now, echo: async () => samples.shift() });
+	assert.deepEqual(flapping, { checked: false, unparked: false });
+	const deps = relay.panelDeps(baseConfig({ warpMode: "auto" }));
+	const parked = await deps.loadState();
+	assert.ok(parked.egress.local.parkedForMs > 0, "one flapping sample never lifts the park");
+	const confirmed = await relay.verifyLocalIp({ now: now + 1, echo: async () => "203.0.113.20" });
+	assert.equal(confirmed.checked, true);
+	assert.equal(confirmed.unparked, true);
+	assert.equal(relay.localIpStateForTests().ip, "203.0.113.20");
+});
+
+test("loadQuotaLedgerAtStartup seeds the observed local IP from the ledger", async () => {
+	resetWarpStateForTests();
+	const now = Date.now();
+	writeFileSync(
+		quotaPath,
+		JSON.stringify({
+			version: 1,
+			egresses: {
+				local: { parked_until: now + 3_600_000, observed_at: now - 1_000, reason: "gate_429", hits: 1, local_ip: "203.0.113.40" },
+			},
+		}),
+	);
+	relay.loadQuotaLedgerAtStartup();
+	const deps = relay.panelDeps(baseConfig({ warpMode: "off" }));
+	const state = await deps.loadState();
+	assert.equal(state.egress.local.ip, "203.0.113.40");
+	assert.equal(state.egress.now.kind, "local");
+	assert.equal(state.egress.now.ip, "203.0.113.40");
+	assert.equal(state.egress.now.ipCheckedAt, now - 1_000);
+});
+
+test("the watchdog throttles the public-IP echo to the local-park recheck cadence", async () => {
+	resetWarpStateForTests();
+	rmSync(quotaPath, { force: true });
+	const world = mockWorld({ localIp: "203.0.113.30" });
+	try {
+		const now = Date.now();
+		const cfg = baseConfig({ warpMode: "auto", watchdog: { enabled: true, intervalSeconds: 5, model: "m1" } });
+		await watchdogTick(cfg, now);
+		await watchdogTick(cfg, now + 5_000);
+		assert.equal(world.calls.filter((call) => call === "GET " + ECHO_URL).length, 1, "a second tick within the window skips the echo");
+		await watchdogTick(cfg, now + relay.LOCAL_PARK_RECHECK_MS);
+		assert.equal(world.calls.filter((call) => call === "GET " + ECHO_URL).length, 2, "the echo runs again once the window elapses");
+	} finally {
+		world.restore();
+	}
+});
+
 test("normalizeWarpPool defaults, clamps and refuses out-of-range values", () => {
 	assert.deepEqual(relay.normalizeWarpPool(undefined), {
 		minParkSecondsToReplace: 600,

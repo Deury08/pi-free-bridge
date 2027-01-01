@@ -471,6 +471,28 @@ test("S3/S4: the new views escape every value that came from the relay or ledger
 	assert.match(hostile, /&lt;script&gt;alert\(3\)&lt;\/script&gt;/, "hostile ledger text is shown as text");
 });
 
+test("the panel renders the local egress IP escaped with its checked age", () => {
+	const checked = Date.now() - 60_000;
+	const html = renderPanel({
+		...state(),
+		egress: {
+			local: { key: "local", parkedForMs: 0, parkedByModel: [] },
+			now: { kind: "local", ip: "203.0.113.20", ipCheckedAt: checked, parked: false, parkedForMs: 0 },
+		},
+	});
+	assert.match(html, /local \(203\.0\.113\.20\)/);
+	assert.match(html, /IP comprobada/);
+	assert.match(html, /hace 1 min/);
+	const hostile = renderPanel({
+		...state(),
+		egress: {
+			local: { key: "local", parkedForMs: 0, parkedByModel: [] },
+			now: { kind: "local", ip: "<img src=x>", ipCheckedAt: checked, parked: false, parkedForMs: 0 },
+		},
+	});
+	assert.doesNotMatch(hostile, /<img src=x>/);
+});
+
 test("S2: the tuning controls are visible inputs with clear labels, styled like the console", () => {
 	const html = renderPanel({
 		...state(),

@@ -696,10 +696,14 @@ El resultado de cada decisión queda en `watchdog.lastHotExit` (por salida:
 `hot_exit_skipped`).
 
 En cada tick el relay también **muestrea la IP pública local** (`verifyLocalIp`,
-mismo echo que la revalidación del parqueo local), la publica en el panel
-(`egress.local.ip` / `ipCheckedAt`) y, si hay un parqueo local vivo cuyo
-`local_ip` no coincide, lo levanta: en modo `auto` la salida local es la primera,
-así que un cambio de IP deja de quedar invisible hasta que expire el reloj.
+mismo echo que la revalidación del parqueo local), como máximo una vez cada
+`LOCAL_PARK_RECHECK_MS` (5 min) y en paralelo con el modelo y el detalle de
+salidas; la publica en el panel (`egress.local.ip` / `ipCheckedAt`, con la edad
+de la última comprobación) y, si hay un parqueo local vivo cuyo `local_ip` no
+coincide, confirma el cambio con una segunda muestra antes de levantarlo. Al
+arrancar, la IP observada se siembra desde el ledger si estaba persistida; en
+modo `auto` la salida local es la primera, así que un cambio de IP deja de quedar
+invisible hasta que expire el reloj.
 
 En cada tick el relay manda **una petición mínima por cada salida usable**
 (`max_tokens: 1`, `stream: true`, con el `<env>` y la tool `read` que exige el
