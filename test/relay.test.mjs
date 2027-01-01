@@ -6091,6 +6091,22 @@ test("freshExitRejection: same IP, burnt /64, and unknown is never a rejection (
 	);
 });
 
+test("rotation history: records parse, append with a cap, and count usage per IP (T3)", () => {
+	assert.deepEqual(relayApi.parseRotationHistory("not json"), { version: 1, rotations: [] });
+	assert.deepEqual(relayApi.parseRotationHistory(JSON.stringify({ version: 2, rotations: [] })), {
+		version: 1,
+		rotations: [],
+	});
+	let history = { version: 1, rotations: [] };
+	history = relayApi.appendRotationRecord(history, { at: 1, ip_after: "198.51.100.9", status: "ok" }, 2);
+	history = relayApi.appendRotationRecord(history, { at: 2, ip_after: "::ffff:203.0.113.7", status: "ok" }, 2);
+	history = relayApi.appendRotationRecord(history, { at: 3, ip_after: "203.0.113.7", status: "rejected" }, 2);
+	assert.equal(history.rotations.length, 2, "the cap keeps only the newest records");
+	assert.deepEqual(relayApi.rotationIpUsage(history), { [V4_A]: { rotations: 2, last_at: 3 } });
+	const round = relayApi.parseRotationHistory(JSON.stringify(history));
+	assert.deepEqual(round, history, "a written history round-trips");
+});
+
 test("quotaPrefix64: the /64 is derived from the address, never asked of the proxy (S5)", () => {
 	assert.equal(quotaPrefix64(V6_A), "2001:0db8:0001:0002::/64");
 	assert.equal(quotaPrefix64("2001:DB8::1"), "2001:0db8:0000:0000::/64", "the padded form is the normalised one");
