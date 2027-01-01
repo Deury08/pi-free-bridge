@@ -16,6 +16,7 @@
 // loopback server on an ephemeral port that the test itself opens and closes, and
 // `HOME` points into a throwaway directory so no real config or record is read.
 import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
 import { createServer } from "node:http";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -769,3 +770,88 @@ test("requestWarpRecycle reads the relay's answer, and its absence is not a thro
 		await new Promise((done) => silent.close(done));
 	}
 });
+
+const fakeChild = () => {
+	const child = new EventEmitter();
+	child.stdout = new EventEmitter();
+	child.stderr = new EventEmitter();
+	child.stdout.setEncoding = () => {};
+	child.stderr.setEncoding = () => {};
+	child.pid = 12345;
+	child.killed = [];
+	child.kill = (signal) => {
+		child.killed.push(signal);
+		return true;
+	};
+	return child;
+};
+
+test("T6: runWarpChildProcess resolves a clean child and rejects a failing one", async () => {
+	const child = fakeChild();
+	const spawned = [];
+	const pending = warp.runWarpChildProcess({
+		spawn: (command, args) => {
+			spawned.push([command, args]);
+			return child;
+		},
+		command: "tar",
+		args: ["-xf", "archive.zip"],
+		ignoreStdio: true,
+	});
+	child.stdout.emit("data", "ok\n");
+	child.emit("close", 0, null);
+	const result = await pending;
+	assert.equal(result.code, 0);
+	assert.equal(result.stdout, "ok\n");
+	assert.deepEqual(spawned, [["tar", ["-xf", "archive.zip"]]]);
+
+	const failing = fakeChild();
+	const failed = warp.runWarpChildProcess({
+		spawn: () => failing,
+		command: "tar",
+		args: [],
+	});
+	failing.stderr.emit("data", "bad archive\n");
+	failing.emit("close", 2, null);
+	await assert.rejects(() => failed, /tar/);
+});
+
+test("T6: runWarpChildProcess kills SIGTERM then bounded SIGKILL on timeout and abort", async () => {
+	const child = fakeChild();
+	const started = Date.now();
+	await assert.rejects(
+		() =>
+			warp.runWarpChildProcess({
+				spawn: () => child,
+				command: "tar",
+				args: [],
+				timeoutMs: 10,
+				terminateGraceMs: 10,
+				terminateKillWaitMs: 10,
+			}),
+		/timed out/,
+	);
+	assert.deepEqual(child.killed, ["SIGTERM", "SIGKILL"], "an unresponsive child is escalated, never left hanging");
+	assert.ok(Date.now() - started < 1000);
+
+	const controller = new AbortController();
+	const aborting = fakeChild();
+	aborting.kill = (signal) => {
+		aborting.killed.push(signal);
+		if (signal === "SIGTERM") aborting.emit("close", null, "SIGTERM");
+		return true;
+	};
+	const pending = warp.runWarpChildProcess({
+		spawn: () => aborting,
+		command: "tar",
+		args: [],
+		timeoutMs: 1000,
+		terminateGraceMs: 50,
+		terminateKillWaitMs: 50,
+		signal: controller.signal,
+	});
+	controller.abort();
+	await assert.rejects(() => pending, /abort/i);
+	assert.deepEqual(aborting.killed, ["SIGTERM"], "a child that dies on SIGTERM is not sent SIGKILL");
+});
+
