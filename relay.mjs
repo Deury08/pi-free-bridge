@@ -2306,6 +2306,8 @@ function normalizeQuotaEntry(entry) {
 		hits: Number.isInteger(entry.hits) && entry.hits > 0 ? entry.hits : 1,
 	};
 	if (parkedByModel) normalized.parked_by_model = parkedByModel;
+	const localIp = text(entry.local_ip);
+	if (localIp) normalized.local_ip = localIp;
 	return normalized;
 }
 
@@ -2360,7 +2362,7 @@ function ledgerKeyFor(ip) {
  *  other models can still use it. Without a model the park is global, as before. */
 export function parkQuotaEgress(
 	ledger,
-	{ ip, exitId, parkedUntil, reason, now = Date.now(), model } = {},
+	{ ip, exitId, parkedUntil, reason, now = Date.now(), model, localIp } = {},
 ) {
 	const key = ledgerKeyFor(ip);
 	if (!key) return ledger;
@@ -2412,6 +2414,9 @@ export function parkQuotaEgress(
 			hits: (Number.isInteger(previous?.hits) && previous.hits > 0 ? previous.hits : 0) + 1,
 			parked_by_model: modelParks,
 		};
+		const recordedLocalIp =
+			typeof localIp === "string" && localIp.trim() ? localIp.trim() : previous?.local_ip;
+		if (recordedLocalIp) egresses[key].local_ip = recordedLocalIp;
 		return { version: QUOTA_LEDGER_VERSION, egresses };
 	}
 	keep = previousUntil !== undefined && previousUntil > parkedUntil;
@@ -2429,6 +2434,9 @@ export function parkQuotaEgress(
 		hits: (Number.isInteger(previous?.hits) && previous.hits > 0 ? previous.hits : 0) + 1,
 	};
 	if (nextModelParks) entry.parked_by_model = nextModelParks;
+	const recordedLocalIp =
+		typeof localIp === "string" && localIp.trim() ? localIp.trim() : previous?.local_ip;
+	if (recordedLocalIp) entry.local_ip = recordedLocalIp;
 	egresses[key] = entry;
 	return { version: QUOTA_LEDGER_VERSION, egresses };
 }
@@ -2667,6 +2675,107 @@ function rememberQuotaPark({ ip, exitId, parkedUntil, reason, now = Date.now(), 
 		now,
 	);
 	return quotaLedger;
+}
+
+// ---------------------------------------------------------------------------
+// The local park is keyed by the constant "local", not by the address that
+// earned it: the relay never learns its own public IP on the request path. A
+// new address after an ISP change would therefore keep the panel saying parked
+// and keep warp first in the order until the clock ran out. The park records
+// the address it belongs to (best-effort echo) and a re-check lifts it when the
+// address moved.
+// ---------------------------------------------------------------------------
+
+const LOCAL_IP_ECHO_URL = process.env.RELAY_LOCAL_IP_ECHO_URL?.trim() || "https://api.ipify.org?format=json";
+const LOCAL_IP_ECHO_TIMEOUT_MS = 4_000;
+export const LOCAL_PARK_RECHECK_MS = 5 * 60_000;
+
+function normalizeLocalIp(ip) {
+	const key = quotaEgressKey(ip);
+	return key && key !== LOCAL_EGRESS_KEY ? key : undefined;
+}
+
+/** Pure: does the local park still belong to this machine? `false` is the only
+ *  evidence that the address moved: a missing current address (echo unreachable)
+ *  or a park recorded without one is unknown and keeps the park — lifting it on
+ *  a guess spends a request on an address the gate may already have refused. */
+export function localParkVerdict(entry, currentIp) {
+	const stored = normalizeLocalIp(entry && entry.local_ip);
+	const current = normalizeLocalIp(currentIp);
+	if (!stored || !current) return undefined;
+	return stored === current;
+}
+
+/** Best-effort public-address echo. Never throws: no answer is no evidence. */
+async function echoLocalIp(timeoutMs = LOCAL_IP_ECHO_TIMEOUT_MS) {
+	try {
+		const res = await fetch(LOCAL_IP_ECHO_URL, { signal: AbortSignal.timeout(timeoutMs) });
+		if (!res || !res.ok) return undefined;
+		const body = await res.json();
+		return typeof body?.ip === "string" ? body.ip.trim() || undefined : undefined;
+	} catch {
+		return undefined;
+	}
+}
+
+/** Stamp the parked local entry with the address that earned the 429. */
+async function recordLocalParkIp(now = Date.now(), echo = echoLocalIp) {
+	const currentIp = normalizeLocalIp(await echo());
+	if (!currentIp) return;
+	const entry = quotaLedger.egresses[LOCAL_EGRESS_KEY];
+	if (!entry || normalizeLocalIp(entry.local_ip) === currentIp) return;
+	quotaLedger = writeQuotaLedger(
+		{
+			version: QUOTA_LEDGER_VERSION,
+			egresses: { ...quotaLedger.egresses, [LOCAL_EGRESS_KEY]: { ...entry, local_ip: currentIp } },
+		},
+		activeQuotaLedgerPath(),
+		now,
+	);
+}
+
+/** Lift the local park when the public address no longer matches the one the
+ *  429 belonged to. Safe to call at any time: it only reaches the network while
+ *  a park is live, and it never un-parks without evidence. */
+export async function revalidateLocalPark({ now = Date.now(), echo = echoLocalIp } = {}) {
+	const entry = quotaLedger.egresses[LOCAL_EGRESS_KEY];
+	const entryUntil =
+		entry && typeof entry.parked_until === "number" && Number.isFinite(entry.parked_until)
+			? entry.parked_until
+			: 0;
+	if (!(Math.max(localParkedUntil, entryUntil) > now)) return { checked: false, unparked: false };
+
+	const currentIp = normalizeLocalIp(await echo());
+	const verdict = localParkVerdict(entry, currentIp);
+	if (verdict === false) {
+		const from = entry.local_ip;
+		localParkedUntil = 0;
+		const egresses = { ...quotaLedger.egresses };
+		delete egresses[LOCAL_EGRESS_KEY];
+		quotaLedger = writeQuotaLedger(
+			{ version: QUOTA_LEDGER_VERSION, egresses },
+			activeQuotaLedgerPath(),
+			now,
+		);
+		process.stderr.write(
+			`pi-free-bridge relay: local egress unparked — its public address moved (${from} -> ${currentIp})\n`,
+		);
+		logWarpEvent("local_unparked_ip_changed", { from, to: currentIp });
+		return { checked: true, unparked: true };
+	}
+	// A park recorded before the address was known gets one now, so the next
+	// check has something to compare instead of staying blind until it expires.
+	if (entry && !normalizeLocalIp(entry.local_ip) && currentIp && entryUntil > now) {
+		quotaLedger = writeQuotaLedger(
+			{
+				version: QUOTA_LEDGER_VERSION,
+				egresses: { ...quotaLedger.egresses, [LOCAL_EGRESS_KEY]: { ...entry, local_ip: currentIp } },
+			},
+			activeQuotaLedgerPath(),
+			now,
+		);
+	}
+	return { checked: true, unparked: false };
 }
 
 // ---------------------------------------------------------------------------
@@ -5034,6 +5143,9 @@ export async function forward(req, res, pathname, config, existingTrace) {
 							reason: "gate_429",
 							now,
 						});
+						// The park is only stale once the public address moves: record it,
+						// best-effort, so a later re-check has something to compare.
+						void recordLocalParkIp(now).catch(() => {});
 						process.stderr.write(
 							`pi-free-bridge relay: local egress parked for ${Math.round(parked / 1000)}s after its own 429\n`,
 						);
@@ -6145,6 +6257,14 @@ async function startServer() {
 	// S10: the ledger is read once, before any request, so a restart re-parks what
 	// the previous process already burnt instead of spending a request on it.
 	loadQuotaLedgerAtStartup();
+	// The local park is keyed by "local", not by the address that earned it:
+	// re-check it at startup and on a timer while it is live, so a new public IP
+	// is neither shown as parked nor keeps warp first in the order.
+	void revalidateLocalPark().catch(() => {});
+	const localParkTimer = setInterval(() => {
+		void revalidateLocalPark().catch(() => {});
+	}, LOCAL_PARK_RECHECK_MS);
+	localParkTimer.unref?.();
 
 	// relay-warp-hot-reload: when RELAY_WARP_MODE is a real env override the
 	// mode is absolute (source "env") and the relay stays static, by design.
