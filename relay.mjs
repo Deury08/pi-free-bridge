@@ -1130,24 +1130,30 @@ async function runWatchdogTick(config, wd, now) {
 		// The local egress is the first choice in `auto` mode: sample the public
 		// local address on every tick, before the model lookup can skip the tick,
 		// so the panel and a live local park do not go blind while no model is set.
-		let localIpResult;
-		try {
-			localIpResult = await verifyLocalIp({ now });
-		} catch (err) {
-			const message = String(err?.message ?? err);
-			logWarpEvent("watchdog_local_ip_failed", { error: message });
-			localIpResult = { checked: false, unparked: false, error: message };
-		}
-		const localFields = localIpResult.checked
-			? { localIp: localIpResult.ip, localUnparked: localIpResult.unparked === true }
-			: {};
+		// The echo is throttled (never more often than the local-park recheck) and
+		// runs alongside the model lookup and exit detail instead of blocking them.
+		const localIpPromise = (async () => {
+			if (!localIpSampleDue(now)) return { checked: false, unparked: false, throttled: true };
+			try {
+				return await verifyLocalIp({ now });
+			} catch (err) {
+				const message = String(err?.message ?? err);
+				logWarpEvent("watchdog_local_ip_failed", { error: message });
+				return { checked: false, unparked: false, error: message };
+			}
+		})();
+		const localIpFields = (result) =>
+			result?.checked ? { localIp: result.ip, localUnparked: result.unparked === true } : {};
 		const model = wd.model || (await resolveWatchdogModel(config));
 		if (!model) {
+			const localIpResult = await localIpPromise;
 			watchdogState.lastTickAt = now;
 			watchdogState.lastError = localIpResult.error ?? "no_model";
-			return { ran: false, reason: "no_model", ...localFields };
+			return { ran: false, reason: "no_model", ...localIpFields(localIpResult) };
 		}
-		const detail = await readWarpExitsDetail(config, now).catch(() => undefined);
+		const detailPromise = readWarpExitsDetail(config, now).catch(() => undefined);
+		const [localIpResult, detail] = await Promise.all([localIpPromise, detailPromise]);
+		const localFields = localIpFields(localIpResult);
 		const entries = Array.isArray(detail) ? detail : [];
 		const usable = entries.filter(
 			(entry) => isWarpExitChoosable(entry, now) && cleanWarpExits([entry], quotaLedger, now).length > 0,
@@ -3024,7 +3030,14 @@ export function loadQuotaLedgerAtStartup(path = activeQuotaLedgerPath(), now = D
 	quotaLedgerFile = path;
 	quotaLedger = pruneQuotaLedger(readQuotaLedger(path), now);
 	const local = quotaLedger.egresses[LOCAL_EGRESS_KEY];
-	if (local) localParkedUntil = local.parked_until;
+	if (local) {
+		localParkedUntil = local.parked_until;
+		const persistedIp = normalizeLocalIp(local.local_ip);
+		if (persistedIp && !localIpObserved) {
+			const at = Number.isFinite(local.observed_at) ? local.observed_at : now;
+			localIpObserved = { ip: persistedIp, at };
+		}
+	}
 	return quotaLedger;
 }
 
@@ -3056,6 +3069,18 @@ export const LOCAL_PARK_RECHECK_MS = 5 * 60_000;
  *  The watchdog refreshes it on its own cadence (auto mode's first egress is
  *  the local one); the panel publishes it so a moved address is visible. */
 let localIpObserved;
+let localIpLastEchoAt;
+
+/** Whether this tick should ask the public-IP echo again. Reuses the same
+ *  cadence as the local-park recheck so a short watchdog interval cannot hammer
+ *  the echo service on every tick. A seeded observation from the ledger does
+ *  not count as an echo attempt, so the first tick after a restart still runs. */
+export function localIpSampleDue(now = Date.now()) {
+	if (!Number.isFinite(localIpLastEchoAt)) return true;
+	if (!Number.isFinite(now)) return true;
+	if (now < localIpLastEchoAt) return true;
+	return now - localIpLastEchoAt >= LOCAL_PARK_RECHECK_MS;
+}
 
 function normalizeLocalIp(ip) {
 	const key = quotaEgressKey(ip);
@@ -3153,6 +3178,7 @@ export async function revalidateLocalPark({ now = Date.now(), echo = echoLocalIp
  * change stops being invisible until the park clock runs out.
  */
 export async function verifyLocalIp({ now = Date.now(), echo = echoLocalIp } = {}) {
+	localIpLastEchoAt = now;
 	let rawIp;
 	try {
 		rawIp = await echo();
@@ -3161,9 +3187,30 @@ export async function verifyLocalIp({ now = Date.now(), echo = echoLocalIp } = {
 	}
 	const currentIp = normalizeLocalIp(rawIp);
 	if (!currentIp) return { checked: false, unparked: false };
+	const entry = quotaLedger.egresses[LOCAL_EGRESS_KEY];
+	const entryUntil =
+		entry && typeof entry.parked_until === "number" && Number.isFinite(entry.parked_until)
+			? entry.parked_until
+			: 0;
+	const parkLive = Math.max(localParkedUntil, entryUntil) > now;
+	if (parkLive && localParkVerdict(entry, currentIp) === false) {
+		// A single mismatching sample can be a flapping or load-balanced echo
+		// endpoint; confirm the moved address once before lifting a live park.
+		let confirmRaw;
+		try {
+			confirmRaw = await echo();
+		} catch {
+			confirmRaw = undefined;
+		}
+		const confirmedIp = normalizeLocalIp(confirmRaw);
+		if (confirmedIp !== currentIp) {
+			logWarpEvent("local_ip_unconfirmed", { first: currentIp, second: confirmedIp ?? null });
+			return { checked: false, unparked: false };
+		}
+	}
 	localIpObserved = { ip: currentIp, at: now };
-	// The address was sampled once above; revalidateLocalPark receives a thunk
-	// returning that same sample so a tick never asks the echo service twice.
+	// The address was sampled above; revalidateLocalPark receives a thunk
+	// returning that sample so a confirmed check never asks the echo again.
 	const revalidation = await revalidateLocalPark({ now, echo: async () => currentIp });
 	return { checked: true, ip: currentIp, unparked: revalidation.unparked === true };
 }
@@ -3851,6 +3898,7 @@ export function resetWarpStateForTests() {
 	tokenSaverStats = { blocksCompacted: 0, bytesBefore: 0, bytesAfter: 0, bytesSaved: 0 };
 	lastRequestTrace = undefined;
 	localIpObserved = undefined;
+	localIpLastEchoAt = undefined;
 	resetWatchdogStateForTests();
 }
 
