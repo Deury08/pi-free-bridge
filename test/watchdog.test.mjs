@@ -33,6 +33,7 @@ const {
 	resetWarpStateForTests,
 	watchdogProbeBody,
 	watchdogStateForTests,
+	watchdogTick,
 } = relay;
 
 test.after(() => {
@@ -180,3 +181,133 @@ test("watchdogProbeBody carries everything the gate reads and asks for one token
 	const system = parsed.messages.find((m) => m.role === "system");
 	assert.match(system.content, /<env>[\s\S]*Working directory:[\s\S]*<\/env>/);
 });
+
+test("disabled or unset watchdog never probes", async () => {
+	resetWarpStateForTests();
+	const world = mockWorld();
+	try {
+		const off = await watchdogTick(baseConfig({ watchdog: { enabled: false, intervalSeconds: 60, model: "m" } }), Date.now());
+		assert.equal(off.ran, false);
+		assert.equal(off.reason, "disabled");
+		const missing = await watchdogTick(baseConfig({ watchdog: undefined }), Date.now());
+		assert.equal(missing.reason, "disabled");
+		assert.deepEqual(world.calls, [], "no request leaves the process while the watchdog is off");
+	} finally {
+		world.restore();
+	}
+});
+
+test("a tick probes every usable exit; the 429 is parked for the model and the healthy one is not", async () => {
+	resetWarpStateForTests();
+	try {
+		rmSync(quotaPath, { force: true });
+	} catch {}
+	const world = mockWorld({ chatStatus: { "warp-a": 429, "warp-b": 200 }, exitControl: false });
+	try {
+		const result = await watchdogTick(baseConfig(), Date.now());
+		assert.equal(result.ran, true);
+		assert.equal(result.results.length, 2, "every usable exit is probed on each tick");
+		const byExit = Object.fromEntries(result.results.map((r) => [r.exitId, r]));
+		assert.equal(byExit["warp-a"].status, 429);
+		assert.equal(byExit["warp-a"].parked, true);
+		assert.equal(byExit["warp-b"].status, 200);
+		assert.equal(byExit["warp-b"].parked, false);
+
+		// Both probes carried their exit credential, so the attribution is known.
+		assert.equal(world.proxyUrls.length, 2);
+		assert.ok(world.proxyUrls.some((url) => url.includes("warp-a:@")));
+
+		// The park landed in the ledger for that exit and that model.
+		const ledger = relay.parseQuotaLedger(readFileSync(quotaPath, "utf8"));
+		const entry = Object.values(ledger.egresses).find((e) => e && e.exit_id === "warp-a");
+		assert.ok(entry, "the 429 exit has a ledger entry");
+		const perModel = entry.parked_by_model ?? {};
+		assert.ok(
+			perModel["deepseek-v4.1-flash-free"] > Date.now(),
+			"the park names the configured model, not just the exit",
+		);
+		assert.equal(entry.parked_until, 0, "the park is scoped to the model, not global");
+
+		// Without the hot-exit contract the relay parks and asks for nothing.
+		assert.ok(!world.calls.some((call) => call.startsWith("DELETE ")), "no retire without exit_control");
+		assert.ok(
+			!world.calls.some((call) => call.startsWith("POST ") && call.includes("/exits")),
+			"no add without exit_control",
+		);
+
+		const state = watchdogStateForTests();
+		assert.equal(state.probes, 2);
+		assert.equal(state.parks, 1);
+		assert.equal(state.exits["warp-a"].status, 429);
+		assert.equal(state.exits["warp-a"].parked, true);
+		assert.equal(state.exits["warp-b"].parked, false);
+	} finally {
+		world.restore();
+	}
+});
+
+test("with the hot-exit contract, the parked exit is retired and replaced", async () => {
+	resetWarpStateForTests();
+	try {
+		rmSync(quotaPath, { force: true });
+	} catch {}
+	const world = mockWorld({ chatStatus: { "warp-a": 429, "warp-b": 200 }, exitControl: true });
+	try {
+		const result = await watchdogTick(baseConfig(), Date.now());
+		assert.equal(result.ran, true);
+		assert.deepEqual(result.hotExit, [{ exitId: "warp-a", retired: true, added: true }]);
+		assert.ok(
+			world.calls.some((call) => call.startsWith("DELETE ") && call.includes("/exit/warp-a?drain=true")),
+			"the parked exit is retired with drain",
+		);
+		assert.ok(
+			world.calls.some((call) => call.startsWith("POST ") && call.includes("/exits")),
+			"a fresh exit is requested",
+		);
+	} finally {
+		world.restore();
+	}
+});
+
+test("the interval gates the next tick in seconds, and the panel publishes the watchdog state", async () => {
+	resetWarpStateForTests();
+	try {
+		rmSync(quotaPath, { force: true });
+	} catch {}
+	const world = mockWorld({ chatStatus: { "warp-a": 200, "warp-b": 200 } });
+	try {
+		const now = Date.now();
+		const first = await watchdogTick(
+			baseConfig({ watchdog: { enabled: true, intervalSeconds: 5, model: "deepseek-v4.1-flash-free" } }),
+			now,
+		);
+		assert.equal(first.ran, true);
+		const tooSoon = await watchdogTick(
+			baseConfig({ watchdog: { enabled: true, intervalSeconds: 5, model: "deepseek-v4.1-flash-free" } }),
+			now + 2_000,
+		);
+		assert.equal(tooSoon.ran, false);
+		assert.equal(tooSoon.reason, "not_due");
+		const due = await watchdogTick(
+			baseConfig({ watchdog: { enabled: true, intervalSeconds: 5, model: "deepseek-v4.1-flash-free" } }),
+			now + 5_000,
+		);
+		assert.equal(due.ran, true);
+
+		const deps = relay.panelDeps(
+			baseConfig({
+				warpMode: "off",
+				watchdog: { enabled: true, intervalSeconds: 5, model: "deepseek-v4.1-flash-free" },
+			}),
+		);
+		const state = await deps.loadState();
+		assert.equal(state.watchdog.enabled, true);
+		assert.equal(state.watchdog.intervalSeconds, 5);
+		assert.equal(state.watchdog.model, "deepseek-v4.1-flash-free");
+		assert.equal(state.watchdog.probes, 4, "two ticks of two exits");
+		assert.equal(state.watchdog.exits["warp-a"].status, 200);
+	} finally {
+		world.restore();
+	}
+});
+
