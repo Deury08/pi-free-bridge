@@ -1127,16 +1127,26 @@ async function runWatchdogTick(config, wd, now) {
 	watchdogState.running = true;
 	const startedAt = Date.now();
 	try {
+		// The local egress is the first choice in `auto` mode: sample the public
+		// local address on every tick, before the model lookup can skip the tick,
+		// so the panel and a live local park do not go blind while no model is set.
+		let localIpResult;
+		try {
+			localIpResult = await verifyLocalIp({ now });
+		} catch (err) {
+			const message = String(err?.message ?? err);
+			logWarpEvent("watchdog_local_ip_failed", { error: message });
+			localIpResult = { checked: false, unparked: false, error: message };
+		}
+		const localFields = localIpResult.checked
+			? { localIp: localIpResult.ip, localUnparked: localIpResult.unparked === true }
+			: {};
 		const model = wd.model || (await resolveWatchdogModel(config));
 		if (!model) {
 			watchdogState.lastTickAt = now;
-			watchdogState.lastError = "no_model";
-			return { ran: false, reason: "no_model" };
+			watchdogState.lastError = localIpResult.error ?? "no_model";
+			return { ran: false, reason: "no_model", ...localFields };
 		}
-		// The local egress is the first choice in `auto` mode: the same tick that
-		// probes the exits also samples the public local address, records it for
-		// the panel and lifts a local park whose address moved.
-		const localIp = await verifyLocalIp({ now }).catch(() => undefined);
 		const detail = await readWarpExitsDetail(config, now).catch(() => undefined);
 		const entries = Array.isArray(detail) ? detail : [];
 		const usable = entries.filter(
@@ -1212,7 +1222,7 @@ async function runWatchdogTick(config, wd, now) {
 		return {
 			ran: true,
 			results,
-			...(localIp?.checked ? { localIp: localIp.ip, ...(localIp.unparked ? { localUnparked: true } : {}) } : {}),
+			...localFields,
 			...(hotExit ? { hotExit } : {}),
 		};
 	} catch (err) {
@@ -3143,9 +3153,17 @@ export async function revalidateLocalPark({ now = Date.now(), echo = echoLocalIp
  * change stops being invisible until the park clock runs out.
  */
 export async function verifyLocalIp({ now = Date.now(), echo = echoLocalIp } = {}) {
-	const currentIp = normalizeLocalIp(await echo());
-	if (!currentIp) return { checked: false, ip: localIpObserved?.ip };
+	let rawIp;
+	try {
+		rawIp = await echo();
+	} catch {
+		return { checked: false, unparked: false };
+	}
+	const currentIp = normalizeLocalIp(rawIp);
+	if (!currentIp) return { checked: false, unparked: false };
 	localIpObserved = { ip: currentIp, at: now };
+	// The address was sampled once above; revalidateLocalPark receives a thunk
+	// returning that same sample so a tick never asks the echo service twice.
 	const revalidation = await revalidateLocalPark({ now, echo: async () => currentIp });
 	return { checked: true, ip: currentIp, unparked: revalidation.unparked === true };
 }
@@ -6089,6 +6107,7 @@ export function panelDeps(config) {
 				egressNow = {
 					kind: "local",
 					ip: localIpObserved?.ip ?? null,
+					ipCheckedAt: localIpObserved?.at ?? null,
 					parked: localParkedForMs > 0,
 					parkedForMs: localParkedForMs,
 				};

@@ -366,10 +366,38 @@ test("verifyLocalIp keeps the local park when the address did not move (or the e
 	assert.equal(same.unparked, false);
 	const silent = await relay.verifyLocalIp({ now, echo: async () => undefined });
 	assert.equal(silent.checked, false);
+	assert.equal("ip" in silent, false, "an unchecked sample never present a stale address");
+	const broken = await relay.verifyLocalIp({ now, echo: async () => { throw new Error("echo down"); } });
+	assert.deepEqual(broken, { checked: false, unparked: false });
 	const deps = relay.panelDeps(baseConfig({ warpMode: "auto" }));
 	const state = await deps.loadState();
 	assert.ok(state.egress.local.parkedForMs > 0, "no evidence never lifts the park");
 	assert.equal(state.egress.local.ip, "203.0.113.20");
+});
+
+test("watchdogTick samples the local IP even when no model resolves", async () => {
+	resetWarpStateForTests();
+	rmSync(quotaPath, { force: true });
+	const now = Date.now();
+	const world = mockWorld({ localIp: "203.0.113.21" });
+	try {
+		const tick = await watchdogTick(
+			baseConfig({ warpMode: "auto", watchdog: { enabled: true, intervalSeconds: 60, model: "" } }),
+			now,
+		);
+		assert.equal(tick.ran, false);
+		assert.equal(tick.reason, "no_model");
+		assert.equal(tick.localIp, "203.0.113.21");
+		assert.equal(tick.localUnparked, false);
+		assert.equal(relay.localIpStateForTests().ip, "203.0.113.21");
+		const deps = relay.panelDeps(baseConfig({ warpMode: "off" }));
+		const state = await deps.loadState();
+		assert.equal(state.egress.now.kind, "local");
+		assert.equal(state.egress.now.ip, "203.0.113.21");
+		assert.equal(state.egress.now.ipCheckedAt, now);
+	} finally {
+		world.restore();
+	}
 });
 
 test("normalizeWarpPool defaults, clamps and refuses out-of-range values", () => {
