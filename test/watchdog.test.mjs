@@ -1,6 +1,6 @@
 // Watchdog de salidas (odd/tasks/watchdog.md, S1–S5).
 //
-// The opt-in timer sends one minimal gate-shaped request through every usable
+// The default-on timer sends one minimal gate-shaped request through every usable
 // exit; a 429 parks that exit for the configured model and, when the proxy
 // declares the hot-exit contract, retires it and asks for a fresh one.
 
@@ -141,7 +141,7 @@ function mockWorld({ chatStatus = {}, exitControl = false, localIp = "203.0.113.
 }
 
 test("normalizeWatchdog reads the three shapes and clamps the interval", () => {
-	assert.deepEqual(normalizeWatchdog(undefined), { enabled: false, intervalSeconds: 60, model: "" });
+	assert.deepEqual(normalizeWatchdog(undefined), { enabled: true, intervalSeconds: 60, model: "" });
 	assert.deepEqual(normalizeWatchdog(false), { enabled: false, intervalSeconds: 60, model: "" });
 	assert.deepEqual(normalizeWatchdog(true), { enabled: true, intervalSeconds: 60, model: "" });
 	assert.deepEqual(normalizeWatchdog({ enabled: true, intervalSeconds: 1, model: " m1 " }), {
@@ -153,7 +153,7 @@ test("normalizeWatchdog reads the three shapes and clamps the interval", () => {
 	assert.equal(normalizeWatchdog({ enabled: true, intervalSeconds: 0 }).intervalSeconds, 60);
 	assert.equal(normalizeWatchdog({ enabled: true, intervalSeconds: "x" }).intervalSeconds, 60);
 	assert.equal(normalizeWatchdog({ enabled: true, intervalSeconds: 999999999 }).intervalSeconds, 86400);
-	assert.deepEqual(normalizeWatchdog("garbage"), { enabled: false, intervalSeconds: 60, model: "" });
+	assert.deepEqual(normalizeWatchdog("garbage"), { enabled: true, intervalSeconds: 60, model: "" });
 });
 
 test("readFileWatchdog reads the key, and a missing or broken file is undefined", () => {
@@ -161,7 +161,7 @@ test("readFileWatchdog reads the key, and a missing or broken file is undefined"
 	writeFileSync(file, JSON.stringify({ watchdog: { enabled: true, intervalSeconds: 15, model: "m" } }));
 	assert.deepEqual(readFileWatchdog(file), { enabled: true, intervalSeconds: 15, model: "m" });
 	writeFileSync(file, JSON.stringify({ warpEnabled: "on" }));
-	assert.deepEqual(readFileWatchdog(file), { enabled: false, intervalSeconds: 60, model: "" });
+	assert.deepEqual(readFileWatchdog(file), { enabled: true, intervalSeconds: 60, model: "" });
 	writeFileSync(file, "{not json");
 	assert.equal(readFileWatchdog(file), undefined);
 	assert.equal(readFileWatchdog(join(scratch, "nope.json")), undefined);
@@ -182,16 +182,20 @@ test("watchdogProbeBody carries everything the gate reads and asks for one token
 	assert.match(system.content, /<env>[\s\S]*Working directory:[\s\S]*<\/env>/);
 });
 
-test("disabled or unset watchdog never probes", async () => {
+test("disabled watchdog never probes; an absent config runs by default", async () => {
 	resetWarpStateForTests();
 	const world = mockWorld();
 	try {
 		const off = await watchdogTick(baseConfig({ watchdog: { enabled: false, intervalSeconds: 60, model: "m" } }), Date.now());
 		assert.equal(off.ran, false);
 		assert.equal(off.reason, "disabled");
-		const missing = await watchdogTick(baseConfig({ watchdog: undefined }), Date.now());
-		assert.equal(missing.reason, "disabled");
+		const falseShape = await watchdogTick(baseConfig({ watchdog: false }), Date.now());
+		assert.equal(falseShape.reason, "disabled");
 		assert.deepEqual(world.calls, [], "no request leaves the process while the watchdog is off");
+		resetWarpStateForTests();
+		const on = await watchdogTick(baseConfig({ watchdog: undefined }), Date.now());
+		assert.notEqual(on.reason, "disabled", "an absent watchdog config is ON by default");
+		assert.ok(world.calls.length > 0, "the default-on watchdog reaches the catalog/exits");
 	} finally {
 		world.restore();
 	}

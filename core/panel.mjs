@@ -34,6 +34,8 @@ import { readPointer } from "./state.mjs";
 
 /** The three modes the relay understands; anything else is refused. */
 export const PANEL_MODES = ["off", "auto", "on"];
+export const PANEL_WIRE_MODES = ["v1", "v2"];
+export const MAX_WATCHDOG_INTERVAL_SECONDS = 86400;
 
 /** The page's stylesheet, kept next to its markup so the pair can be read as one
  *  thing. Tokens are the mockup's: a dark console, monospace for numbers. */
@@ -76,14 +78,16 @@ button:active{transform:scale(.99)}
 button:disabled{opacity:.6;cursor:wait}
 button.ok{border-color:rgba(52,211,153,.4);background:rgba(52,211,153,.14);color:#a7f3d0}
 button.bad{border-color:rgba(251,113,133,.45);background:rgba(251,113,133,.12);color:#fecdd3}
-input[type=number],input[type=search]{font:13px var(--mono);background:var(--bg);color:var(--text);border:1px solid var(--control-line);border-radius:8px;padding:8px 10px;min-height:38px;max-width:100%}
+input[type=number],input[type=search],select{font:13px var(--mono);background:var(--bg);color:var(--text);border:1px solid var(--control-line);border-radius:8px;padding:8px 10px;min-height:38px;max-width:100%}
 input[type=number]{width:9ch;min-width:8ch}
+select{cursor:pointer;min-width:8ch}
 input::placeholder{color:var(--dim)}
 main{max-width:1440px;margin:0 auto;padding:18px;display:grid;gap:14px}
 .cols{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));gap:14px}
-.cols>section.panel:nth-child(1){grid-column:span 4}
-.cols>section.panel:nth-child(2){grid-column:span 5}
-.cols>section.panel:nth-child(3){grid-column:span 3}
+.cols>section.panel[data-section="status"]{grid-column:span 7}
+.cols>section.panel[data-section="config"]{grid-column:span 5}
+.cols>section.panel[data-section="activity"]{grid-column:span 4}
+.cols>section.panel[data-section="models"]{grid-column:span 8}
 section.panel{background:var(--surface);border:1px solid var(--line);border-radius:14px;min-width:0;display:flex;flex-direction:column;overflow:hidden}
 section.panel>h2{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:baseline;gap:4px 8px;padding:12px 16px;border-bottom:1px solid var(--line2);font:600 12px var(--mono);letter-spacing:.09em;text-transform:uppercase;color:var(--text)}
 section.panel>h2 span{font-weight:400;letter-spacing:0;text-transform:none;color:var(--muted);font-size:12px}
@@ -110,6 +114,16 @@ section.panel>h2 span{font-weight:400;letter-spacing:0;text-transform:none;color
 .sub h3{font:600 11px var(--mono);letter-spacing:.09em;text-transform:uppercase;color:var(--muted)}
 .row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
 .row label,.row .field-label{flex:1 1 100%;color:var(--muted);font:12px var(--mono);line-height:1.4}
+.cfg{display:grid;gap:12px;align-content:start}
+.cfg-group{border:1px solid var(--line2);background:rgba(6,8,11,.38);border-radius:12px;padding:12px;display:grid;gap:10px}
+.cfg-group>h3{font:600 11px var(--mono);letter-spacing:.09em;text-transform:uppercase;color:var(--muted)}
+.field{display:grid;gap:6px;min-width:0}
+.field>label,.field>.field-label{color:var(--muted);font:12px var(--mono);line-height:1.4}
+.field-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(190px,100%),1fr));gap:10px}
+.control{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.control input[type=number],.control input[type=search],.control select{flex:1 1 120px;width:auto;min-width:0}
+.control button{flex:0 0 auto}
+.watchdog-state{border:1px solid var(--line2);background:rgba(6,8,11,.5);border-radius:10px;padding:10px 12px;display:grid;gap:4px}
 .modes{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(140px,100%),1fr));gap:8px}
 .modes button{display:flex;flex-direction:column;gap:3px;text-align:left;padding:11px;min-height:60px}
 .modes button .m{font:600 13px var(--mono)}
@@ -132,10 +146,10 @@ th.r,td.r{text-align:right;font-variant-numeric:tabular-nums}
 .toast{border:1px solid var(--line);background:var(--surface2);border-radius:10px;padding:10px 12px;font:12px var(--mono);box-shadow:0 8px 30px rgba(0,0,0,.45);pointer-events:auto}
 .toast.ok{border-color:rgba(52,211,153,.45)}.toast.bad{border-color:rgba(251,113,133,.5)}
 .toast b{display:block;margin-bottom:2px}
-@media(max-width:1100px){.cols{grid-template-columns:1fr}.cols>section.panel:nth-child(n){grid-column:span 1}}
+@media(max-width:1100px){.cols{grid-template-columns:1fr}.cols>section.panel{grid-column:1/-1}}
 @media(max-width:900px){.bar{position:static;padding:12px;gap:10px 12px}.chips{margin-left:0;width:100%;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}.chip{min-width:0}.actions{margin-left:0;width:100%;justify-content:space-between}}
-@media(max-width:700px){main{padding:12px;gap:12px}.cols{gap:12px}.chips{grid-template-columns:repeat(2,minmax(0,1fr))}.brand h1{font-size:14px}.pad{padding:12px;gap:12px}section.panel{border-radius:12px}section.panel>h2{padding:12px}.meta{grid-template-columns:1fr}.meta .wide{grid-column:auto}.modes{grid-template-columns:1fr}.row input[type=number],.row input[type=search]{flex:1 1 100%;width:100%}button,input[type=number],input[type=search]{min-height:44px}table{font-size:13px}th,td{padding:8px 10px}.tools{width:100%}.tools input[type=search]{flex:1 1 100%;min-height:44px}.toasts{left:12px;right:12px;bottom:12px;max-width:none;align-items:stretch}.toast{width:100%}.log{max-height:min(200px,35vh)}}
-@media(max-width:380px){.chips{grid-template-columns:repeat(2,minmax(0,1fr))}.actions{flex-wrap:wrap}.row button{flex:1 1 100%}}
+@media(max-width:700px){main{padding:12px;gap:12px}.cols{gap:12px}.chips{grid-template-columns:repeat(2,minmax(0,1fr))}.brand h1{font-size:14px}.pad{padding:12px;gap:12px}section.panel{border-radius:12px}section.panel>h2{padding:12px}.meta{grid-template-columns:1fr}.meta .wide{grid-column:auto}.modes{grid-template-columns:1fr}.field-grid{grid-template-columns:1fr}.cfg-group{padding:10px}.row input[type=number],.row input[type=search],.row select,.control input[type=number],.control input[type=search],.control select{flex:1 1 100%;width:100%}button,input[type=number],input[type=search],select{min-height:44px}table{font-size:13px}th,td{padding:8px 10px}.tools{width:100%}.tools input[type=search]{flex:1 1 100%;min-height:44px}.toasts{left:12px;right:12px;bottom:12px;max-width:none;align-items:stretch}.toast{width:100%}.log{max-height:min(200px,35vh)}}
+@media(max-width:380px){.chips{grid-template-columns:repeat(2,minmax(0,1fr))}.actions{flex-wrap:wrap}.row button,.control button{flex:1 1 100%}}
 @media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
 `;
 
@@ -222,9 +236,14 @@ export function renderPanel(state = {}) {
 	const poolSource = settings && typeof settings.warpPoolSizeSource === "string" ? settings.warpPoolSizeSource : null;
 	const exitRows = Array.isArray(state.exits) ? state.exits : null;
 	const parkedRows = Array.isArray(state.parked) ? state.parked : null;
-	// The opt-in watchdog: setting plus the last tick's per-exit probe state.
+	// The default-on watchdog: setting plus the last tick's per-exit probe state.
 	const watchdog = state.watchdog && typeof state.watchdog === "object" ? state.watchdog : null;
-	const watchdogEnabled = watchdog ? watchdog.enabled === true : false;
+	const watchdogEnabled = watchdog ? watchdog.enabled !== false : true;
+	const watchdogInterval = watchdog && Number.isFinite(Number(watchdog.intervalSeconds))
+		? Math.max(1, Math.round(Number(watchdog.intervalSeconds)))
+		: 60;
+	const watchdogModel = watchdog && typeof watchdog.model === "string" ? watchdog.model : "";
+	const wireMode = settings && PANEL_WIRE_MODES.includes(settings.wireMode) ? settings.wireMode : null;
 	const watchdogExits = watchdog && watchdog.exits && typeof watchdog.exits === "object" ? Object.entries(watchdog.exits) : [];
 	const watchdogLine = !watchdog
 		? "El relay no publica el watchdog."
@@ -234,9 +253,7 @@ export function renderPanel(state = {}) {
 	const watchdogStats = watchdog
 		? `${watchdog.probes ?? 0} sondas · ${watchdog.parks ?? 0} parqueos · última ${watchdog.lastTickAt ? new Date(watchdog.lastTickAt).toISOString() : "—"}${watchdog.lastError ? ` · error: ${watchdog.lastError}` : ""}`
 		: "sin datos";
-	const watchdogBlock = `<p class="hint" id="watchdog-line">${escapeHtml(watchdogLine)}</p>
-					<p class="hint" id="watchdog-stats">${escapeHtml(watchdogStats)}</p>
-					<div class="table-wrap" id="watchdog-exits" role="region" aria-label="Sondeos del watchdog" tabindex="0"><table><caption class="sr-only">Último sondeo por salida WARP</caption><thead><tr><th scope="col">salida</th><th scope="col">último sondeo</th></tr></thead><tbody>${
+	const watchdogTable = `<div class="table-wrap" id="watchdog-exits" role="region" aria-label="Sondeos del watchdog" tabindex="0"><table><caption class="sr-only">Último sondeo por salida WARP</caption><thead><tr><th scope="col">salida</th><th scope="col">último sondeo</th></tr></thead><tbody>${
 						watchdogExits.length === 0
 							? `<tr><td colspan="2" class="hint">Sin sondas todavía.</td></tr>`
 							: watchdogExits
@@ -373,8 +390,8 @@ export function renderPanel(state = {}) {
 
 <main id="main" tabindex="-1">
 	<div class="cols">
-		<section class="panel" aria-labelledby="egress-title">
-			<h2 id="egress-title">Egress <span>de dónde sale cada llamada</span></h2>
+		<section class="panel" data-section="status" aria-labelledby="egress-title">
+			<h2 id="egress-title">Estado y egress <span>de dónde sale cada llamada y qué está pasando</span></h2>
 			<div class="pad">
 				${gateNote}
 				<div class="gauge">
@@ -411,88 +428,145 @@ export function renderPanel(state = {}) {
 			</div>
 		</section>
 
-		<section class="panel" aria-labelledby="mode-title">
-			<h2 id="mode-title">Modo <span>se aplica al relay sin reiniciarlo</span></h2>
-			<div class="pad">
-				<div class="modes" role="group" aria-label="Modo de WARP">
-					${modeButton("off", "nunca sale por WARP")}
-					${modeButton("auto", "tu IP primero, WARP al agotarse")}
-					${modeButton("on", "todo por WARP, 502 si falla")}
-				</div>
-				<div class="row">
-					<button type="button" id="apply">Aplicar modo</button>
-				</div>
-				<p class="hint" id="mode-hint">Elegir un modo no lo aplica: revisá y confirmá con Aplicar.</p>
-				<div class="sub">
-					<h3>Reparto de salidas WARP</h3>
-					<div class="modes" role="group" aria-label="Reparto de salidas WARP">
-						${exitModeButton("default", "como hoy: siempre la primera salida sana")}
-						${exitModeButton("fifo", "agota la primera salida antes de pasar a la siguiente")}
-						${exitModeButton("parallel", "alterna: dos peticiones seguidas no salen por la misma")}
+		<section class="panel" data-section="config" aria-labelledby="config-title">
+			<h2 id="config-title">Configuración <span>cada cambio se aplica en caliente, sin reiniciar el relay</span></h2>
+			<div class="pad cfg">
+				<div class="cfg-group">
+					<h3>WARP · modo y reparto</h3>
+					<div class="field">
+						<span class="field-label" id="mode-label">Modo WARP</span>
+						<div class="modes" role="group" aria-label="Modo de WARP">
+							${modeButton("off", "nunca sale por WARP")}
+							${modeButton("auto", "tu IP primero, WARP al agotarse")}
+							${modeButton("on", "todo por WARP, 502 si falla")}
+						</div>
+						<div class="row">
+							<button type="button" id="apply">Aplicar modo</button>
+						</div>
+						<p class="hint" id="mode-hint">Elegir un modo no lo aplica: revisá y confirmá con Aplicar.</p>
 					</div>
-					${exitModeLine}
-					<div class="row">
-						<button type="button" id="apply-exit">Aplicar reparto</button>
+					<div class="sub">
+						<h3>Reparto de salidas WARP</h3>
+						<div class="modes" role="group" aria-label="Reparto de salidas WARP">
+							${exitModeButton("default", "como hoy: siempre la primera salida sana")}
+							${exitModeButton("fifo", "agota la primera salida antes de pasar a la siguiente")}
+							${exitModeButton("parallel", "alterna: dos peticiones seguidas no salen por la misma")}
+						</div>
+						${exitModeLine}
+						<div class="row">
+							<button type="button" id="apply-exit">Aplicar reparto</button>
+						</div>
+						<p class="hint" id="exit-hint">Elegir un reparto no lo aplica: revisá y confirmá con Aplicar reparto.</p>
+						<p class="hint" id="exit-distribution">La distribución por salida no se muestra: el relay todavía no publica el contador por salida.</p>
 					</div>
-					<p class="hint" id="exit-hint">Elegir un reparto no lo aplica: revisá y confirmá con Aplicar reparto.</p>
-					<p class="hint" id="exit-distribution">La distribución por salida no se muestra: el relay todavía no publica el contador por salida.</p>
 				</div>
-				<div class="sub">
-					<h3>Salidas WARP</h3>
-					<div class="row">
-						<label for="max-exits">Cuántas salidas usa el relay (1–64)</label>
-						<input id="max-exits" type="number" min="1" max="64" step="1" inputmode="numeric" value="${maxExits === null ? "" : escapeHtml(String(maxExits))}" placeholder="sin límite" aria-describedby="max-exits-hint">
-						<button type="button" id="apply-max-exits">Aplicar máximo</button>
+
+				<div class="cfg-group">
+					<h3>Salidas WARP · cantidad</h3>
+					<div class="field-grid">
+						<div class="field">
+							<label for="max-exits">Cuántas salidas usa el relay (1–64)</label>
+							<div class="control">
+								<input id="max-exits" type="number" min="1" max="64" step="1" inputmode="numeric" value="${maxExits === null ? "" : escapeHtml(String(maxExits))}" placeholder="sin límite" aria-describedby="max-exits-hint">
+								<button type="button" id="apply-max-exits">Aplicar máximo</button>
+							</div>
+							<p class="hint" id="max-exits-hint">${
+								maxExits !== null
+									? `El relay usa hasta ${escapeHtml(String(maxExits))} ${maxExits === 1 ? "salida" : "salidas"} del pool WARP.`
+									: settings
+										? "El relay usa todas las salidas del pool (sin límite)."
+										: "sin datos"
+							}</p>
+						</div>
+						<div class="field">
+							<label for="pool-size">Tamaño del pool del proxy WARP (1–64)</label>
+							<div class="control">
+								<input id="pool-size" type="number" min="1" max="64" step="1" inputmode="numeric" value="${poolSize === null ? "" : escapeHtml(String(poolSize))}" placeholder="—" aria-describedby="pool-size-hint">
+								<button type="button" id="apply-pool-size">Aplicar pool</button>
+							</div>
+							<p class="hint" id="pool-size-hint">${
+								poolSize !== null
+									? `El proxy WARP trabaja con ${escapeHtml(String(poolSize))} ${poolSize === 1 ? "salida" : "salidas"}${poolSource === "proxy" ? " (publicado por el proxy)" : " (configurado)"}. Al aplicar se cambia el pool en caliente si el proxy lo permite; la config queda guardada para el próximo reinicio.`
+									: "El proxy no publicó su tamaño de pool. Escribí un número para fijarlo; se aplica en caliente si el proxy lo permite o al reiniciar."
+							}</p>
+						</div>
 					</div>
-					<p class="hint" id="max-exits-hint">${
-						maxExits !== null
-							? `El relay usa hasta ${escapeHtml(String(maxExits))} ${maxExits === 1 ? "salida" : "salidas"} del pool WARP.`
-							: settings
-								? "El relay usa todas las salidas del pool (sin límite)."
-								: "sin datos"
-					}</p>
-					<div class="row">
-						<label for="pool-size">Tamaño del pool del proxy WARP (1–64)</label>
-						<input id="pool-size" type="number" min="1" max="64" step="1" inputmode="numeric" value="${poolSize === null ? "" : escapeHtml(String(poolSize))}" placeholder="—" aria-describedby="pool-size-hint">
-						<button type="button" id="apply-pool-size">Aplicar pool</button>
-					</div>
-					<p class="hint" id="pool-size-hint">${
-						poolSize !== null
-							? `El proxy WARP trabaja con ${escapeHtml(String(poolSize))} ${poolSize === 1 ? "salida" : "salidas"}${poolSource === "proxy" ? " (publicado por el proxy)" : " (configurado)"}. Al aplicar se cambia el pool en caliente si el proxy lo permite; la config queda guardada para el próximo reinicio.`
-							: "El proxy no publicó su tamaño de pool. Escribí un número para fijarlo; se aplica en caliente si el proxy lo permite o al reiniciar."
-					}</p>
 				</div>
-				<div class="sub">
+
+				<div class="cfg-group">
 					<h3>Watchdog de salidas</h3>
-					<div class="row">
+					<div class="field">
 						<span class="field-label" id="watchdog-label">Sondear las salidas cada tanto y parkear las que dan 429</span>
-						<button type="button" id="watchdog-toggle" aria-pressed="${watchdogEnabled}" aria-labelledby="watchdog-label watchdog-toggle" aria-describedby="watchdog-line watchdog-stats">${watchdogEnabled ? "Desactivar" : "Activar"}</button>
+						<div class="row">
+							<button type="button" id="watchdog-toggle" aria-pressed="${watchdogEnabled}" aria-labelledby="watchdog-label watchdog-toggle" aria-describedby="watchdog-line watchdog-stats">${watchdogEnabled ? "Desactivar" : "Activar"}</button>
+						</div>
+						<p class="hint">Cada tick manda una petición mínima por cada salida usable con el modelo fijado; un 429 la parkea y pide otra si el proxy puede levantarla. Viene encendido por defecto.</p>
 					</div>
-					<p class="hint">Cada tick manda una petición mínima por cada salida usable con el modelo fijado; un 429 la parkea y pide otra si el proxy puede levantarla.</p>
-					${watchdogBlock}
+					<div class="field-grid">
+						<div class="field">
+							<label for="watchdog-interval">Cada cuánto sondea (segundos, 1–86400)</label>
+							<input id="watchdog-interval" type="number" min="1" max="86400" step="1" inputmode="numeric" value="${escapeHtml(String(watchdogInterval))}" aria-describedby="watchdog-interval-hint">
+							<p class="hint" id="watchdog-interval-hint">Intervalo entre sondeos del watchdog. Por defecto 60 s.</p>
+						</div>
+						<div class="field">
+							<label for="watchdog-model">Modelo del watchdog</label>
+							<input id="watchdog-model" type="search" value="${escapeHtml(watchdogModel)}" placeholder="vacío = primer modelo gratis" list="watchdog-models" aria-describedby="watchdog-model-hint">
+							<datalist id="watchdog-models">${models.map((model) => `<option value="${escapeHtml(model.id ?? "")}"></option>`).join("")}</datalist>
+							<p class="hint" id="watchdog-model-hint">Vacío usa el primer modelo gratis del catálogo.</p>
+						</div>
+					</div>
+					<div class="row">
+						<button type="button" id="apply-watchdog">Guardar watchdog</button>
+					</div>
+					<div class="watchdog-state">
+						<p class="hint" id="watchdog-line">${escapeHtml(watchdogLine)}</p>
+						<p class="hint" id="watchdog-stats">${escapeHtml(watchdogStats)}</p>
+					</div>
+					${watchdogTable}
 				</div>
-				<div class="sub">
+
+				<div class="cfg-group">
 					<h3>Reemplazo de salidas parqueadas</h3>
 					<p class="hint">Una salida parqueada se reemplaza solo si le queda más tiempo que el umbral y el reemplazo no rompe el piso de salidas usables. Un parqueo corto se espera.</p>
-					<div class="row">
-						<label for="pool-min-park">Reemplazar si le queda más de (segundos)</label>
-						<input id="pool-min-park" type="number" min="0" max="86400" step="1" inputmode="numeric" value="${poolMinPark === null ? "" : escapeHtml(String(poolMinPark))}" placeholder="600" aria-describedby="pool-min-park-hint">
+					<div class="field-grid">
+						<div class="field">
+							<label for="pool-min-park">Reemplazar si le queda más de (segundos)</label>
+							<input id="pool-min-park" type="number" min="0" max="86400" step="1" inputmode="numeric" value="${poolMinPark === null ? "" : escapeHtml(String(poolMinPark))}" placeholder="600" aria-describedby="pool-min-park-hint">
+						</div>
+						<div class="field">
+							<label for="pool-min-usable">Piso de salidas usables (0–100)</label>
+							<input id="pool-min-usable" type="number" min="0" max="100" step="1" inputmode="numeric" value="${poolMinUsable === null ? "" : escapeHtml(String(poolMinUsable))}" placeholder="1" aria-describedby="pool-min-park-hint">
+						</div>
+						<div class="field">
+							<label for="pool-max-replaces">Tope de reemplazos por tick (0–100)</label>
+							<input id="pool-max-replaces" type="number" min="0" max="100" step="1" inputmode="numeric" value="${poolMaxReplaces === null ? "" : escapeHtml(String(poolMaxReplaces))}" placeholder="2" aria-describedby="pool-min-park-hint">
+						</div>
 					</div>
 					<div class="row">
-						<label for="pool-min-usable">Piso de salidas usables (0–100)</label>
-						<input id="pool-min-usable" type="number" min="0" max="100" step="1" inputmode="numeric" value="${poolMinUsable === null ? "" : escapeHtml(String(poolMinUsable))}" placeholder="1" aria-describedby="pool-min-park-hint">
-					</div>
-					<div class="row">
-						<label for="pool-max-replaces">Tope de reemplazos por tick (0–100)</label>
-						<input id="pool-max-replaces" type="number" min="0" max="100" step="1" inputmode="numeric" value="${poolMaxReplaces === null ? "" : escapeHtml(String(poolMaxReplaces))}" placeholder="2" aria-describedby="pool-min-park-hint">
 						<button type="button" id="apply-warp-pool">Aplicar reemplazo</button>
 					</div>
 					<p class="hint" id="pool-min-park-hint">${poolMinPark !== null ? `Hoy: reemplaza parqueos de más de ${escapeHtml(String(poolMinPark))} s; piso ${escapeHtml(String(poolMinUsable))}; tope ${escapeHtml(String(poolMaxReplaces))} por tick.` : "Sin datos del relay."}</p>
 				</div>
+
+				<div class="cfg-group">
+					<h3>Avanzado · modo de hilo</h3>
+					<div class="field">
+						<label for="wire-mode">Formato de peticiones al gate (v1 / v2)</label>
+						<div class="control">
+							<select id="wire-mode" aria-describedby="wire-mode-hint">
+								<option value=""${wireMode === null ? " selected" : ""} disabled>sin datos</option>
+								<option value="v1"${wireMode === "v1" ? " selected" : ""}>v1</option>
+								<option value="v2"${wireMode === "v2" ? " selected" : ""}>v2</option>
+							</select>
+							<button type="button" id="apply-wire-mode">Aplicar modo de hilo</button>
+						</div>
+						<p class="hint" id="wire-mode-hint">${wireMode ? `Modo actual: ${escapeHtml(wireMode)}. ` : ""}v2 agrega el formato nuevo de las peticiones al gate; se aplica en la próxima petición. Si RELAY_WIRE_MODE está fijado por entorno, el relay rechaza el cambio.</p>
+					</div>
+				</div>
 			</div>
 		</section>
 
-		<section class="panel" aria-labelledby="activity-title">
+		<section class="panel" data-section="activity" aria-labelledby="activity-title">
 			<h2 id="activity-title">Actividad <span>lo que el relay sabe ahora</span></h2>
 			<div class="pad">
 				<div class="tools">
@@ -509,30 +583,30 @@ export function renderPanel(state = {}) {
 				</dl>
 			</div>
 		</section>
-	</div>
 
-	<section class="panel" aria-labelledby="models-title">
-		<h2 id="models-title">Modelos <span id="models-summary">${models.length > 0 ? `${models.length} en el catálogo` : "catálogo sin datos"} · mismo egress para todos</span></h2>
-		<div class="pad" style="padding-bottom:0">
-			<div class="tools">
-				<input type="search" id="model-search" placeholder="buscar modelo…" aria-label="Buscar modelo">
-				<span class="tools" role="group" aria-label="Filtrar catálogo">
-					<button type="button" class="model-filter" data-filter="all" aria-pressed="true">Todos</button>
-					<button type="button" class="model-filter" data-filter="free" aria-pressed="false">Free</button>
-				</span>
-				<span class="pill" id="model-count">${models.length} ${models.length === 1 ? "visible" : "visibles"}</span>
+		<section class="panel" data-section="models" aria-labelledby="models-title">
+			<h2 id="models-title">Modelos <span id="models-summary">${models.length > 0 ? `${models.length} en el catálogo` : "catálogo sin datos"} · mismo egress para todos</span></h2>
+			<div class="pad" style="padding-bottom:0">
+				<div class="tools">
+					<input type="search" id="model-search" placeholder="buscar modelo…" aria-label="Buscar modelo">
+					<span class="tools" role="group" aria-label="Filtrar catálogo">
+						<button type="button" class="model-filter" data-filter="all" aria-pressed="true">Todos</button>
+						<button type="button" class="model-filter" data-filter="free" aria-pressed="false">Free</button>
+					</span>
+					<span class="pill" id="model-count">${models.length} ${models.length === 1 ? "visible" : "visibles"}</span>
+				</div>
 			</div>
-		</div>
-		<div class="table-wrap" role="region" aria-label="Catálogo de modelos" tabindex="0">
-			<table>
-				<caption class="sr-only">Modelos disponibles, hosts y estado</caption>
-				<thead><tr>
-					<th scope="col">modelo</th><th scope="col">hosts</th><th scope="col">estado</th><th scope="col" class="r">p50</th>
-				</tr></thead>
-				<tbody id="models-tbody">${modelRows}</tbody>
-			</table>
-		</div>
-	</section>
+			<div class="table-wrap" role="region" aria-label="Catálogo de modelos" tabindex="0">
+				<table>
+					<caption class="sr-only">Modelos disponibles, hosts y estado</caption>
+					<thead><tr>
+						<th scope="col">modelo</th><th scope="col">hosts</th><th scope="col">estado</th><th scope="col" class="r">p50</th>
+					</tr></thead>
+					<tbody id="models-tbody">${modelRows}</tbody>
+				</table>
+			</div>
+		</section>
+	</div>
 </main>
 
 <script>
@@ -546,6 +620,7 @@ export function renderPanel(state = {}) {
 	let chosenExit = null;
 	const MODES = ["off", "auto", "on"];
 	const EXIT_MODES = ["default", "fifo", "parallel"];
+	const WIRE_MODES = ["v1", "v2"];
 	const modeHintDefault = document.getElementById("mode-hint")?.textContent ?? "";
 	const exitHintDefault = document.getElementById("exit-hint")?.textContent ?? "";
 
@@ -918,11 +993,30 @@ export function renderPanel(state = {}) {
 					? "El relay publica «" + esc(warp.warpExitMode) + "», que este panel no reconoce; los válidos son " + esc(EXIT_MODES.join(", ")) + "."
 					: "El relay no está publicando el reparto de salidas: este panel no muestra un valor inventado.";
 		}
+		const wireSelect = document.getElementById("wire-mode");
+		if (wireSelect && document.activeElement !== wireSelect) {
+			wireSelect.value = settings && WIRE_MODES.includes(settings.wireMode) ? settings.wireMode : "";
+		}
+		const liveWire = settings && WIRE_MODES.includes(settings.wireMode) ? settings.wireMode : null;
+		const wireHint = document.getElementById("wire-mode-hint");
+		if (wireHint) {
+			wireHint.textContent =
+				(liveWire ? "Modo actual: " + liveWire + ". " : "Modo de hilo sin datos. ") +
+				"v2 agrega el formato nuevo de las peticiones al gate; se aplica en la próxima petición. Si RELAY_WIRE_MODE está fijado por entorno, el relay rechaza el cambio.";
+		}
 		const wd = state.watchdog && typeof state.watchdog === "object" ? state.watchdog : null;
 		const wdToggle = document.getElementById("watchdog-toggle");
 		if (wd && wdToggle) {
-			wdToggle.setAttribute("aria-pressed", wd.enabled ? "true" : "false");
-			wdToggle.textContent = wd.enabled ? "Desactivar" : "Activar";
+			wdToggle.setAttribute("aria-pressed", wd.enabled !== false ? "true" : "false");
+			wdToggle.textContent = wd.enabled !== false ? "Desactivar" : "Activar";
+		}
+		const wdIntervalInput = document.getElementById("watchdog-interval");
+		if (wd && wdIntervalInput && document.activeElement !== wdIntervalInput && Number.isFinite(Number(wd.intervalSeconds))) {
+			wdIntervalInput.value = String(Math.max(1, Math.round(Number(wd.intervalSeconds))));
+		}
+		const wdModelInput = document.getElementById("watchdog-model");
+		if (wd && wdModelInput && document.activeElement !== wdModelInput) {
+			wdModelInput.value = typeof wd.model === "string" ? wd.model : "";
 		}
 		const wdLine = document.getElementById("watchdog-line");
 		if (wd && wdLine) {
@@ -1041,6 +1135,24 @@ export function renderPanel(state = {}) {
 		watchdogToggle.addEventListener("click", async () => {
 			const enabled = watchdogToggle.getAttribute("aria-pressed") !== "true";
 			await runAction(watchdogToggle, enabled ? "Activando…" : "Desactivando…", () => post("${PANEL_PATH}/watchdog", { enabled }));
+		});
+	}
+
+	const applyWatchdogButton = document.getElementById("apply-watchdog");
+	if (applyWatchdogButton) {
+		applyWatchdogButton.addEventListener("click", async () => {
+			const intervalSeconds = document.getElementById("watchdog-interval")?.value ?? "";
+			const model = document.getElementById("watchdog-model")?.value ?? "";
+			await runAction(applyWatchdogButton, "Guardando…", () => post("${PANEL_PATH}/watchdog", { intervalSeconds, model }));
+		});
+	}
+
+	const applyWireButton = document.getElementById("apply-wire-mode");
+	if (applyWireButton) {
+		applyWireButton.addEventListener("click", async () => {
+			const target = String(document.getElementById("wire-mode")?.value ?? "").trim().toLowerCase();
+			if (!WIRE_MODES.includes(target)) return announce("Elegí v1 o v2 primero.");
+			await runAction(applyWireButton, "Aplicando…", () => post("${PANEL_PATH}/wire-mode", { mode: target }));
 		});
 	}
 
@@ -1234,6 +1346,34 @@ export async function handlePanel(request, deps) {
 		return { status: result?.ok === false ? 409 : 200, headers: { "content-type": "application/json" }, body: JSON.stringify(result) };
 	}
 
+	if (pathname === `${PANEL_PATH}/wire-mode` && method === "POST") {
+		const value = String(request.body?.mode ?? "").trim().toLowerCase();
+		if (!PANEL_WIRE_MODES.includes(value)) {
+			return {
+				status: 400,
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify({
+					ok: false,
+					title: "Modo de hilo inválido",
+					lines: [`«${value}» no es un modo de hilo. Elegí ${PANEL_WIRE_MODES.join(" o ")}. Nada cambió.`],
+				}),
+			};
+		}
+		if (typeof deps.setWireMode !== "function") {
+			return {
+				status: 503,
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify({
+					ok: false,
+					title: "Sin cablear",
+					lines: ["Este relay no puede cambiar el modo de hilo todavía. Nada cambió."],
+				}),
+			};
+		}
+		const result = await deps.setWireMode(value);
+		return { status: result?.ok === false ? 409 : 200, headers: { "content-type": "application/json" }, body: JSON.stringify(result) };
+	}
+
 	if (pathname === `${PANEL_PATH}/max-exits` && method === "POST") {
 		// S2 (panel-vivo): a whole count of at least one, checked here before any
 		// writer sees it. Anything else is refused and nothing is written.
@@ -1306,14 +1446,14 @@ export async function handlePanel(request, deps) {
 		if (typeof body.enabled === "boolean") payload.enabled = body.enabled;
 		if (body.intervalSeconds !== undefined) {
 			const interval = Number(body.intervalSeconds);
-			if (!Number.isFinite(interval) || interval < 1) {
+			if (!Number.isFinite(interval) || interval < 1 || interval > MAX_WATCHDOG_INTERVAL_SECONDS) {
 				return {
 					status: 400,
 					headers: { "content-type": "application/json" },
 					body: JSON.stringify({
 						ok: false,
 						title: "Intervalo inválido",
-						lines: [`«${String(body.intervalSeconds)}» no es un intervalo. Tiene que ser un número de segundos mayor o igual a 1. Nada cambió.`],
+						lines: [`«${String(body.intervalSeconds)}» no es un intervalo. Tiene que ser un número entero de segundos entre 1 y ${MAX_WATCHDOG_INTERVAL_SECONDS}. Nada cambió.`],
 					}),
 				};
 			}

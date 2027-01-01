@@ -173,11 +173,11 @@ reiniciar».
 
 **Panel web.** El relay sirve `http://127.0.0.1:8788/panel` (mismo origen, sin
 abrir puertos nuevos) y se refresca cada 2 segundos leyendo `/health` sin
-recargar. La consola tiene vistas de **Egress** (egress local, exits usables,
-**Egress actual**, tablas **Salidas** y **Parqueadas**, esta última con modelos
-parqueados por modelo), **Modo** (`off`/`auto`/`on` y reparto `default`/`fifo`/
-`parallel`), **Salidas WARP** (inputs de tope de salidas y pool del proxy),
-**Actividad** y **Modelos**.
+recargar. La consola se organiza en cuatro paneles: **Estado y egress** (egress local,
+exits usables, **Egress actual**, tablas **Salidas** y **Parqueadas**, esta
+última con modelos parqueados por modelo), **Configuración** (tarjetas para
+WARP modo/reparto, cantidad de salidas y pool, watchdog, reemplazo de salidas
+parqueadas y modo de hilo avanzado), **Actividad** y **Modelos**.
 
 Los controles escriben la misma configuración que el menú compartido:
 `warpMaxExits` (entero `1..64`) y el reparto se aplican en la próxima petición
@@ -209,8 +209,9 @@ pisar lo que el operador está escribiendo.
 
 Si el operador quiere ver el panel desde otro lado, `RELAY_PANEL_PORT` abre una
 puerta que sólo contesta `/panel`, `/panel/state`, `/panel/mode`,
-`/panel/exit-mode`, `/panel/max-exits`, `/panel/pool-size`,
-`/panel/warp-pool` y `/panel/recycle` (nunca `/health`, `/v1` ni el chat);
+`/panel/exit-mode`, `/panel/wire-mode`, `/panel/max-exits`, `/panel/pool-size`,
+`/panel/watchdog`, `/panel/warp-pool` y `/panel/recycle` (nunca `/health`,
+`/v1` ni el chat);
 `RELAY_PANEL_HOST` elige su interfaz y por defecto es `127.0.0.1`. En Docker se
 puede usar `RELAY_PANEL_HOST=0.0.0.0` sólo para esa puerta.
 
@@ -702,13 +703,17 @@ y no vuelve a ofrecer local primero hasta ese momento más 10s de margen.
   nada: un parqueo sin evidencia se conserva.
 - El estado se persiste en el ledger (S10) y se relee al arrancar.
 
-### Watchdog de salidas (opt-in)
+### Watchdog de salidas (encendido por defecto)
 
-Apagado por defecto. Se activa con la clave `watchdog` del config JSON, o desde
-el panel (bloque «Watchdog de salidas») o los menús de Pi y de OpenCode
-(ítem «Watchdog de salidas»). Cada cuánto corre se configura en **segundos**
-(mínimo 1, máximo 86400, default 60) y el modelo es fijo y configurable; si se
-omite el modelo, el watchdog usa el primer modelo gratis que publica el catálogo.
+Encendido por defecto: si la clave `watchdog` falta o es `true`, el watchdog ya
+sondea. Se apaga solo con `"watchdog": false` o `enabled: false`, o desde el
+panel (bloque «Watchdog de salidas») o los menús de Pi y de OpenCode (ítem
+«Watchdog de salidas»). Cada cuánto corre se configura en el panel o en el
+config JSON en **segundos** (mínimo 1, máximo 86400, default 60) y el modelo es
+fijo y configurable; si se omite el modelo, el watchdog usa el primer modelo
+gratis que publica el catálogo. El panel expone también el modo de hilo
+(`wireMode`: `v1`/`v2`, ruta `POST /panel/wire-mode`); si `RELAY_WIRE_MODE` está
+fijado por entorno, el relay rechaza el cambio desde el panel.
 
 ```json
 {
@@ -717,7 +722,7 @@ omite el modelo, el watchdog usa el primer modelo gratis que publica el catálog
 ```
 
 También acepta el atajo `"watchdog": true` (equivalente a activado con los
-defaults).
+defaults). Para apagarlo: `"watchdog": false`.
 
 ### Reemplazo de salidas parqueadas (`warpPool`)
 
@@ -1010,7 +1015,7 @@ quien lo publicó fuera confiable.
 | `PI_FREE_BRIDGE_WARP_PROXY` | URL del proxy WARP (por defecto `http://127.0.0.1:8789`) |
 | `PI_FREE_BRIDGE_WARP_BIN` | Ruta al binario `warp-minimal` (precedencia sobre `warpBin` en config) |
 | `~/.pi/agent/pi-free-bridge.json` → `warpBin` | Ruta al binario; si no hay ninguna y no responde, Pi ofrece descargar e instalar la release oficial (te lo pregunta antes) |
-| `~/.pi/agent/pi-free-bridge.json` → `watchdog` | Watchdog de salidas (opt-in): `true` o `{ "enabled", "intervalSeconds", "model" }`. Apagado si falta |
+| `~/.pi/agent/pi-free-bridge.json` → `watchdog` | Watchdog de salidas (encendido por defecto): `true`, `false` o `{ "enabled", "intervalSeconds", "model" }`. Si falta, queda encendido; `false` lo apaga |
 | `~/.pi/agent/pi-free-bridge.json` → `warpPool` | Regla de reemplazo de salidas parqueadas: `{ "minParkSecondsToReplace", "minUsableExits", "maxReplacesPerTick" }` (defaults 600 / 1 / 2); editable desde el panel |
 | `~/.pi/agent/pi-free-bridge.json` → `relayPort` | Puerto del relay (por defecto `8788`) |
 | `PI_FREE_BRIDGE_RELAY_PORT` | Pisa el puerto del relay |
