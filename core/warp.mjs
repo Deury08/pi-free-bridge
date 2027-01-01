@@ -816,6 +816,53 @@ export function parseTraceFact(body) {
 	};
 }
 
+/** T1: Cloudflare's trace keeping the egress address. The route guard compares
+ *  the address the tunnel leaves through with the one the host leaves through
+ *  directly: a nested system WARP/VPN makes both the same, so our `warp=on`
+ *  trace is healthy while the direct traffic still burns the shared quota.
+ *  @returns {{ traffic: boolean, tunnel: boolean, ip: string | undefined }} */
+export function parseTraceEgress(body) {
+	const text = typeof body === "string" ? body : "";
+	const lines = text.split("\n").map((line) => line.trim());
+	const ipLine = lines.find((line) => line.startsWith("ip="));
+	const ip = ipLine ? ipLine.slice("ip=".length).trim() : "";
+	return {
+		traffic: text.length > 0,
+		tunnel: lines.includes("warp=on"),
+		ip: ip || undefined,
+	};
+}
+
+/** T1: true only when both traces answered with the same egress IP. Unknown on
+ *  either side (no trace, no `ip=` line) is never a mismatch. */
+export function warpRouteMismatch({ tunnel, direct }) {
+	const left = parseTraceEgress(tunnel);
+	const right = parseTraceEgress(direct);
+	if (!left.ip || !right.ip) return false;
+	return left.ip === right.ip;
+}
+
+/** T1: ask both sides and compare. A throw or a non-200 is unknown, never a
+ *  mismatch, and this never throws: the guard reports, it does not decide.
+ *  @param {object} deps
+ *  @param {() => Promise<{ status: number, body: string }>} deps.throughTunnel
+ *  @param {() => Promise<{ status: number, body: string }>} deps.direct
+ *  @returns {Promise<boolean>} */
+export async function probeWarpRouteMismatch(deps) {
+	const ask = async (call) => {
+		try {
+			const answer = await call();
+			if (!answer || answer.status !== 200) return undefined;
+			return answer.body;
+		} catch {
+			return undefined;
+		}
+	};
+	const tunnel = await ask(deps.throughTunnel);
+	const direct = await ask(deps.direct);
+	return warpRouteMismatch({ tunnel, direct });
+}
+
 /** S30f: the downloaded binary must carry traffic, not merely declare exits.
  *
  *  The startup check reads a declaration; this reads a result. They answer
@@ -865,7 +912,14 @@ export async function probeWarpTraffic(deps) {
  *  caller may block, retry or roll back on it, and the install stands either way.
  *  `unknown` is "nobody asked", which is not a finding.
  *  @returns {string[]} */
-export function warpTrafficReport({ health, traffic }) {
+export function warpTrafficReport({ health, traffic, routeMismatch }) {
+	if (routeMismatch === true) {
+		return [
+			"  La ruta directa de este host comparte la IP de egreso con el túnel:",
+			"  hay un WARP/VPN del sistema anidado delante, y el tráfico que sale",
+			"  directo quema cuota compartida igual. Este informe no decide nada.",
+		];
+	}
 	const body = health;
 	const exits = Array.isArray(body?.exits) ? body.exits.length : 0;
 	if (traffic === "not-tunnelling") {
