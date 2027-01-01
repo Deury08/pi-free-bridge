@@ -262,25 +262,45 @@ export function renderPanel(state = {}) {
 					}</tbody></table></div>`;
 	const egress = state.egress && typeof state.egress === "object" ? state.egress : null;
 	const egressNow = egress && egress.now && typeof egress.now === "object" ? egress.now : null;
-	const egressNowBlock = egressNow
-		? `<div id="egress-now-body">${kv(
-				egressNow.kind === "warp"
-					? [
-							["salida actual", egressNow.exitId ?? "—"],
-							["IP", egressNow.ip ?? "—"],
-							["estado", egressNow.parked ? `parkeada ${humanWindow(egressNow.parkedForMs)}` : "disponible", egressNow.parked ? "warn" : "ok"],
-						]
-					: [
-							["egress actual", egressNow.ip ? `local (${egressNow.ip})` : "local (IP de la máquina)"],
-							["estado", egressNow.parked ? `parkeada ${humanWindow(egressNow.parkedForMs)}` : "disponible", egressNow.parked ? "warn" : "ok"],
-							[
-								"IP comprobada",
-								Number.isFinite(egressNow.ipCheckedAt)
-									? `hace ${humanWindow(Math.max(0, Date.now() - egressNow.ipCheckedAt))}`
-									: "—",
-							],
-						],
-			)}</div>`
+	const egressLocal = egress && egress.local && typeof egress.local === "object" ? egress.local : null;
+	const egressNowRows = egressNow
+		? egressNow.kind === "warp"
+			? [
+					["salida actual", egressNow.exitId ?? "—"],
+					["IP", egressNow.ip ?? "—"],
+					["estado", egressNow.parked ? `parkeada ${humanWindow(egressNow.parkedForMs)}` : "disponible", egressNow.parked ? "warn" : "ok"],
+					...(egressLocal
+						? [
+								["IP local", egressLocal.ip ?? "sin comprobar"],
+								[
+									"estado local",
+									Number(egressLocal.parkedForMs ?? 0) > 0
+										? `parkeada ${humanWindow(egressLocal.parkedForMs)}`
+										: "disponible",
+									Number(egressLocal.parkedForMs ?? 0) > 0 ? "warn" : "ok",
+								],
+								[
+									"IP local comprobada",
+									Number.isFinite(egressLocal.ipCheckedAt)
+										? `hace ${humanWindow(Math.max(0, Date.now() - egressLocal.ipCheckedAt))}`
+										: "—",
+								],
+							]
+						: []),
+				]
+			: [
+					["egress actual", egressNow.ip ? `local (${egressNow.ip})` : "local (IP de la máquina)"],
+					["estado", egressNow.parked ? `parkeada ${humanWindow(egressNow.parkedForMs)}` : "disponible", egressNow.parked ? "warn" : "ok"],
+					[
+						"IP comprobada",
+						Number.isFinite(egressNow.ipCheckedAt)
+							? `hace ${humanWindow(Math.max(0, Date.now() - egressNow.ipCheckedAt))}`
+							: "—",
+					],
+				]
+		: null;
+	const egressNowBlock = egressNowRows
+		? `<div id="egress-now-body">${kv(egressNowRows)}</div>`
 		: `<div id="egress-now-body"><p class="hint">sin datos</p></div>`;
 	const exitsBlock =
 		exitRows === null || exitRows.length === 0
@@ -371,7 +391,7 @@ export function renderPanel(state = {}) {
 <header class="bar" aria-label="Estado al instante">
 	<div class="brand">
 		<span class="dot" id="pulse" aria-hidden="true"><span class="ping"></span><span class="core" id="live"></span></span>
-		<div><h1>Puente · Consola</h1><p>relay local · telemetría en vivo</p></div>
+		<div><h1>Puente · Consola</h1><p>relay local · estado en vivo</p></div>
 	</div>
 	<div class="chips">
 		${instrument("relay", `${relay.port ?? "—"} ${relay.ok ? "up" : "caído"}`, relay.ok ? "ok" : "bad", "i-relay")}
@@ -833,7 +853,7 @@ export function renderPanel(state = {}) {
 		);
 	}
 
-	function renderEgressNow(now) {
+	function renderEgressNow(now, local) {
 		const host = document.getElementById("egress-now-body");
 		if (!host) return;
 		if (!now) {
@@ -843,11 +863,35 @@ export function renderPanel(state = {}) {
 		const checkedAt = Number(now.ipCheckedAt);
 		const checkedText = Number.isFinite(checkedAt) ? "hace " + winText(Math.max(0, Date.now() - checkedAt)) : "—";
 		const rows = now.kind === "warp"
-			? [["salida actual", now.exitId ?? "—"], ["IP", now.ip ?? "—"], ["estado", now.parked ? "parkeada " + winText(now.parkedForMs) : "disponible"]]
-			: [["egress actual", now.ip ? "local (" + now.ip + ")" : "local (IP de la máquina)"], ["estado", now.parked ? "parkeada " + winText(now.parkedForMs) : "disponible"], ["IP comprobada", checkedText]];
+			? [
+				["salida actual", now.exitId ?? "—"],
+				["IP", now.ip ?? "—"],
+				["estado", now.parked ? "parkeada " + winText(now.parkedForMs) : "disponible", now.parked ? "warn" : "ok"],
+				...(local && typeof local === "object"
+					? [
+						["IP local", local.ip ?? "sin comprobar"],
+						[
+							"estado local",
+							Number(local.parkedForMs ?? 0) > 0 ? "parkeada " + winText(local.parkedForMs) : "disponible",
+							Number(local.parkedForMs ?? 0) > 0 ? "warn" : "ok",
+						],
+						[
+							"IP local comprobada",
+							Number.isFinite(Number(local.ipCheckedAt))
+								? "hace " + winText(Math.max(0, Date.now() - Number(local.ipCheckedAt)))
+								: "—",
+						],
+					]
+					: []),
+			]
+			: [
+				["egress actual", now.ip ? "local (" + now.ip + ")" : "local (IP de la máquina)"],
+				["estado", now.parked ? "parkeada " + winText(now.parkedForMs) : "disponible", now.parked ? "warn" : "ok"],
+				["IP comprobada", checkedText],
+			];
 		let html = '<dl class="kv">';
 		for (const row of rows) {
-			const tone = row[0] === "estado" ? (now.parked ? "warn" : "ok") : "";
+			const tone = row[2] ?? "";
 			html += "<dt>" + esc(row[0]) + "</dt><dd" + (tone ? " class='" + tone + "'" : "") + ">" + esc(row[1]) + "</dd>";
 		}
 		setHtml(host, html + "</dl>");
@@ -926,7 +970,10 @@ export function renderPanel(state = {}) {
 		if (count) count.textContent = activity.length > 0 ? activity.length + " líneas" : "sin líneas";
 		renderExits(state.exits);
 		renderParked(state.parked);
-		renderEgressNow(state.egress && state.egress.now ? state.egress.now : null);
+		renderEgressNow(
+			state.egress && state.egress.now ? state.egress.now : null,
+			state.egress && state.egress.local ? state.egress.local : null,
+		);
 		const maxInput = document.getElementById("max-exits");
 		if (maxInput && document.activeElement !== maxInput) {
 			maxInput.value = settings && Number.isInteger(settings.warpMaxExits) ? String(settings.warpMaxExits) : "";
