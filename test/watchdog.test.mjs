@@ -311,3 +311,60 @@ test("the interval gates the next tick in seconds, and the panel publishes the w
 	}
 });
 
+test("watchdogTick verifies the local IP, publishes it and lifts a local park whose address moved", async () => {
+	resetWarpStateForTests();
+	const now = Date.now();
+	writeFileSync(
+		quotaPath,
+		JSON.stringify({
+			version: 1,
+			egresses: {
+				local: { parked_until: now + 3_600_000, observed_at: now, reason: "gate_429", hits: 1, local_ip: "198.51.100.7" },
+			},
+		}),
+	);
+	relay.loadQuotaLedgerAtStartup();
+	const world = mockWorld({ localIp: "203.0.113.20" });
+	try {
+		const tick = await watchdogTick(
+			baseConfig({ warpMode: "auto", watchdog: { enabled: true, intervalSeconds: 60, model: "m1" } }),
+			now,
+		);
+		assert.equal(tick.ran, true);
+		assert.equal(tick.localIp, "203.0.113.20");
+		assert.equal(tick.localUnparked, true);
+		const deps = relay.panelDeps(baseConfig({ warpMode: "auto" }));
+		const state = await deps.loadState();
+		assert.equal(state.egress.local.ip, "203.0.113.20");
+		assert.equal(state.egress.local.parkedForMs, 0, "the moved address lifted the park");
+		assert.equal(relay.localIpStateForTests().ip, "203.0.113.20");
+		const saved = JSON.parse(readFileSync(quotaPath, "utf8"));
+		assert.equal(saved.egresses.local, undefined);
+	} finally {
+		world.restore();
+	}
+});
+
+test("verifyLocalIp keeps the local park when the address did not move (or the echo is silent)", async () => {
+	resetWarpStateForTests();
+	const now = Date.now();
+	writeFileSync(
+		quotaPath,
+		JSON.stringify({
+			version: 1,
+			egresses: {
+				local: { parked_until: now + 3_600_000, observed_at: now, reason: "gate_429", hits: 1, local_ip: "203.0.113.20" },
+			},
+		}),
+	);
+	relay.loadQuotaLedgerAtStartup();
+	const same = await relay.verifyLocalIp({ now, echo: async () => "203.0.113.20" });
+	assert.equal(same.unparked, false);
+	const silent = await relay.verifyLocalIp({ now, echo: async () => undefined });
+	assert.equal(silent.checked, false);
+	const deps = relay.panelDeps(baseConfig({ warpMode: "auto" }));
+	const state = await deps.loadState();
+	assert.ok(state.egress.local.parkedForMs > 0, "no evidence never lifts the park");
+	assert.equal(state.egress.local.ip, "203.0.113.20");
+});
+

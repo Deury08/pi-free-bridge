@@ -1032,6 +1032,10 @@ async function runWatchdogTick(config, wd, now) {
 			watchdogState.lastError = "no_model";
 			return { ran: false, reason: "no_model" };
 		}
+		// The local egress is the first choice in `auto` mode: the same tick that
+		// probes the exits also samples the public local address, records it for
+		// the panel and lifts a local park whose address moved.
+		const localIp = await verifyLocalIp({ now }).catch(() => undefined);
 		const detail = await readWarpExitsDetail(config, now).catch(() => undefined);
 		const entries = Array.isArray(detail) ? detail : [];
 		const usable = entries.filter(
@@ -1076,6 +1080,7 @@ async function runWatchdogTick(config, wd, now) {
 		return {
 			ran: true,
 			results,
+			...(localIp?.checked ? { localIp: localIp.ip, ...(localIp.unparked ? { localUnparked: true } : {}) } : {}),
 			...(hotExit ? { hotExit } : {}),
 		};
 	} catch (err) {
@@ -2905,6 +2910,11 @@ const LOCAL_IP_ECHO_URL = process.env.RELAY_LOCAL_IP_ECHO_URL?.trim() || "https:
 const LOCAL_IP_ECHO_TIMEOUT_MS = 4_000;
 export const LOCAL_PARK_RECHECK_MS = 5 * 60_000;
 
+/** Last public address this process observed for the local egress, and when.
+ *  The watchdog refreshes it on its own cadence (auto mode's first egress is
+ *  the local one); the panel publishes it so a moved address is visible. */
+let localIpObserved;
+
 function normalizeLocalIp(ip) {
 	const key = quotaEgressKey(ip);
 	return key && key !== LOCAL_EGRESS_KEY ? key : undefined;
@@ -2991,6 +3001,26 @@ export async function revalidateLocalPark({ now = Date.now(), echo = echoLocalIp
 		);
 	}
 	return { checked: true, unparked: false };
+}
+
+/**
+ * Sample the local public address and remember it for the panel, and lift a
+ * live local park when the address no longer matches the one that earned the
+ * 429. Same evidence rule as `revalidateLocalPark`: no echo answer, no change.
+ * Called by the watchdog on every tick, so in `auto` mode (local first) an ISP
+ * change stops being invisible until the park clock runs out.
+ */
+export async function verifyLocalIp({ now = Date.now(), echo = echoLocalIp } = {}) {
+	const currentIp = normalizeLocalIp(await echo());
+	if (!currentIp) return { checked: false, ip: localIpObserved?.ip };
+	localIpObserved = { ip: currentIp, at: now };
+	const revalidation = await revalidateLocalPark({ now, echo: async () => currentIp });
+	return { checked: true, ip: currentIp, unparked: revalidation.unparked === true };
+}
+
+/** Test-only: what the process last saw as the local public address. */
+export function localIpStateForTests() {
+	return localIpObserved ? { ...localIpObserved } : undefined;
 }
 
 // ---------------------------------------------------------------------------
@@ -3670,6 +3700,7 @@ export function resetWarpStateForTests() {
 	lastLadder = undefined;
 	tokenSaverStats = { blocksCompacted: 0, bytesBefore: 0, bytesAfter: 0, bytesSaved: 0 };
 	lastRequestTrace = undefined;
+	localIpObserved = undefined;
 	resetWatchdogStateForTests();
 }
 
@@ -5857,6 +5888,8 @@ export function panelDeps(config) {
 				key: LOCAL_EGRESS_KEY,
 				parkedForMs: localParkedForMs,
 				parkedByModel: localDetails.models,
+				ip: localIpObserved?.ip ?? null,
+				ipCheckedAt: localIpObserved?.at ?? null,
 			};
 			// The exit the next attempt would prefer, computed with the relay's own
 			// pure selector (never advancing the parallel turn). When every candidate
@@ -5883,6 +5916,7 @@ export function panelDeps(config) {
 			} else {
 				egressNow = {
 					kind: "local",
+					ip: localIpObserved?.ip ?? null,
 					parked: localParkedForMs > 0,
 					parkedForMs: localParkedForMs,
 				};
