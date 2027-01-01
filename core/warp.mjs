@@ -10,7 +10,7 @@
 //
 // Nothing in this file spawns a process or opens a socket on import. A host
 // adapter decides when any of it runs, and no host keeps a second copy of it.
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
 	chmodSync,
@@ -408,6 +408,76 @@ export function readWarpInstallRecord(path = warpInstallRecordPath()) {
 	} catch {
 		return undefined;
 	}
+}
+
+/** T6: run a child process without blocking the event loop. The result and
+ *  failure shapes match `execFileSync`: a clean exit resolves `{ code, stdout,
+ *  stderr }` and anything else rejects with an Error that names the command.
+ *  @param {object} deps
+ *  @param {(command: string, args: string[], options: object) => import("node:child_process").ChildProcess} deps.spawn
+ *  @param {string} deps.command
+ *  @param {string[]} [deps.args]
+ *  @param {boolean} [deps.ignoreStdio]
+ *  @returns {Promise<{ code: number, signal: string | null, stdout: string, stderr: string }>} */
+export async function runWarpChildProcess(deps) {
+	const command = String(deps.command ?? "");
+	const args = Array.isArray(deps.args) ? deps.args : [];
+	const child = deps.spawn(command, args, {
+		stdio: deps.ignoreStdio ? "ignore" : ["ignore", "pipe", "pipe"],
+		windowsHide: true,
+	});
+	let stdout = "";
+	let stderr = "";
+	let closed = false;
+	let exitCode = null;
+	let exitSignal = null;
+	let spawnError;
+	let resolveClosed;
+	const closedPromise = new Promise((resolve) => {
+		resolveClosed = resolve;
+	});
+	const settle = () => {
+		if (closed) return;
+		closed = true;
+		resolveClosed();
+	};
+	try {
+		child.stdout?.setEncoding?.("utf8");
+		child.stderr?.setEncoding?.("utf8");
+		child.stdout?.on?.("data", (chunk) => {
+			stdout += chunk;
+		});
+		child.stderr?.on?.("data", (chunk) => {
+			stderr += chunk;
+		});
+		child.once("close", (code, signal) => {
+			exitCode = code;
+			exitSignal = signal;
+			settle();
+		});
+		child.once("error", (err) => {
+			spawnError = err;
+			settle();
+		});
+	} catch (err) {
+		spawnError = err;
+		settle();
+	}
+
+	await closedPromise;
+	if (spawnError) throw spawnError;
+	if (exitCode === 0) return { code: 0, signal: exitSignal, stdout, stderr };
+	const detail = stderr.trim();
+	const error = new Error(
+		`Command failed: ${[command, ...args].join(" ")}${
+			exitCode === null ? ` (signal ${exitSignal})` : exitCode !== undefined ? ` (exit ${exitCode})` : ""
+		}${detail ? `: ${detail}` : ""}`,
+	);
+	error.code = exitCode ?? undefined;
+	error.signal = exitSignal ?? undefined;
+	error.stdout = stdout;
+	error.stderr = stderr;
+	throw error;
 }
 
 // ---------------------------------------------------------------------------
