@@ -324,6 +324,87 @@ test("warpTrafficReport reports, and never turns a report into a verdict", () =>
 	]);
 });
 
+test("T1: parseTraceEgress and warpRouteMismatch prove a shared egress; unknown is not a mismatch", () => {
+	assert.deepEqual(warp.parseTraceEgress("ip=203.0.113.7\nwarp=on\n"), {
+		traffic: true,
+		tunnel: true,
+		ip: "203.0.113.7",
+	});
+	assert.deepEqual(warp.parseTraceEgress(""), { traffic: false, tunnel: false, ip: undefined });
+	assert.equal(
+		warp.warpRouteMismatch({ tunnel: "ip=203.0.113.7\nwarp=on\n", direct: "ip=203.0.113.7\nwarp=off\n" }),
+		true,
+		"the same egress IP on both sides is a nested route",
+	);
+	assert.equal(
+		warp.warpRouteMismatch({ tunnel: "ip=203.0.112.7\nwarp=on\n", direct: "ip=203.0.113.7\nwarp=off\n" }),
+		false,
+	);
+	assert.equal(
+		warp.warpRouteMismatch({ tunnel: "ip=203.0.113.7\nwarp=on\n", direct: "not a trace" }),
+		false,
+		"an unparseable direct trace proves nothing",
+	);
+	assert.equal(
+		warp.warpRouteMismatch({ tunnel: "warp=on\n", direct: "ip=203.0.113.7\nwarp=off\n" }),
+		false,
+		"a missing tunnel IP proves nothing",
+	);
+	assert.equal(warp.warpRouteMismatch({ tunnel: undefined, direct: undefined }), false);
+});
+
+test("T1: probeWarpRouteMismatch probes both sides and tolerates a failed direct trace", async () => {
+	const answer = (ip) => ({ status: 200, body: `ip=${ip}\nwarp=on\n` });
+	assert.equal(
+		await warp.probeWarpRouteMismatch({
+			throughTunnel: async () => answer("1.2.3.4"),
+			direct: async () => answer("1.2.3.4"),
+		}),
+		true,
+	);
+	assert.equal(
+		await warp.probeWarpRouteMismatch({
+			throughTunnel: async () => answer("1.2.3.4"),
+			direct: async () => answer("5.6.7.8"),
+		}),
+		false,
+	);
+	assert.equal(
+		await warp.probeWarpRouteMismatch({
+			throughTunnel: async () => answer("1.2.3.4"),
+			direct: async () => {
+				throw new Error("offline");
+			},
+		}),
+		false,
+		"an unreachable direct trace is unknown, never a mismatch",
+	);
+	assert.equal(
+		await warp.probeWarpRouteMismatch({
+			throughTunnel: async () => {
+				throw new Error("proxy down");
+			},
+			direct: async () => answer("1.2.3.4"),
+		}),
+		false,
+	);
+	assert.equal(
+		await warp.probeWarpRouteMismatch({
+			throughTunnel: async () => ({ status: 503, body: "" }),
+			direct: async () => answer("1.2.3.4"),
+		}),
+		false,
+	);
+});
+
+test("T1: warpTrafficReport reports a same-egress route mismatch as a diagnostic only", () => {
+	const lines = warp.warpTrafficReport({ health: {}, traffic: "traffics", routeMismatch: true });
+	assert.ok(lines.length > 0);
+	assert.match(lines.join("\n"), /ruta directa/i);
+	assert.deepEqual(warp.warpTrafficReport({ health: {}, traffic: "traffics", routeMismatch: false }), []);
+	assert.deepEqual(warp.warpTrafficReport({ health: {}, traffic: "traffics" }), [], "the parameter stays optional");
+});
+
 test("warpReadyFact accepts only a proxy that proves itself", () => {
 	const ready = {
 		build: { commit: "abc123" },
