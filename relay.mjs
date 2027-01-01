@@ -1003,6 +1003,106 @@ async function probeWarpExit(config, exit, model, now = Date.now()) {
 	return { status: response.status, parked: false };
 }
 
+/** The tick itself: probe every usable exit, park the 429s and, when the proxy
+ *  declares the hot-exit contract, retire each parked exit and ask for one new.
+ *  Runs one at a time; a probe loop never stacks. */
+/** The probe model when the config names none: the first free model the
+ *  catalog publishes, so the toggle works without hand-writing a model name. */
+async function resolveWatchdogModel(config) {
+	try {
+		const catalog = await relayCatalog(config);
+		const list = catalog?.models ?? catalog?.data ?? [];
+		if (!Array.isArray(list)) return undefined;
+		const free = list
+			.map((entry) => String(entry?.id ?? entry?.name ?? ""))
+			.filter((id) => /free/i.test(id));
+		return free[0] || undefined;
+	} catch {
+		return undefined;
+	}
+}
+
+async function runWatchdogTick(config, wd, now) {
+	watchdogState.running = true;
+	const startedAt = Date.now();
+	try {
+		const model = wd.model || (await resolveWatchdogModel(config));
+		if (!model) {
+			watchdogState.lastTickAt = now;
+			watchdogState.lastError = "no_model";
+			return { ran: false, reason: "no_model" };
+		}
+		const detail = await readWarpExitsDetail(config, now).catch(() => undefined);
+		const entries = Array.isArray(detail) ? detail : [];
+		const usable = entries.filter(
+			(entry) => isWarpExitChoosable(entry, now) && cleanWarpExits([entry], quotaLedger, now).length > 0,
+		);
+		const snapshot = await readWarpSnapshot(config, now);
+		const results = [];
+		const parked = [];
+		const exits = {};
+		for (const exit of usable) {
+			const outcome = await probeWarpExit(config, exit, model, now);
+			exits[exit.id] = {
+				at: Date.now(),
+				model,
+				status: outcome.status,
+				parked: outcome.parked === true,
+			};
+			results.push({ exitId: exit.id, ...outcome });
+			if (outcome.parked) parked.push(exit);
+		}
+		let hotExit;
+		if (parked.length > 0 && hotExitCapable(snapshot)) {
+			hotExit = [];
+			for (const exit of parked) {
+				const remove = await retireWarpExit(config, exit.id);
+				const add = remove.retired ? await addWarpExits(config, 1) : undefined;
+				hotExit.push({
+					exitId: exit.id,
+					retired: remove.retired === true,
+					...(remove.reason ? { removeReason: remove.reason } : {}),
+					...(add ? { added: add.added === true, ...(add.reason ? { addReason: add.reason } : {}) } : {}),
+				});
+			}
+		}
+		watchdogState.exits = exits;
+		watchdogState.probes += results.length;
+		watchdogState.parks += parked.length;
+		watchdogState.lastTickAt = now;
+		watchdogState.lastError = undefined;
+		watchdogState.lastHotExit = hotExit;
+		logWarpEvent("watchdog_tick", { model, probed: results.length, parked: parked.length });
+		return {
+			ran: true,
+			results,
+			...(hotExit ? { hotExit } : {}),
+		};
+	} catch (err) {
+		watchdogState.lastTickAt = now;
+		watchdogState.lastError = String(err?.message ?? err);
+		return { ran: false, reason: "error", error: watchdogState.lastError };
+	} finally {
+		watchdogState.running = false;
+		watchdogState.lastTickDurationMs = Date.now() - startedAt;
+	}
+}
+
+/** The timer's entry point: reads the live config, waits for the interval and
+ *  runs one tick. Exported so a test can drive it without a server. */
+export async function watchdogTick(config, now = Date.now()) {
+	const wd = normalizeWatchdog(config.watchdog);
+	if (!wd.enabled) return { ran: false, reason: "disabled" };
+	if (watchdogState.running) return { ran: false, reason: "in_flight" };
+	if (
+		watchdogState.lastTickAt !== undefined &&
+		now - watchdogState.lastTickAt < wd.intervalSeconds * 1000
+	) {
+		return { ran: false, reason: "not_due" };
+	}
+	return runWatchdogTick(config, wd, now);
+}
+
 export { refreshWireMode };
 
 /* relay-warp-auto-recycle (user-approved): the opencode free gate counts quota
@@ -5854,6 +5954,19 @@ export function panelDeps(config) {
 					warpPoolSizeSource: poolFromFile ? "config" : poolSize ? "proxy" : null,
 					wireMode,
 				},
+				// The opt-in watchdog: the setting the console edits plus the live state
+				// of the last tick (per-exit probe status, counters, errors).
+				watchdog: {
+					...normalizeWatchdog(config.watchdog),
+					running: watchdogState.running,
+					lastTickAt: watchdogState.lastTickAt ?? null,
+					lastTickDurationMs: watchdogState.lastTickDurationMs ?? null,
+					probes: watchdogState.probes,
+					parks: watchdogState.parks,
+					lastError: watchdogState.lastError ?? null,
+					lastHotExit: watchdogState.lastHotExit ?? null,
+					exits: watchdogState.exits,
+				},
 				models,
 				activity: [
 					`relay listening 127.0.0.1:${config.port ?? (Number(process.env.PI_FREE_BRIDGE_RELAY_PORT) || DEFAULT_PORT)} · v${RELAY_VERSION}`,
@@ -6196,6 +6309,7 @@ export async function handle(req, res, config) {
 	refreshWarpMode(config);
 	refreshWarpExitMode(config);
 	refreshWarpMaxExits(config);
+	refreshWatchdog(config);
 	refreshWireMode(config);
 
 	const { pathname } = new URL(req.url ?? "/", "http://127.0.0.1");
@@ -6414,6 +6528,14 @@ async function startServer() {
 		tokenSaver: process.env.RELAY_TOKEN_SAVER !== "0",
 	};
 
+	// The watchdog's one-second cadence: the interval itself is config (down to
+	// seconds), so the timer only checks whether the next tick is due. It re-reads
+	// the file each second so an external edit applies without any request.
+	const watchdogTimer = setInterval(() => {
+		refreshWatchdog(config);
+		void watchdogTick(config).catch(() => {});
+	}, 1000);
+	watchdogTimer.unref?.();
 
 	const server = createServer((req, res) => {
 		void handle(req, res, config).catch((err) => {

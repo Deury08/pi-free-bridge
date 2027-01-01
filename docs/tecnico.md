@@ -648,6 +648,39 @@ y no vuelve a ofrecer local primero hasta ese momento más 10s de margen.
   nada: un parqueo sin evidencia se conserva.
 - El estado se persiste en el ledger (S10) y se relee al arrancar.
 
+### Watchdog de salidas (opt-in)
+
+Apagado por defecto. Se activa con la clave `watchdog` del config JSON.
+Cada cuánto corre se configura en **segundos** (mínimo 1, máximo 86400, default
+60) y el modelo es fijo y configurable; si se omite el modelo, el watchdog usa el
+primer modelo gratis que publica el catálogo.
+
+```json
+{
+  "watchdog": { "enabled": true, "intervalSeconds": 60, "model": "deepseek-v4.1-flash-free" }
+}
+```
+
+También acepta el atajo `"watchdog": true` (equivalente a activado con los
+defaults).
+
+En cada tick el relay manda **una petición mínima por cada salida usable**
+(`max_tokens: 1`, `stream: true`, con el `<env>` y la tool `read` que exige el
+gate), cada una por la credencial de su salida:
+
+- `429` en una salida → se la parkea para ese modelo en el ledger. Si el proxy
+declara `capabilities.exit_control.{add,remove}`, además se la retira
+(`DELETE /exit/<id>?drain=true`) y se pide una salida nueva (`POST /exits`).
+- Cualquier otra respuesta → la salida queda sana y se anota su último estado.
+- El sondeo no cuenta como tráfico de usuario: no toca los contadores de la
+escalera (`warpCrossExitAttempts`, `warp429Streak`, `lastRequestTrace` ni la
+salida preferida). Corre de a un tick por vez (`in_flight`) y el timer revisa el
+archivo de config cada segundo, así que cambiar el intervalo no requiere
+reiniciar el relay.
+- `/panel/state` publica `watchdog`: el ajuste vigente (`enabled`,
+`intervalSeconds`, `model`), si hay un tick corriendo, el último tick, los
+contadores de sondas y parqueos, y el último resultado por salida.
+
 ### Instalación desde Pi (opción 2)
 
 Si activás `auto` u `on` y no hay WARP vivo ni binario configurado, Pi abre un
@@ -882,6 +915,7 @@ quien lo publicó fuera confiable.
 | `PI_FREE_BRIDGE_WARP_PROXY` | URL del proxy WARP (por defecto `http://127.0.0.1:8789`) |
 | `PI_FREE_BRIDGE_WARP_BIN` | Ruta al binario `warp-minimal` (precedencia sobre `warpBin` en config) |
 | `~/.pi/agent/pi-free-bridge.json` → `warpBin` | Ruta al binario; si no hay ninguna y no responde, Pi ofrece descargar e instalar la release oficial (te lo pregunta antes) |
+| `~/.pi/agent/pi-free-bridge.json` → `watchdog` | Watchdog de salidas (opt-in): `true` o `{ "enabled", "intervalSeconds", "model" }`. Apagado si falta |
 | `~/.pi/agent/pi-free-bridge.json` → `relayPort` | Puerto del relay (por defecto `8788`) |
 | `PI_FREE_BRIDGE_RELAY_PORT` | Pisa el puerto del relay |
 | `PI_FREE_BRIDGE_BUN` | Ruta explícita al ejecutable de Bun |
@@ -893,7 +927,8 @@ Forma del archivo de config:
 {
   "sessionId": "ses_…",
   "relayPort": 8788,
-  "warpEnabled": "off"
+  "warpEnabled": "off",
+  "watchdog": { "enabled": false, "intervalSeconds": 60, "model": "" }
 }
 ```
 
