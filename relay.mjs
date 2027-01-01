@@ -4430,6 +4430,16 @@ async function runWarpRotation(config, client, snapshot, clock) {
 				freshExitId: info.freshExitId,
 				beforeIds: exitIds(before),
 			});
+			recordWarpRotation({
+				at: Date.now(),
+				status: judge.rejection ? "rejected" : "ok",
+				...(info.via ? { via: info.via } : {}),
+				...(judge.exitBefore ? { exit_before: judge.exitBefore } : {}),
+				...(info.freshExitId ? { exit_after: info.freshExitId } : {}),
+				...(judge.previousIp ? { ip_before: judge.previousIp } : {}),
+				...(judge.freshIp ? { ip_after: judge.freshIp } : {}),
+				...(judge.rejection ? { error: judge.rejection } : {}),
+			});
 			if (judge.rejection) {
 				logWarpEvent("rotate_rejected", {
 					reason: judge.rejection,
