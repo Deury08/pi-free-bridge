@@ -26,6 +26,7 @@ supuesto es la mitad del contenido.
    - [Hot reload](#hot-reload)
    - [Qué mide ese `429`](#qué-mide-ese-429)
    - [Reenvío tras rotación](#reenvío-tras-rotación)
+   - [Egress fresco, historial de rotaciones y guardia de ruta](#egress-fresco-historial-de-rotaciones-y-guardia-de-ruta)
    - [Escalera de recuperación: swap apuntado antes que recycle](#escalera-de-recuperación-swap-apuntado-antes-que-recycle)
    - [Parking de la IP local](#parking-de-la-ip-local)
    - [Instalación desde Pi (opción 2)](#instalación-desde-pi-opción-2)
@@ -549,6 +550,36 @@ Con la rotación confirmada hace **un** reenvío, y nada más:
 - `/health` publica `warpResends` (reenvíos que salieron bien) y
   `warpResendEnabled` (si el mecanismo está activo en este proceso).
 - `RELAY_WARP_RETRY_AFTER_RECYCLE=0` lo apaga del todo, sin tocar el resto.
+
+### Egress fresco, historial de rotaciones y guardia de ruta
+
+Adoptado de LarpCode (ver `LICENSE`, Third-party notices), todo del lado del
+bridge: el proxy sigue siendo agnóstico y nunca recibe datos de cuota.
+
+- **Guardia de ruta directa vs túnel** (`core/warp.mjs`: `parseTraceEgress`,
+  `probeWarpRouteMismatch`, `warpRouteMismatch`): compara la IP de egreso del
+  trace pedido a través del túnel con la del trace directo (`warp=off`). Si son
+  la misma, hay un WARP/VPN del sistema anidado delante y el tráfico que sale
+  directo quema cuota compartida aunque el trace del túnel dé `warp=on`. Es
+  diagnóstico: `warpTrafficReport` suma una línea y nada más; un lado desconocido
+  (trace caído, sin `ip=`) nunca cuenta como mismatch.
+- **Confirmación de exit fresco** (`relay.mjs`: `freshExitRejection`): un id de
+  salida nuevo no garantiza un egress nuevo. Tras confirmar el reemplazo, el
+  relay lee `/exits` antes y después y rechaza la rotación si la IP nueva es la
+  misma que la salida que se fue (`same_ip`) o cae en un `/64` que el ledger
+  tiene parkeado (`prefix_burned`). Desconocido no es rechazo. El proxy no se
+  entera de nada: el cotejo ocurre contra el ledger local.
+- **Historial de rotaciones** (`relay.mjs`: `RotationHistory`, archivo
+  `pi-free-bridge-warp-rotations.json` junto al ledger, override
+  `RELAY_ROTATION_HISTORY_PATH`): una entrada por rotación con `exit_before`,
+  `exit_after`, `ip_before`, `ip_after`, `status` (`ok`/`rejected`), `error` y
+  `via`. `rotationIpUsage` cuenta cuántas veces se rotó hacia cada IP, con la
+  misma clave canónica que el ledger. Se escribe atómico y best-effort: si el
+  disco falla, la rotación sigue en pie.
+- **Canonicalización de IP** (`quotaEgressKey`): `::ffff:a.b.c.d` (y su forma
+  hex), brackets y zone-id (`fe80::1%eth0`) caen en la misma clave que la
+  dirección IPv4/IPv6 simple, para que una IP quemada no se esconda detrás de
+  otra grafía.
 
 ### Escalera de recuperación: swap apuntado antes que recycle
 
