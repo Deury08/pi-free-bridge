@@ -60,7 +60,7 @@ test("S17: the console is one screen with a sticky instrument bar", () => {
 	assert.match(html, /class="bar"/, "the instrument bar is there");
 	assert.match(html, /position:sticky/, "and it stays while the page scrolls");
 	assert.equal((html.match(/class="panel"/g) ?? []).length, 4, "three columns and the catalogue share one screen");
-	assert.match(html, /<main>/, "the page has a main landmark");
+	assert.match(html, /<main\b[^>]*>/, "the page has a main landmark");
 	assert.match(html, /aria-live="polite"/, "and something announces changes to a screen reader");
 });
 
@@ -632,4 +632,48 @@ test("the warp-pool form posts the three replacement knobs and refuses out-of-ra
 	});
 	assert.match(html, /id="pool-min-park"[^>]*value="600"/);
 	assert.match(html, /id="apply-warp-pool"/);
+});
+
+test("T2 S2: the console adapts to narrow screens and exposes an accessible structure", () => {
+	const html = renderPanel({
+		...state(),
+		exits: [{ id: "exit-1", state: "healthy", ip: "2001:db8::1", usable: true, parkedForMs: 0, parkedByModel: [] }],
+		watchdog: {
+			enabled: true,
+			intervalSeconds: 60,
+			model: "flint-v1.1-free",
+			probes: 2,
+			parks: 0,
+			lastTickAt: 1700000000000,
+			exits: { "exit-1": { status: "ok", parked: false } },
+		},
+		settings: {
+			warpMaxExits: 3,
+			warpPoolSize: 4,
+			warpPoolSizeSource: "proxy",
+			warpPool: { minParkSecondsToReplace: 600, minUsableExits: 1, maxReplacesPerTick: 2 },
+		},
+	});
+	assert.match(html, /<a class="skip" href="#main">Saltar al contenido<\/a>/);
+	assert.match(html, /<main id="main" tabindex="-1">/);
+	assert.doesNotMatch(html, /<header class="bar" role="group"/);
+	assert.match(html, /@media\(max-width:900px\)/);
+	assert.match(html, /@media\(max-width:700px\)/);
+	assert.match(html, /@media\(max-width:380px\)/);
+	assert.match(html, /min-height:44px/);
+	assert.match(html, /--dim:#95a3b8/);
+	assert.doesNotMatch(html, /--dim:#64748b/);
+	assert.match(html, /id="gauge-local-track" role="progressbar"[^>]*aria-valuenow="100"/);
+	assert.match(html, /id="gauge-warp-track" role="progressbar"[^>]*aria-labelledby="gauge-warp-label"/);
+	assert.doesNotMatch(html, /<label for="watchdog-toggle"/);
+	assert.match(html, /id="watchdog-toggle"[^>]*aria-describedby="watchdog-line watchdog-stats"/);
+	assert.match(html, /id="pool-min-usable"[^>]*aria-describedby="pool-min-park-hint"/);
+	assert.match(html, /id="pool-max-replaces"[^>]*aria-describedby="pool-min-park-hint"/);
+	assert.match(html, /id="exits-body"[^>]*role="region"[^>]*aria-label="Salidas WARP"/);
+	assert.match(html, /id="exits-body"[\s\S]*?<caption class="sr-only">Salidas WARP y su estado<\/caption>/);
+	assert.match(html, /id="watchdog-exits"[^>]*role="region"[^>]*aria-label="Sondeos del watchdog"/);
+	assert.match(html, /<div class="table-wrap" role="region" aria-label="Catálogo de modelos" tabindex="0">/);
+	assert.match(html, /<caption class="sr-only">Modelos disponibles, hosts y estado<\/caption>/);
+	assert.match(html, /publicado por el proxy/);
+	assert.match(html, /cambia el pool en caliente/);
 });

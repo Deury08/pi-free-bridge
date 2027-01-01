@@ -38,19 +38,22 @@ export const PANEL_MODES = ["off", "auto", "on"];
 /** The page's stylesheet, kept next to its markup so the pair can be read as one
  *  thing. Tokens are the mockup's: a dark console, monospace for numbers. */
 const STYLE = `
-:root{--bg:#06080b;--surface:#0c1016;--surface2:#111720;--line:#1e2836;--line2:#151d28;--text:#e2e8f0;--muted:#94a3b8;--dim:#64748b;--ok:#34d399;--warn:#fbbf24;--bad:#fb7185;--mono:ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,monospace;--sans:Inter,system-ui,-apple-system,"Segoe UI",sans-serif}
+:root{--bg:#06080b;--surface:#0c1016;--surface2:#111720;--line:#1e2836;--line2:#151d28;--control-line:#5d6e82;--text:#e2e8f0;--muted:#b6c2d2;--dim:#95a3b8;--ok:#34d399;--warn:#fbbf24;--bad:#fb7185;--mono:ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,monospace;--sans:Inter,system-ui,-apple-system,"Segoe UI",sans-serif}
 *{box-sizing:border-box}
-body{margin:0;background:var(--bg);color:var(--text);font:13px/1.55 var(--sans);-webkit-font-smoothing:antialiased}
+body{margin:0;background:var(--bg);color:var(--text);font:14px/1.55 var(--sans);-webkit-font-smoothing:antialiased;overflow-wrap:break-word}
 h1,h2,h3,p,dl,dd,dt{margin:0}
 :focus-visible{outline:2px solid var(--ok);outline-offset:2px}
+main:focus{outline:none}
 ::-webkit-scrollbar{width:8px;height:8px}
 ::-webkit-scrollbar-track{background:var(--bg)}
 ::-webkit-scrollbar-thumb{background:var(--line);border-radius:9999px}
-.status{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+.status,.sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;border:0}
+.skip{position:absolute;left:-9999px;top:0;z-index:60;padding:10px 14px;background:var(--surface2);color:var(--text);border:1px solid var(--ok);border-radius:8px}
+.skip:focus{left:12px;top:12px}
 .bar{position:sticky;top:0;z-index:30;display:flex;flex-wrap:wrap;align-items:center;gap:10px 18px;background:rgba(6,8,11,.92);backdrop-filter:blur(8px);border-bottom:1px solid var(--line);padding:10px 18px}
 .brand{display:flex;align-items:center;gap:10px}
-.brand h1{font:600 13px var(--mono);letter-spacing:-.2px}
-.brand p{font:11px var(--mono);color:var(--dim)}
+.brand h1{font:600 14px var(--mono);letter-spacing:-.2px}
+.brand p{font:12px var(--mono);color:var(--dim)}
 .dot{position:relative;display:inline-flex;width:10px;height:10px}
 .dot .core{position:relative;display:inline-flex;width:10px;height:10px;border-radius:9999px;background:var(--ok)}
 .dot .ping{position:absolute;inset:0;border-radius:9999px;background:var(--ok);opacity:.55}
@@ -58,22 +61,23 @@ h1,h2,h3,p,dl,dd,dt{margin:0}
 @keyframes beat{0%{transform:scale(1);opacity:.55}100%{transform:scale(2.8);opacity:0}}
 .chips{display:flex;flex-wrap:wrap;gap:8px;margin-left:auto}
 .chip{border:1px solid var(--line2);background:var(--surface);border-radius:9px;padding:5px 10px;display:flex;flex-direction:column;gap:1px;min-width:88px}
-.chip .k{font:10px var(--mono);text-transform:uppercase;letter-spacing:.08em;color:var(--dim)}
-.chip .v{font:600 12px var(--mono);font-variant-numeric:tabular-nums}
+.chip .k{font:11px var(--mono);text-transform:uppercase;letter-spacing:.08em;color:var(--dim)}
+.chip .v{font:600 13px var(--mono);font-variant-numeric:tabular-nums}
 .v.ok{color:var(--ok)}.v.warn{color:var(--warn)}.v.bad{color:var(--bad)}
 .v.tick{animation:flash .7s ease-out}
 @keyframes flash{0%{filter:brightness(2.4)}100%{filter:none}}
 .actions{display:flex;align-items:center;gap:8px}
 .clock{text-align:right}
-.clock .k{display:block;font:10px var(--mono);text-transform:uppercase;letter-spacing:.08em;color:var(--dim)}
-.clock .v{font:11px var(--mono);color:var(--muted)}
-button{font:12px var(--mono);cursor:pointer;background:var(--surface2);color:var(--text);border:1px solid var(--line);border-radius:8px;padding:7px 12px;transition:background .15s,border-color .15s,transform .05s}
-button:hover{border-color:#334155;background:#182131}
+.clock .k{display:block;font:11px var(--mono);text-transform:uppercase;letter-spacing:.08em;color:var(--dim)}
+.clock .v{font:12px var(--mono);color:var(--muted)}
+button{font:13px var(--mono);cursor:pointer;background:var(--surface2);color:var(--text);border:1px solid var(--control-line);border-radius:8px;padding:8px 13px;min-height:38px;transition:background .15s,border-color .15s,transform .05s}
+button:hover{border-color:#8b9eb5;background:#182131}
 button:active{transform:scale(.99)}
+button:disabled{opacity:.6;cursor:wait}
 button.ok{border-color:rgba(52,211,153,.4);background:rgba(52,211,153,.14);color:#a7f3d0}
 button.bad{border-color:rgba(251,113,133,.45);background:rgba(251,113,133,.12);color:#fecdd3}
-input[type=number],input[type=search]{font:12px var(--mono);background:var(--bg);color:var(--text);border:1px solid var(--line);border-radius:8px;padding:7px 9px}
-input[type=number]{width:9ch}
+input[type=number],input[type=search]{font:13px var(--mono);background:var(--bg);color:var(--text);border:1px solid var(--control-line);border-radius:8px;padding:8px 10px;min-height:38px;max-width:100%}
+input[type=number]{width:9ch;min-width:8ch}
 input::placeholder{color:var(--dim)}
 main{max-width:1440px;margin:0 auto;padding:18px;display:grid;gap:14px}
 .cols{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));gap:14px}
@@ -81,53 +85,57 @@ main{max-width:1440px;margin:0 auto;padding:18px;display:grid;gap:14px}
 .cols>section.panel:nth-child(2){grid-column:span 5}
 .cols>section.panel:nth-child(3){grid-column:span 3}
 section.panel{background:var(--surface);border:1px solid var(--line);border-radius:14px;min-width:0;display:flex;flex-direction:column;overflow:hidden}
-section.panel>h2{display:flex;justify-content:space-between;align-items:baseline;gap:8px;padding:12px 16px;border-bottom:1px solid var(--line2);font:600 11px var(--mono);letter-spacing:.09em;text-transform:uppercase;color:var(--text)}
-section.panel>h2 span{font-weight:400;letter-spacing:0;text-transform:none;color:var(--muted);font-size:11.5px}
+section.panel>h2{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:baseline;gap:4px 8px;padding:12px 16px;border-bottom:1px solid var(--line2);font:600 12px var(--mono);letter-spacing:.09em;text-transform:uppercase;color:var(--text)}
+section.panel>h2 span{font-weight:400;letter-spacing:0;text-transform:none;color:var(--muted);font-size:12px}
 .pad{padding:16px;display:grid;gap:12px;flex:1}
-.note{border:1px solid rgba(251,191,36,.3);background:rgba(69,26,3,.28);border-radius:10px;padding:12px;font-size:12px;line-height:1.55;color:#fde68a}
+.note{border:1px solid rgba(251,191,36,.3);background:rgba(69,26,3,.28);border-radius:10px;padding:12px;font-size:13px;line-height:1.55;color:#fde68a}
 .note b{color:#fef3c7;display:block;margin-bottom:3px}
 .note .hint{display:block;margin-top:6px;color:rgba(253,230,138,.75)}
 .note.calm{border-color:rgba(52,211,153,.3);background:rgba(6,78,59,.22);color:#a7f3d0}
 .note.calm b{color:#d1fae5}
 .gauge{display:grid;gap:5px}
-.gauge .label{display:flex;justify-content:space-between;font:11.5px var(--mono);color:var(--muted)}
+.gauge .label{display:flex;flex-wrap:wrap;gap:4px 8px;justify-content:space-between;font:12px var(--mono);color:var(--muted)}
 .gauge .track{height:8px;background:var(--surface2);border-radius:9999px;overflow:hidden}
 .gauge .fill{height:100%;border-radius:9999px;background:var(--ok);transition:width .5s ease}
 .gauge .fill.warn{background:var(--warn)}.gauge .fill.bad{background:var(--bad)}
-.meta{display:grid;grid-template-columns:1fr 1fr;gap:8px 16px;border:1px solid var(--line2);background:rgba(6,8,11,.6);border-radius:10px;padding:12px;font:11.5px var(--mono)}
-.meta dt{color:var(--dim);font-size:11px}
+.meta{display:grid;grid-template-columns:1fr 1fr;gap:8px 16px;border:1px solid var(--line2);background:rgba(6,8,11,.6);border-radius:10px;padding:12px;font:13px var(--mono)}
+.meta dt{color:var(--dim);font-size:11.5px}
 .meta dd{margin-top:2px;color:var(--text);font-weight:500}
+.meta dd.ok{color:var(--ok)}.meta dd.warn{color:var(--warn)}
 .meta .wide{grid-column:1/-1;display:flex;justify-content:space-between;border-top:1px solid var(--line2);padding-top:8px}
-.kv{display:grid;grid-template-columns:1fr auto;gap:3px 12px;font:11.5px var(--mono)}
+.kv{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:3px 12px;font:12px var(--mono)}
 .kv dt{color:var(--muted)}.kv dd{text-align:right;font-weight:500}
 .kv dd.ok{color:var(--ok)}.kv dd.warn{color:var(--warn)}.kv dd.bad{color:var(--bad)}
 .sub{border-top:1px solid var(--line2);padding-top:12px;display:grid;gap:8px}
-.sub h3{font:600 10.5px var(--mono);letter-spacing:.09em;text-transform:uppercase;color:var(--muted)}
+.sub h3{font:600 11px var(--mono);letter-spacing:.09em;text-transform:uppercase;color:var(--muted)}
 .row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
-.row label{flex:1 1 100%;color:var(--muted);font:11.5px var(--mono)}
-.modes{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:8px}
-.modes button{display:flex;flex-direction:column;gap:3px;text-align:left;padding:11px}
-.modes button .m{font:600 12px var(--mono)}
-.modes button .d{font:11px var(--sans);color:var(--muted);line-height:1.4}
+.row label,.row .field-label{flex:1 1 100%;color:var(--muted);font:12px var(--mono);line-height:1.4}
+.modes{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(140px,100%),1fr));gap:8px}
+.modes button{display:flex;flex-direction:column;gap:3px;text-align:left;padding:11px;min-height:60px}
+.modes button .m{font:600 13px var(--mono)}
+.modes button .d{font:12px var(--sans);color:var(--muted);line-height:1.4}
 .modes button[aria-pressed="true"]{border-color:rgba(52,211,153,.5);background:rgba(6,78,59,.28)}
 .modes button[aria-pressed="true"] .m{color:#6ee7b7}
-.hint{font:11.5px var(--sans);color:var(--muted);line-height:1.5}
-.badge{font:11px var(--mono);border:1px solid rgba(56,189,248,.3);background:rgba(14,165,233,.1);color:#7dd3fc;border-radius:7px;padding:3px 8px}
-.pill{font:11px var(--mono);border:1px solid var(--line);border-radius:7px;padding:3px 8px;color:var(--muted)}
-.log{margin:0;padding:12px;background:var(--bg);border:1px solid var(--line2);border-radius:10px;font:11.5px/1.6 var(--mono);color:var(--muted);max-height:240px;overflow:auto;white-space:pre-wrap}
-.table-wrap{overflow-x:auto}
-table{width:100%;border-collapse:collapse;font:11.5px var(--mono)}
-th{padding:9px 12px;text-align:left;font-weight:500;font-size:10px;letter-spacing:.09em;text-transform:uppercase;color:var(--dim);border-bottom:1px solid var(--line2);background:rgba(6,8,11,.5)}
+.hint{font:13px var(--sans);color:var(--muted);line-height:1.5}
+.badge{font:11.5px var(--mono);border:1px solid rgba(56,189,248,.3);background:rgba(14,165,233,.1);color:#7dd3fc;border-radius:7px;padding:3px 8px}
+.pill{font:11.5px var(--mono);border:1px solid var(--line);border-radius:7px;padding:3px 8px;color:var(--muted)}
+.log{margin:0;padding:12px;background:var(--bg);border:1px solid var(--line2);border-radius:10px;font:12px/1.6 var(--mono);color:var(--muted);max-height:min(240px,40vh);overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}
+.table-wrap{overflow-x:auto;-webkit-overflow-scrolling:touch;max-width:100%}
+table{width:100%;border-collapse:collapse;font:13px var(--mono)}
+th{padding:9px 12px;text-align:left;font-weight:500;font-size:12px;letter-spacing:.09em;text-transform:uppercase;color:var(--dim);border-bottom:1px solid var(--line2);background:rgba(6,8,11,.5)}
 td{padding:9px 12px;border-bottom:1px solid var(--line2);vertical-align:top;color:var(--text)}
 th.r,td.r{text-align:right;font-variant-numeric:tabular-nums}
-.t{padding:1px 7px;border-radius:9999px;font-size:10.5px;border:1px solid var(--line);color:var(--muted)}
+.t{padding:1px 7px;border-radius:9999px;font-size:11px;border:1px solid var(--line);color:var(--muted)}
 .t.ok{color:var(--ok);border-color:rgba(52,211,153,.4)}.t.warn{color:var(--warn);border-color:rgba(251,191,36,.4)}.t.bad{color:var(--bad);border-color:rgba(251,113,133,.4)}
 .tools{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
-.toasts{position:fixed;right:16px;bottom:16px;z-index:40;display:flex;flex-direction:column;gap:8px;max-width:420px}
-.toast{border:1px solid var(--line);background:var(--surface2);border-radius:10px;padding:10px 12px;font:11.5px var(--mono);box-shadow:0 8px 30px rgba(0,0,0,.45)}
+.toasts{position:fixed;right:16px;bottom:16px;z-index:40;display:flex;flex-direction:column;align-items:flex-end;gap:8px;max-width:min(420px,calc(100vw - 32px));pointer-events:none}
+.toast{border:1px solid var(--line);background:var(--surface2);border-radius:10px;padding:10px 12px;font:12px var(--mono);box-shadow:0 8px 30px rgba(0,0,0,.45);pointer-events:auto}
 .toast.ok{border-color:rgba(52,211,153,.45)}.toast.bad{border-color:rgba(251,113,133,.5)}
 .toast b{display:block;margin-bottom:2px}
 @media(max-width:1100px){.cols{grid-template-columns:1fr}.cols>section.panel:nth-child(n){grid-column:span 1}}
+@media(max-width:900px){.bar{position:static;padding:12px;gap:10px 12px}.chips{margin-left:0;width:100%;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}.chip{min-width:0}.actions{margin-left:0;width:100%;justify-content:space-between}}
+@media(max-width:700px){main{padding:12px;gap:12px}.cols{gap:12px}.chips{grid-template-columns:repeat(2,minmax(0,1fr))}.brand h1{font-size:14px}.pad{padding:12px;gap:12px}section.panel{border-radius:12px}section.panel>h2{padding:12px}.meta{grid-template-columns:1fr}.meta .wide{grid-column:auto}.modes{grid-template-columns:1fr}.row input[type=number],.row input[type=search]{flex:1 1 100%;width:100%}button,input[type=number],input[type=search]{min-height:44px}table{font-size:13px}th,td{padding:8px 10px}.tools{width:100%}.tools input[type=search]{flex:1 1 100%;min-height:44px}.toasts{left:12px;right:12px;bottom:12px;max-width:none;align-items:stretch}.toast{width:100%}.log{max-height:min(200px,35vh)}}
+@media(max-width:380px){.chips{grid-template-columns:repeat(2,minmax(0,1fr))}.actions{flex-wrap:wrap}.row button{flex:1 1 100%}}
 @media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
 `;
 
@@ -228,7 +236,7 @@ export function renderPanel(state = {}) {
 		: "sin datos";
 	const watchdogBlock = `<p class="hint" id="watchdog-line">${escapeHtml(watchdogLine)}</p>
 					<p class="hint" id="watchdog-stats">${escapeHtml(watchdogStats)}</p>
-					<div class="table-wrap" id="watchdog-exits"><table><thead><tr><th scope="col">salida</th><th scope="col">último sondeo</th></tr></thead><tbody>${
+					<div class="table-wrap" id="watchdog-exits" role="region" aria-label="Sondeos del watchdog" tabindex="0"><table><caption class="sr-only">Último sondeo por salida WARP</caption><thead><tr><th scope="col">salida</th><th scope="col">último sondeo</th></tr></thead><tbody>${
 						watchdogExits.length === 0
 							? `<tr><td colspan="2" class="hint">Sin sondas todavía.</td></tr>`
 							: watchdogExits
@@ -259,8 +267,9 @@ export function renderPanel(state = {}) {
 		: `<div id="egress-now-body"><p class="hint">sin datos</p></div>`;
 	const exitsBlock =
 		exitRows === null || exitRows.length === 0
-			? `<div id="exits-body"><p class="hint">sin datos</p></div>`
-			: `<div id="exits-body" class="table-wrap"><table>
+			? `<div id="exits-body" class="table-wrap" role="region" aria-label="Salidas WARP" tabindex="0"><p class="hint">sin datos</p></div>`
+			: `<div id="exits-body" class="table-wrap" role="region" aria-label="Salidas WARP" tabindex="0"><table>
+			<caption class="sr-only">Salidas WARP y su estado</caption>
 			<thead><tr><th scope="col">salida</th><th scope="col">estado</th><th scope="col">ip</th><th scope="col">usable</th><th scope="col">parqueada</th></tr></thead>
 			<tbody>${exitRows
 				.map((entry) => {
@@ -272,10 +281,11 @@ export function renderPanel(state = {}) {
 				.join("")}</tbody></table></div>`;
 	const parkedBlock =
 		parkedRows === null
-			? `<div id="parked-body"><p class="hint">sin datos</p></div>`
+			? `<div id="parked-body" class="table-wrap" role="region" aria-label="Egress parkeados" tabindex="0"><p class="hint">sin datos</p></div>`
 			: parkedRows.length === 0
-				? `<div id="parked-body"><p class="hint">nada parqueado</p></div>`
-				: `<div id="parked-body" class="table-wrap"><table>
+				? `<div id="parked-body" class="table-wrap" role="region" aria-label="Egress parkeados" tabindex="0"><p class="hint">nada parqueado</p></div>`
+				: `<div id="parked-body" class="table-wrap" role="region" aria-label="Egress parkeados" tabindex="0"><table>
+			<caption class="sr-only">Egress parkeados por cuota</caption>
 			<thead><tr><th scope="col">egress</th><th scope="col">motivo</th><th scope="col">hits</th><th scope="col">ventana</th><th scope="col">por modelo</th></tr></thead>
 			<tbody>${parkedRows
 				.map((entry) => {
@@ -338,9 +348,10 @@ export function renderPanel(state = {}) {
 <style>${STYLE}</style>
 </head>
 <body data-panel>
+<a class="skip" href="#main">Saltar al contenido</a>
 <p class="status" role="status" aria-live="polite" id="announcer"></p>
 
-<header class="bar" role="group" aria-label="Estado al instante">
+<header class="bar" aria-label="Estado al instante">
 	<div class="brand">
 		<span class="dot" id="pulse" aria-hidden="true"><span class="ping"></span><span class="core" id="live"></span></span>
 		<div><h1>Puente · Consola</h1><p>relay local · telemetría en vivo</p></div>
@@ -358,21 +369,21 @@ export function renderPanel(state = {}) {
 		<div class="clock"><span class="k">actualizado</span><span class="v" id="clock">ahora</span></div>
 	</div>
 </header>
-<div class="toasts" id="toasts" role="status" aria-live="polite"></div>
+<div class="toasts" id="toasts" role="status" aria-live="polite" aria-atomic="true"></div>
 
-<main>
+<main id="main" tabindex="-1">
 	<div class="cols">
 		<section class="panel" aria-labelledby="egress-title">
 			<h2 id="egress-title">Egress <span>de dónde sale cada llamada</span></h2>
 			<div class="pad">
 				${gateNote}
 				<div class="gauge">
-					<div class="label"><span>cuota local</span><span id="gauge-local-state" class="${gate ? "bad" : "ok"}" style="${gate ? "color:var(--bad)" : "color:var(--ok)"}">${gate ? "parkeada" : "disponible"}</span></div>
-					<div class="track"><div class="fill ${gate ? "bad" : "ok"}" id="gauge-local" style="width:${gate ? "2%" : "100%"}"></div></div>
+					<div class="label"><span id="gauge-local-label">cuota local</span><span id="gauge-local-state" class="${gate ? "bad" : "ok"}" style="${gate ? "color:var(--bad)" : "color:var(--ok)"}">${gate ? "parkeada" : "disponible"}</span></div>
+					<div class="track" id="gauge-local-track" role="progressbar" aria-labelledby="gauge-local-label" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${gate ? 0 : 100}" aria-valuetext="${gate ? "parkeada" : "disponible"}"><div class="fill ${gate ? "bad" : "ok"}" id="gauge-local" style="width:${gate ? "2%" : "100%"}"></div></div>
 				</div>
 				<div class="gauge">
-					<div class="label"><span>exits WARP usables</span><span id="gauge-warp-state">${exits}</span></div>
-					<div class="track"><div class="fill ${exits > 0 ? "ok" : "bad"}" id="gauge-warp" style="width:${exits > 0 ? "100%" : "2%"}"></div></div>
+					<div class="label"><span id="gauge-warp-label">exits WARP usables</span><span id="gauge-warp-state">${exits}</span></div>
+					<div class="track" id="gauge-warp-track" role="progressbar" aria-labelledby="gauge-warp-label" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${exits > 0 ? 100 : 0}" aria-valuetext="${exits} ${exits === 1 ? "exit usable" : "exits usables"}"><div class="fill ${exits > 0 ? "ok" : "bad"}" id="gauge-warp" style="width:${exits > 0 ? "100%" : "2%"}"></div></div>
 				</div>
 				<dl class="meta">
 					<div><dt>modo efectivo</dt><dd id="m-mode">${escapeHtml(mode)}</dd></div>
@@ -382,9 +393,9 @@ export function renderPanel(state = {}) {
 					<div class="wide"><dt>ventana de parqueo</dt><dd id="m-window" class="${gate ? "warn" : "ok"}">${escapeHtml(humanWindow(parked))}</dd></div>
 				</dl>
 				<div class="row">
-					<button class="bad" type="button" id="recycle">Reciclar WARP</button>
+					<button class="bad" type="button" id="recycle" aria-describedby="recycle-hint">Reciclar WARP</button>
 				</div>
-				<p class="hint">Reciclar rota los exits y puede cortar llamadas en curso. Pide confirmación.</p>
+				<p class="hint" id="recycle-hint">Reciclar rota los exits y puede cortar llamadas en curso. Pide confirmación.</p>
 				<div class="sub">
 					<h3>Egress actual</h3>
 					${egressNowBlock}
@@ -431,7 +442,7 @@ export function renderPanel(state = {}) {
 					<div class="row">
 						<label for="max-exits">Cuántas salidas usa el relay (1–64)</label>
 						<input id="max-exits" type="number" min="1" max="64" step="1" inputmode="numeric" value="${maxExits === null ? "" : escapeHtml(String(maxExits))}" placeholder="sin límite" aria-describedby="max-exits-hint">
-						<button type="button" id="apply-max-exits">Aplicar</button>
+						<button type="button" id="apply-max-exits">Aplicar máximo</button>
 					</div>
 					<p class="hint" id="max-exits-hint">${
 						maxExits !== null
@@ -443,19 +454,19 @@ export function renderPanel(state = {}) {
 					<div class="row">
 						<label for="pool-size">Tamaño del pool del proxy WARP (1–64)</label>
 						<input id="pool-size" type="number" min="1" max="64" step="1" inputmode="numeric" value="${poolSize === null ? "" : escapeHtml(String(poolSize))}" placeholder="—" aria-describedby="pool-size-hint">
-						<button type="button" id="apply-pool-size">Aplicar</button>
+						<button type="button" id="apply-pool-size">Aplicar pool</button>
 					</div>
 					<p class="hint" id="pool-size-hint">${
 						poolSize !== null
-							? `El proxy WARP trabaja con ${escapeHtml(String(poolSize))} ${poolSize === 1 ? "salida" : "salidas"}${poolSource === "proxy" ? " (publicado por el proxy)" : " (configurado)"}. Escribir un número lo guarda en la config del proxy; se aplica cuando el proxy reinicie.`
-							: "El proxy no publicó su tamaño de pool. Escribí un número para fijarlo; se aplica cuando el proxy reinicie."
+							? `El proxy WARP trabaja con ${escapeHtml(String(poolSize))} ${poolSize === 1 ? "salida" : "salidas"}${poolSource === "proxy" ? " (publicado por el proxy)" : " (configurado)"}. Al aplicar se cambia el pool en caliente si el proxy lo permite; la config queda guardada para el próximo reinicio.`
+							: "El proxy no publicó su tamaño de pool. Escribí un número para fijarlo; se aplica en caliente si el proxy lo permite o al reiniciar."
 					}</p>
 				</div>
 				<div class="sub">
 					<h3>Watchdog de salidas</h3>
 					<div class="row">
-						<label for="watchdog-toggle">Sondear las salidas cada tanto y parkear las que dan 429</label>
-						<button type="button" id="watchdog-toggle" aria-pressed="${watchdogEnabled}">${watchdogEnabled ? "Desactivar" : "Activar"}</button>
+						<span class="field-label" id="watchdog-label">Sondear las salidas cada tanto y parkear las que dan 429</span>
+						<button type="button" id="watchdog-toggle" aria-pressed="${watchdogEnabled}" aria-labelledby="watchdog-label watchdog-toggle" aria-describedby="watchdog-line watchdog-stats">${watchdogEnabled ? "Desactivar" : "Activar"}</button>
 					</div>
 					<p class="hint">Cada tick manda una petición mínima por cada salida usable con el modelo fijado; un 429 la parkea y pide otra si el proxy puede levantarla.</p>
 					${watchdogBlock}
@@ -469,12 +480,12 @@ export function renderPanel(state = {}) {
 					</div>
 					<div class="row">
 						<label for="pool-min-usable">Piso de salidas usables (0–100)</label>
-						<input id="pool-min-usable" type="number" min="0" max="100" step="1" inputmode="numeric" value="${poolMinUsable === null ? "" : escapeHtml(String(poolMinUsable))}" placeholder="1">
+						<input id="pool-min-usable" type="number" min="0" max="100" step="1" inputmode="numeric" value="${poolMinUsable === null ? "" : escapeHtml(String(poolMinUsable))}" placeholder="1" aria-describedby="pool-min-park-hint">
 					</div>
 					<div class="row">
 						<label for="pool-max-replaces">Tope de reemplazos por tick (0–100)</label>
-						<input id="pool-max-replaces" type="number" min="0" max="100" step="1" inputmode="numeric" value="${poolMaxReplaces === null ? "" : escapeHtml(String(poolMaxReplaces))}" placeholder="2">
-						<button type="button" id="apply-warp-pool">Aplicar</button>
+						<input id="pool-max-replaces" type="number" min="0" max="100" step="1" inputmode="numeric" value="${poolMaxReplaces === null ? "" : escapeHtml(String(poolMaxReplaces))}" placeholder="2" aria-describedby="pool-min-park-hint">
+						<button type="button" id="apply-warp-pool">Aplicar reemplazo</button>
 					</div>
 					<p class="hint" id="pool-min-park-hint">${poolMinPark !== null ? `Hoy: reemplaza parqueos de más de ${escapeHtml(String(poolMinPark))} s; piso ${escapeHtml(String(poolMinUsable))}; tope ${escapeHtml(String(poolMaxReplaces))} por tick.` : "Sin datos del relay."}</p>
 				</div>
@@ -501,17 +512,20 @@ export function renderPanel(state = {}) {
 	</div>
 
 	<section class="panel" aria-labelledby="models-title">
-		<h2 id="models-title">Modelos <span>${models.length > 0 ? `${models.length} en el catálogo` : "catálogo sin datos"} · mismo egress para todos</span></h2>
+		<h2 id="models-title">Modelos <span id="models-summary">${models.length > 0 ? `${models.length} en el catálogo` : "catálogo sin datos"} · mismo egress para todos</span></h2>
 		<div class="pad" style="padding-bottom:0">
 			<div class="tools">
 				<input type="search" id="model-search" placeholder="buscar modelo…" aria-label="Buscar modelo">
-				<button type="button" class="model-filter" data-filter="all" aria-pressed="true">Todos</button>
-				<button type="button" class="model-filter" data-filter="free" aria-pressed="false">Free</button>
+				<span class="tools" role="group" aria-label="Filtrar catálogo">
+					<button type="button" class="model-filter" data-filter="all" aria-pressed="true">Todos</button>
+					<button type="button" class="model-filter" data-filter="free" aria-pressed="false">Free</button>
+				</span>
 				<span class="pill" id="model-count">${models.length} ${models.length === 1 ? "visible" : "visibles"}</span>
 			</div>
 		</div>
-		<div class="table-wrap">
+		<div class="table-wrap" role="region" aria-label="Catálogo de modelos" tabindex="0">
 			<table>
+				<caption class="sr-only">Modelos disponibles, hosts y estado</caption>
 				<thead><tr>
 					<th scope="col">modelo</th><th scope="col">hosts</th><th scope="col">estado</th><th scope="col" class="r">p50</th>
 				</tr></thead>
