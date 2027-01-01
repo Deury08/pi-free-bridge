@@ -1871,6 +1871,111 @@ test("rotateWarpExit: a client that left does not hold a rotation hostage (S20)"
 	}
 });
 
+test("waitForPoolReplacement: an exhausted request clock polls neither pool nor resend", async () => {
+	let healthReads = 0;
+	await driveWarp(
+		(call) => {
+			if (call.url.endsWith("/health")) {
+				healthReads += 1;
+				return healthJson({
+					recycling: false,
+					exits: [healthReads === 1 ? "warp-old (in_use, streams=0)" : "warp-new (in_use, streams=0)"],
+				});
+			}
+			if (call.url.endsWith("/recycle")) return new Response("", { status: 200 });
+			return new Response('{"ok":true}', { status: 200, headers: { "content-type": "application/json" } });
+		},
+		async (fake) => {
+			setWarpRotationTimingForTests(5_000, 1);
+			const clock = relayApi.createLadderClock({ budgetMs: 250, reserveMs: 250, estimateMs: 10 });
+			assert.equal(clock.usableMs(), 0);
+			const delivered = await resendAfterRotation(
+				WARP_CONFIG,
+				RESEND_PATH,
+				{ model: "m", messages: [] },
+				ORIGINAL_429,
+				{ gone: false },
+				{ clock },
+			);
+			assert.equal(delivered.response.status, 429);
+			assert.equal(await delivered.response.text(), GATE_429_BODY);
+			assert.equal(upstreamCalls(fake.calls).length, 0, "an exhausted clock buys no resend");
+			assert.equal(healthReads, 1, "the unused request budget never polls the pool");
+		},
+	);
+});
+
+test("resendAfterRotation: a waiting client is answered when the request budget ends", async () => {
+	// An unconfirmed rotation must not hold a connected client past the request's
+	// own budget: the 429 already in hand is delivered when the ladder clock runs
+	// out, without waiting for the client to leave.
+	const client = { gone: false };
+	await driveWarp(
+		(call) => {
+			if (call.url.endsWith("/health"))
+				return healthJson({ recycling: true, exits: ["warp-18e (in_use, streams=0)"] });
+			return new Response("", { status: 200 });
+		},
+		async (fake) => {
+			setWarpRotationTimingForTests(5_000, 1);
+			const clock = relayApi.createLadderClock({ budgetMs: 250, reserveMs: 170, estimateMs: 10 });
+			const guard = setTimeout(() => {
+				client.gone = true;
+			}, 900);
+			const startedAt = Date.now();
+			try {
+				const delivered = await resendAfterRotation(
+					WARP_CONFIG,
+					RESEND_PATH,
+					{ model: "m", messages: [] },
+					ORIGINAL_429,
+					client,
+					{ clock },
+				);
+				const elapsed = Date.now() - startedAt;
+
+				assert.equal(client.gone, false, "the request clock ended the wait before the client left");
+				assert.equal(delivered.response.status, 429);
+				assert.equal(await delivered.response.text(), GATE_429_BODY);
+				assert.equal(upstreamCalls(fake.calls).length, 0, "an unconfirmed rotation buys no resend");
+				assert.ok(elapsed < 700, `bounded by the request clock, took ${elapsed}ms`);
+			} finally {
+				clearTimeout(guard);
+				client.gone = true;
+			}
+		},
+	);
+});
+
+test("rotateWarpExit: a waiting client with no request clock still has the rotation deadline", async () => {
+	const client = { gone: false };
+	await driveWarp(
+		(call) => {
+			if (call.url.endsWith("/health"))
+				return healthJson({ recycling: true, exits: ["warp-18e (in_use, streams=0)"] });
+			return new Response("", { status: 200 });
+		},
+		async () => {
+			setWarpRotationTimingForTests(120, 1);
+			const guard = setTimeout(() => {
+				client.gone = true;
+			}, 700);
+			const startedAt = Date.now();
+			try {
+				const confirmed = await rotateWarpExit(WARP_CONFIG, client);
+				const elapsed = Date.now() - startedAt;
+
+				assert.equal(confirmed, false, "no resend for an unconfirmed rotation");
+				assert.equal(client.gone, false, "the rotation timeout ended the wait before the client left");
+				assert.ok(elapsed < 600, `bounded by the rotation timeout, took ${elapsed}ms`);
+			} finally {
+				clearTimeout(guard);
+				client.gone = true;
+			}
+		},
+	);
+});
+
 test("rotateWarpExit: a second 429 during the drain gets no second POST (C7)", async () => {
 	// The wait must not hold the single-flight guard: that would stretch every
 	// peer's "no resend" window from one rotation to one drain. The guard is

@@ -4498,6 +4498,7 @@ async function runWarpRotation(config, client, snapshot, clock) {
 			// not the disappearance of the removed id.
 			const replaced = await waitForPoolReplacement(config, before, [], client, {
 				requireUsableNew: true,
+				clock,
 			});
 			if (replaced.changed) {
 				return await finishRotation({ freshExitId: replaced.newExit, usable: replaced.usable, via: "hot_exit" });
@@ -4524,11 +4525,11 @@ async function runWarpRotation(config, client, snapshot, clock) {
 		warpRecycles += 1;
 
 		// A rotation is ACCEPTED before the pool changes: the proxy publishes the new
-		// exits minutes later. With a client waiting, the resend waits for exactly
-		// that change and nothing else bounds it (`waitForPoolReplacement`); a caller
-		// that passed no client has nothing to keep waiting for, so it keeps the
-		// confirmation window this rotation always had. The deadline survives only
-		// here, where nobody is waiting for an answer.
+		// exits minutes later. With a client waiting, the resend waits for that
+		// change bounded by the request's own `clock` (or the rotation timeout when
+		// the caller has no clock); the original 429 is still delivered when the
+		// bound ends. A caller that passed no client has nothing to keep waiting
+		// for, so it keeps the confirmation window this rotation always had.
 		if (!client) {
 			const previous = healthFromSnapshot(before);
 			const deadline = Date.now() + rotationTimeoutMs;
@@ -4552,13 +4553,13 @@ async function runWarpRotation(config, client, snapshot, clock) {
 			return { rotated: false, accepted: true, usable };
 		}
 
-		const replaced = await waitForPoolReplacement(config, before, exitIds(before), client);
+		const replaced = await waitForPoolReplacement(config, before, exitIds(before), client, { clock });
 		if (replaced.changed) {
 			return await finishRotation({ freshExitId: replaced.newExit, usable: replaced.usable });
 		}
-		// The client left before the pool changed: nobody is left to answer, so
-		// nothing is resent. The rotation finishes in the proxy and the next request
-		// finds the fresh exits.
+		// The wait ended because the client left or the request budget ran out:
+		// nothing is resent here. The rotation finishes in the proxy and the caller
+		// delivers the original response (the captured 429) to any waiting client.
 		logWarpEvent("rotate_abandoned", { reason: replaced.reason, recycles: warpRecycles });
 		return { rotated: false, accepted: true, abandoned: true, usable: replaced.usable };
 	} catch (err) {
@@ -4599,10 +4600,11 @@ export async function rotateWarpExit(config, client, clock) {
  *  keeps the counters because attribution and the sweep's per-step usable count
  *  need more than exit names; `healthFromSnapshot` reduces it to what the
  *  rotation's confirmation helper compares. */
-async function readWarpSnapshot(config, now = Date.now()) {
+async function readWarpSnapshot(config, now = Date.now(), timeoutMs = 2_000) {
 	try {
+		const cap = Math.max(1, Math.min(2_000, Math.ceil(Number(timeoutMs) || 0)));
 		const res = await fetch(warpHealthUrl(config.warpProxy, config.warpHealthPath), {
-			signal: AbortSignal.timeout(2_000),
+			signal: AbortSignal.timeout(cap),
 		});
 		if (!res.ok) return undefined;
 		const body = await res.json();
@@ -5122,31 +5124,55 @@ function replacedExit(before, current, drained, { requireUsableNew = false } = {
  *  and the pool was whole again with a NEW id only ~3 minutes later — the first
  *  request served by that id was the next one.
  *
- *  There is no clock of its own, and that is the point: the drain measured on
- *  2026-11-05 took 120s (`20:37:18` asked -> `20:39:18` drained) and the pool took
- *  minutes longer, so any budget short enough to keep a client waiting is short
- *  enough to call a healthy step failed. The single bound is the client's own
- *  patience, observed through `client.gone` — the same signal the drain wait uses
- *  — and a caller with no client at all keeps the rotation deadline as its only
- *  bound, because it has nothing else to observe.
+ *  The wait never outlives the request it is serving: when the caller passes the
+ *  request's ladder `clock` in `options`, the wait stops as soon as
+ *  `clock.usableMs()` is spent — the same budget that bounds the drain and the
+ *  rounds, with the reserve kept back for delivering the answer already in
+ *  hand. A caller without a clock (the background repair, the manual sweep)
+ *  keeps `rotationTimeoutMs` as its bound. `client.gone` still stops the wait
+ *  immediately when the client leaves.
  *
- *  A wait that ends because the client left is NOT evidence about the exit: the
- *  deferred judgement (`judgeStrandedWarpSwap`) stays the only thing that
- *  measures stranding, on the next ladder run, by usable-exit count. */
+ *  A wait that ends because the client left or the budget ran out is NOT
+ *  evidence about the exit: the deferred judgement (`judgeStrandedWarpSwap`)
+ *  stays the only thing that measures stranding, on the next ladder run, by
+ *  usable-exit count. */
+async function readWarpSnapshotWithinBudget(config, budgetMs) {
+	const waitMs = Math.max(1, Math.min(2_000, Math.ceil(budgetMs)));
+	let timer;
+	try {
+		return await Promise.race([
+			readWarpSnapshot(config, Date.now(), waitMs),
+			new Promise((resolve) => {
+				timer = setTimeout(() => resolve(undefined), waitMs);
+			}),
+		]);
+	} finally {
+		if (timer !== undefined) clearTimeout(timer);
+	}
+}
+
 async function waitForPoolReplacement(config, before, drained, client, options = {}) {
-	const deadline = client ? Infinity : Date.now() + rotationTimeoutMs;
+	const { clock } = options;
+	const deadline = clock ? undefined : Date.now() + rotationTimeoutMs;
+	const remainingMs = () => (clock ? clock.usableMs() : Math.max(0, deadline - Date.now()));
 	let usable;
 	for (;;) {
 		if (client && client.gone) return { changed: false, reason: "client_gone", usable };
-		const current = await readWarpSnapshot(config);
+		const leftBefore = remainingMs();
+		if (leftBefore <= 0) return { changed: false, reason: "timeout", usable };
+		const current = await readWarpSnapshotWithinBudget(config, leftBefore);
+		// The read itself can consume the last of the budget: once it is spent,
+		// neither a fresh exit nor a resend is worth anything to the client.
+		if (remainingMs() <= 0) return { changed: false, reason: "timeout", usable };
 		const observed = usableExitCount(current);
 		if (observed !== undefined) usable = observed;
 		const fresh = replacedExit(before, current, drained, options);
 		// A client that left during the read must not spend the resend, even when the
 		// pool happened to change in the same window.
 		if (fresh && !(client && client.gone)) return { changed: true, newExit: fresh, usable };
-		if (Date.now() >= deadline) return { changed: false, reason: "timeout", usable };
-		await new Promise((resolve) => setTimeout(resolve, rotationPollMs));
+		const left = remainingMs();
+		if (left <= 0) return { changed: false, reason: "timeout", usable };
+		await new Promise((resolve) => setTimeout(resolve, Math.min(rotationPollMs, Math.max(1, left))));
 	}
 }
 
@@ -5634,12 +5660,16 @@ export async function recoverWarp429(config, pathname, body, original, client, l
 		// The resend waits for the pool to actually change: sent on the acceptance
 		// alone it leaves while the drained exit is still out and the standby serves
 		// it, which is the swap buying nothing (observed live on 2026-11-05). The
-		// only bound is the client's own patience.
-		const replaced = await waitForPoolReplacement(config, snapshot, [drainedExit], client);
+		// wait is bounded by the request's clock (or the rotation timeout) and by a
+		// client that leaves, so an unconfirmed replacement delivers the original.
+		const replaced = await waitForPoolReplacement(config, snapshot, [drainedExit], client, {
+			clock: ladder.clock,
+		});
 		if (!replaced.changed) {
-			// The client left before the pool changed: nobody to answer, so nothing is
-			// resent. The swap finishes in the proxy and the next request finds the
-			// fresh exit. This wait says nothing about stranding — see above.
+			// The wait ended because the client left or the request budget ran out:
+			// no resend is spent, so the original 429 is delivered. The swap finishes
+			// in the proxy and the next request finds the fresh exit. This wait says
+			// nothing about stranding — see above.
 			logWarpEvent("swap_wait_abandoned", { exit: drainedExit, reason: replaced.reason });
 			return rebuildOriginal(original);
 		}
