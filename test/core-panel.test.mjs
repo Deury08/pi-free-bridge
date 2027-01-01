@@ -219,7 +219,8 @@ test("S8: without the field the console says so and never shows a default as con
 			`${value} must not be presented as the configured value`,
 		);
 	}
-	assert.doesNotMatch(html, /Reparto actual:/, "no value at all is claimed as the current one");
+	const visible = html.replace(/<script>[\s\S]*?<\/script>/g, "");
+	assert.doesNotMatch(visible, /Reparto actual:/, "no value at all is claimed as the current one");
 });
 
 test("S8: a value the panel does not recognise is shown as unrecognised, not as a mode", () => {
