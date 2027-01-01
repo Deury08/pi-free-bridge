@@ -182,12 +182,35 @@ parqueados por modelo), **Modo** (`off`/`auto`/`on` y reparto `default`/`fifo`/
 Los controles escriben la misma configuración que el menú compartido:
 `warpMaxExits` (entero `1..64`) y el reparto se aplican en la próxima petición
 sin reiniciar; `pool_size` escribe en la config de `warp-minimal` preservando
-las demás claves y aplica cuando el proxy reinicia o arranca. Un valor fuera de
-rango o no entero se rechaza (`400`) sin escribir; la escritura es temporal +
-rename y tolera colisiones. Si el operador quiere ver el panel desde otro
-lado, `RELAY_PANEL_PORT` abre una puerta que sólo contesta `/panel`,
-`/panel/state`, `/panel/mode`, `/panel/exit-mode`, `/panel/max-exits`,
-`/panel/pool-size` y `/panel/recycle` (nunca `/health`, `/v1` ni el chat);
+las demás claves. Si el proxy declara `capabilities.exit_control.add && remove`
+(el build actual lo hace), el panel aplica el cambio **en caliente** sobre el
+proxy en marcha: crece con `POST /exits {"count":delta}` y achica con
+`DELETE /exit/<id>?drain=true` releyendo `/health` hasta que `desired` coincide
+con el valor pedido. La config queda guardada igualmente para el próximo
+arranque; un proxy viejo, apagado o que rechaza el cambio conserva el
+comportamiento de aplicar al reiniciar y el panel dice qué pasó en realidad. El
+estado del panel prioriza el `desired` publicado por el proxy sobre el
+`pool_size` del archivo, porque `membership.json` puede imponer otro tamaño al
+arrancar. Un valor fuera de rango o no entero se rechaza (`400`) sin escribir;
+la escritura es temporal + rename y tolera colisiones.
+
+La consola es accesible y responsive: breakpoints en `1100px` (una columna),
+`900px` (barra estática y chips en grilla), `700px` (controles a ancho completo,
+objetivos táctiles de `44px`, modos en una columna) y `380px` (botones de fila a
+ancho completo). Incluye enlace «Saltar al contenido», `main` enfocable,
+gauges con `role=progressbar`, tablas con `caption`/`scope="col"` dentro de
+regiones desplazables, etiquetas asociadas a sus inputs, botones con estado
+`aria-pressed` y texto de acción/estado coherente, anuncios en `aria-live`,
+`aria-busy` mientras una petición está en vuelo, confirmación de Reciclar que
+se cancela con `Escape` o a los 5 segundos, contraste AA para texto y bordes de
+control, y `prefers-reduced-motion`. El refresco de 2 segundos actualiza también
+modo/reparto seleccionados, avisos, tabla del watchdog, versión y monedas sin
+pisar lo que el operador está escribiendo.
+
+Si el operador quiere ver el panel desde otro lado, `RELAY_PANEL_PORT` abre una
+puerta que sólo contesta `/panel`, `/panel/state`, `/panel/mode`,
+`/panel/exit-mode`, `/panel/max-exits`, `/panel/pool-size`,
+`/panel/warp-pool` y `/panel/recycle` (nunca `/health`, `/v1` ni el chat);
 `RELAY_PANEL_HOST` elige su interfaz y por defecto es `127.0.0.1`. En Docker se
 puede usar `RELAY_PANEL_HOST=0.0.0.0` sólo para esa puerta.
 
