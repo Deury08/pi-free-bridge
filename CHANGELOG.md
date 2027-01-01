@@ -4,6 +4,14 @@
 > `pi install` pulls this repository directly from `master`, so binary releases
 > were no longer needed). Content is verbatim from the GitHub release bodies.
 
+## 0.9.2
+
+- **Watchdog encendido por defecto y panel completo**: el watchdog de salidas ahora viene activo salvo `"watchdog": false` o `enabled: false`; el panel expone el intervalo (`watchdog-interval`, `1..86400` s) y el modelo del watchdog, el modo de hilo (`wireMode` `v1`/`v2` vía `POST /panel/wire-mode`), el modo/reparto WARP, el tope de salidas, el pool del proxy y la política de reemplazo. La consola se reorganiza en Estado y egress, Configuración por tarjetas, Actividad y Modelos, manteniendo accesibilidad y breakpoints 1100/900/700/380.
+- **Redimensionado en caliente del pool WARP**: `POST /panel/pool-size` aplica el nuevo tamaño sobre el proxy en marcha (`POST /exits` / `DELETE /exit/<id>?drain=true`) cuando declara `exit_control`, guarda `pool_size` para el próximo arranque y publica el `desired` real del proxy con origen `proxy` o `config`.
+- **Espera acotada tras un 429**: `waitForPoolReplacement` usa el reloj de la petición (o `rotationTimeoutMs` si no hay reloj), lee `/health` dentro del presupuesto restante y entrega el 429 original byte-exacto si se agota, sin quedar colgado cuando WARP no puede enrolar un reemplazo.
+- **Endurecimiento WARP adoptado de LarpCode (MIT)**: guardia diagnóstico de ruta directa vs túnel, runner de hijos no bloqueante con timeout y escalación de abort/kill, identificación y verificación de PID antes de la política de parada, canonicalización de IPs de egress para claves de cuota, rechazo de salidas nuevas que caen en una IP quemada, historial persistente de rotaciones, smoke test con proxy real y atribución de licencia.
+- **Consola viva y veraz**: refresco sin recarga de salidas, parqueadas y egress actual; acciones con resultado real, errores honestos y cancelación de Reciclar con `Escape`.
+
 ## 0.9.1
 
 - **Watchdog opt-in de salidas WARP**: apagado por defecto y configurable con la clave `watchdog` (`true` o `{ "enabled", "intervalSeconds", "model" }`; intervalo `1..86400` s, default 60). En cada tick sondea todas las salidas usables con una petición mínima, parquea por modelo la salida cuyo 429 es propio, publica su estado en el panel y puede retirar/reemplazar salidas parkeadas en caliente cuando el proxy declara `exit_control`. Se enciende y se pausa desde el panel, el menú de Pi y el de opencode.
