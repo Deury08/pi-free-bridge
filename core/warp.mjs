@@ -413,15 +413,33 @@ export function readWarpInstallRecord(path = warpInstallRecordPath()) {
 /** T6: run a child process without blocking the event loop. The result and
  *  failure shapes match `execFileSync`: a clean exit resolves `{ code, stdout,
  *  stderr }` and anything else rejects with an Error that names the command.
+ *  A timeout or AbortSignal kills with SIGTERM, waits a bounded grace period and
+ *  escalates to SIGKILL, as the stop policy already does. No timer is left
+ *  behind and the promise settles only after the child is done or the bounded
+ *  waits are exhausted.
  *  @param {object} deps
  *  @param {(command: string, args: string[], options: object) => import("node:child_process").ChildProcess} deps.spawn
  *  @param {string} deps.command
  *  @param {string[]} [deps.args]
+ *  @param {number} [deps.timeoutMs]
+ *  @param {AbortSignal} [deps.signal]
  *  @param {boolean} [deps.ignoreStdio]
+ *  @param {(pid: number, signal: string) => void} [deps.kill]
+ *  @param {number} [deps.terminateGraceMs]
+ *  @param {number} [deps.terminateKillWaitMs]
  *  @returns {Promise<{ code: number, signal: string | null, stdout: string, stderr: string }>} */
 export async function runWarpChildProcess(deps) {
 	const command = String(deps.command ?? "");
 	const args = Array.isArray(deps.args) ? deps.args : [];
+	const timeoutMs = Number.isFinite(deps.timeoutMs) && deps.timeoutMs > 0 ? deps.timeoutMs : 0;
+	const graceMs = Number.isFinite(deps.terminateGraceMs) && deps.terminateGraceMs >= 0 ? deps.terminateGraceMs : 500;
+	const killWaitMs =
+		Number.isFinite(deps.terminateKillWaitMs) && deps.terminateKillWaitMs >= 0 ? deps.terminateKillWaitMs : 500;
+	if (deps.signal?.aborted) {
+		const error = new Error(`${command} was aborted`);
+		error.name = "AbortError";
+		throw error;
+	}
 	const child = deps.spawn(command, args, {
 		stdio: deps.ignoreStdio ? "ignore" : ["ignore", "pipe", "pipe"],
 		windowsHide: true,
@@ -464,20 +482,103 @@ export async function runWarpChildProcess(deps) {
 		settle();
 	}
 
-	await closedPromise;
-	if (spawnError) throw spawnError;
-	if (exitCode === 0) return { code: 0, signal: exitSignal, stdout, stderr };
-	const detail = stderr.trim();
-	const error = new Error(
-		`Command failed: ${[command, ...args].join(" ")}${
-			exitCode === null ? ` (signal ${exitSignal})` : exitCode !== undefined ? ` (exit ${exitCode})` : ""
-		}${detail ? `: ${detail}` : ""}`,
-	);
-	error.code = exitCode ?? undefined;
-	error.signal = exitSignal ?? undefined;
-	error.stdout = stdout;
-	error.stderr = stderr;
-	throw error;
+	/** @type {NodeJS.Timeout | undefined} */
+	let timeoutTimer;
+	const timeoutPromise = timeoutMs > 0
+		? new Promise((resolve) => {
+				timeoutTimer = setTimeout(resolve, timeoutMs);
+			})
+		: new Promise(() => {});
+	let abortListener;
+	const abortPromise = deps.signal
+		? new Promise((resolve) => {
+				if (deps.signal.aborted) {
+					resolve();
+					return;
+				}
+				abortListener = resolve;
+				deps.signal.addEventListener("abort", abortListener, { once: true });
+			})
+		: new Promise(() => {});
+	const cleanup = () => {
+		if (timeoutTimer) clearTimeout(timeoutTimer);
+		if (abortListener) deps.signal?.removeEventListener("abort", abortListener);
+	};
+	const killChild = (signal) => {
+		try {
+			if (deps.kill) deps.kill(child?.pid, signal);
+			else child?.kill(signal);
+		} catch {
+			// already gone
+		}
+	};
+	const waitClosed = (ms) => {
+		if (closed) return Promise.resolve(true);
+		return new Promise((resolve) => {
+			let done = false;
+			let timer;
+			const finish = () => {
+				if (done) return;
+				done = true;
+				if (timer) clearTimeout(timer);
+				resolve(closed);
+			};
+			timer = setTimeout(finish, ms >= 0 ? ms : 0);
+			closedPromise.then(finish);
+		});
+	};
+	const terminate = async () => {
+		if (closed) return;
+		killChild("SIGTERM");
+		if (await waitClosed(graceMs)) return;
+		killChild("SIGKILL");
+		await waitClosed(killWaitMs);
+	};
+
+	const outcome = await Promise.race([
+		closedPromise.then(() => "closed"),
+		timeoutPromise.then(() => "timeout"),
+		abortPromise.then(() => "abort"),
+	]);
+	cleanup();
+
+	if (outcome === "closed") {
+		if (spawnError) throw spawnError;
+		if (exitCode === 0) return { code: 0, signal: exitSignal, stdout, stderr };
+		const detail = stderr.trim();
+		const error = new Error(
+			`Command failed: ${[command, ...args].join(" ")}${
+				exitCode === null ? ` (signal ${exitSignal})` : exitCode !== undefined ? ` (exit ${exitCode})` : ""
+			}${detail ? `: ${detail}` : ""}`,
+		);
+		error.code = exitCode ?? undefined;
+		error.signal = exitSignal ?? undefined;
+		error.stdout = stdout;
+		error.stderr = stderr;
+		throw error;
+	}
+	await terminate();
+	if (outcome === "abort") {
+		const error = new Error(`${command} was aborted`);
+		error.name = "AbortError";
+		throw error;
+	}
+	throw new Error(`${command} timed out after ${timeoutMs} ms`);
+}
+
+/** Actual spawn wiring for the async runner; tests inject `runWarpChildProcess`
+ *  directly so no real process is started. */
+function runWarpChild(command, args, options = {}) {
+	return runWarpChildProcess({
+		spawn: (cmd, argv, opts) => spawn(cmd, argv, opts),
+		command,
+		args,
+		timeoutMs: options.timeoutMs,
+		signal: options.signal,
+		ignoreStdio: options.ignoreStdio,
+		terminateGraceMs: options.terminateGraceMs,
+		terminateKillWaitMs: options.terminateKillWaitMs,
+	});
 }
 
 // ---------------------------------------------------------------------------

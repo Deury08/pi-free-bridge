@@ -816,3 +816,42 @@ test("T6: runWarpChildProcess resolves a clean child and rejects a failing one",
 	await assert.rejects(() => failed, /tar/);
 });
 
+test("T6: runWarpChildProcess kills SIGTERM then bounded SIGKILL on timeout and abort", async () => {
+	const child = fakeChild();
+	const started = Date.now();
+	await assert.rejects(
+		() =>
+			warp.runWarpChildProcess({
+				spawn: () => child,
+				command: "tar",
+				args: [],
+				timeoutMs: 10,
+				terminateGraceMs: 10,
+				terminateKillWaitMs: 10,
+			}),
+		/timed out/,
+	);
+	assert.deepEqual(child.killed, ["SIGTERM", "SIGKILL"], "an unresponsive child is escalated, never left hanging");
+	assert.ok(Date.now() - started < 1000);
+
+	const controller = new AbortController();
+	const aborting = fakeChild();
+	aborting.kill = (signal) => {
+		aborting.killed.push(signal);
+		if (signal === "SIGTERM") aborting.emit("close", null, "SIGTERM");
+		return true;
+	};
+	const pending = warp.runWarpChildProcess({
+		spawn: () => aborting,
+		command: "tar",
+		args: [],
+		timeoutMs: 1000,
+		terminateGraceMs: 50,
+		terminateKillWaitMs: 50,
+		signal: controller.signal,
+	});
+	controller.abort();
+	await assert.rejects(() => pending, /abort/i);
+	assert.deepEqual(aborting.killed, ["SIGTERM"], "a child that dies on SIGTERM is not sent SIGKILL");
+});
+
