@@ -16,6 +16,7 @@ import {
 	existsSync,
 	fstatSync,
 	mkdirSync,
+	mkdtempSync,
 	readFileSync,
 	readdirSync,
 	realpathSync,
@@ -26,7 +27,7 @@ import {
 } from "node:fs";
 import { createServer } from "node:http";
 
-import { homedir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
@@ -3099,6 +3100,119 @@ function rememberQuotaPark({ ip, exitId, parkedUntil, reason, now = Date.now(), 
 }
 
 // ---------------------------------------------------------------------------
+// Rotation history (warp-adoption T3)
+// ---------------------------------------------------------------------------
+// The ledger answers "is this address burnt right now?". This file answers
+// "what did the pool do, and how often did an address come back?": one record
+// per rotation with the exit and egress before and after, how it ended, and the
+// retry-after that caused it. It lives beside the ledger and survives restarts.
+const ROTATION_HISTORY_VERSION = 1;
+const ROTATION_HISTORY_MAX = 200;
+
+/** The rotation history path: `RELAY_ROTATION_HISTORY_PATH` when set, else a
+ *  sibling of the quota ledger, so operators find both where the ledger lives. */
+export function rotationHistoryPath(env = process.env) {
+	const override = String(env.RELAY_ROTATION_HISTORY_PATH ?? "").trim();
+	if (override) return override;
+	return join(dirname(quotaLedgerPath(env)), "pi-free-bridge-warp-rotations.json");
+}
+
+function emptyRotationHistory() {
+	return { version: ROTATION_HISTORY_VERSION, rotations: [] };
+}
+
+/** Pure: the history a file holds. Malformed JSON, another version or a
+ *  non-array read as empty, and nothing here throws. */
+export function parseRotationHistory(text) {
+	let parsed;
+	try {
+		parsed = JSON.parse(typeof text === "string" ? text : "");
+	} catch {
+		return emptyRotationHistory();
+	}
+	if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return emptyRotationHistory();
+	if (parsed.version !== ROTATION_HISTORY_VERSION || !Array.isArray(parsed.rotations))
+		return emptyRotationHistory();
+	const rotations = parsed.rotations.filter(
+		(entry) => entry && typeof entry === "object" && !Array.isArray(entry),
+	);
+	return { version: ROTATION_HISTORY_VERSION, rotations };
+}
+
+/** Pure: append one record and keep the newest `max`. */
+export function appendRotationRecord(history, record, max = ROTATION_HISTORY_MAX) {
+	const source = history && Array.isArray(history.rotations) ? history.rotations : [];
+	return { version: ROTATION_HISTORY_VERSION, rotations: [...source, record].slice(-max) };
+}
+
+/** Pure: how often each egress address was rotated into (`ip_after`), keyed by
+ *  the same canonical key the ledger uses. */
+export function rotationIpUsage(history) {
+	const usage = {};
+	for (const entry of history && Array.isArray(history.rotations) ? history.rotations : []) {
+		if (!entry || typeof entry !== "object") continue;
+		const key = quotaEgressKey(entry.ip_after);
+		if (!key) continue;
+		const at = typeof entry.at === "number" ? entry.at : undefined;
+		const current = usage[key] ?? { rotations: 0, last_at: undefined };
+		current.rotations += 1;
+		if (at !== undefined && (current.last_at === undefined || at > current.last_at)) current.last_at = at;
+		usage[key] = current;
+	}
+	return usage;
+}
+
+// Test runs must never land their rotation history in the operator's HOME.
+// `resetWarpStateForTests` turns isolation on and the first write creates a
+// private temp directory; production leaves it off.
+let rotationHistoryFile;
+let rotationHistoryIsolated = false;
+
+function activeRotationHistoryPath() {
+	const override = String(process.env.RELAY_ROTATION_HISTORY_PATH ?? "").trim();
+	if (override) return override;
+	if (rotationHistoryIsolated) {
+		if (!rotationHistoryFile) {
+			rotationHistoryFile = join(mkdtempSync(join(tmpdir(), "pfb-rotations-")), "rotations.json");
+		}
+		return rotationHistoryFile;
+	}
+	return rotationHistoryPath();
+}
+
+/** Read the history from disk. Missing, unreadable or foreign is empty: this is
+ *  a record of what happened, never a reason to fail a rotation. */
+export function readRotationHistory(path = activeRotationHistoryPath()) {
+	try {
+		return parseRotationHistory(readFileSync(path, "utf8"));
+	} catch {
+		return emptyRotationHistory();
+	}
+}
+
+/** Write the history atomically, best-effort: a read-only HOME logs one line
+ *  and the rotation still stands. */
+export function writeRotationHistory(history, path = activeRotationHistoryPath()) {
+	try {
+		mkdirSync(dirname(path), { recursive: true });
+		const temp = `${path}.tmp`;
+		writeFileSync(temp, JSON.stringify(history));
+		renameSync(temp, path);
+	} catch (err) {
+		const reason = err && err.message ? err.message : String(err);
+		process.stderr.write(`pi-free-bridge relay: could not write the rotation history (${reason})\n`);
+	}
+	return history;
+}
+
+function recordWarpRotation(record) {
+	const path = activeRotationHistoryPath();
+	const history = appendRotationRecord(readRotationHistory(path), record);
+	writeRotationHistory(history, path);
+	return history;
+}
+
+// ---------------------------------------------------------------------------
 // The local park is keyed by the constant "local", not by the address that
 // earned it: the relay never learns its own public IP on the request path. A
 // new address after an ISP change would therefore keep the panel saying parked
@@ -3933,6 +4047,8 @@ export function resetWarpStateForTests() {
 	deliveringWarpStreams = 0;
 	quotaLedger = emptyQuotaLedger();
 	quotaLedgerFile = undefined;
+	rotationHistoryIsolated = true;
+	rotationHistoryFile = undefined;
 	warpExitsProbe = undefined;
 	warpExitsDetailCache = undefined;
 	warpExitLastId = undefined;
@@ -4313,6 +4429,16 @@ async function runWarpRotation(config, client, snapshot, clock) {
 				previousIps,
 				freshExitId: info.freshExitId,
 				beforeIds: exitIds(before),
+			});
+			recordWarpRotation({
+				at: Date.now(),
+				status: judge.rejection ? "rejected" : "ok",
+				...(info.via ? { via: info.via } : {}),
+				...(judge.exitBefore ? { exit_before: judge.exitBefore } : {}),
+				...(info.freshExitId ? { exit_after: info.freshExitId } : {}),
+				...(judge.previousIp ? { ip_before: judge.previousIp } : {}),
+				...(judge.freshIp ? { ip_after: judge.freshIp } : {}),
+				...(judge.rejection ? { error: judge.rejection } : {}),
 			});
 			if (judge.rejection) {
 				logWarpEvent("rotate_rejected", {

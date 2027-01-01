@@ -6091,6 +6091,22 @@ test("freshExitRejection: same IP, burnt /64, and unknown is never a rejection (
 	);
 });
 
+test("rotation history: records parse, append with a cap, and count usage per IP (T3)", () => {
+	assert.deepEqual(relayApi.parseRotationHistory("not json"), { version: 1, rotations: [] });
+	assert.deepEqual(relayApi.parseRotationHistory(JSON.stringify({ version: 2, rotations: [] })), {
+		version: 1,
+		rotations: [],
+	});
+	let history = { version: 1, rotations: [] };
+	history = relayApi.appendRotationRecord(history, { at: 1, ip_after: "198.51.100.9", status: "ok" }, 2);
+	history = relayApi.appendRotationRecord(history, { at: 2, ip_after: "::ffff:203.0.113.7", status: "ok" }, 2);
+	history = relayApi.appendRotationRecord(history, { at: 3, ip_after: "203.0.113.7", status: "rejected" }, 2);
+	assert.equal(history.rotations.length, 2, "the cap keeps only the newest records");
+	assert.deepEqual(relayApi.rotationIpUsage(history), { [V4_A]: { rotations: 2, last_at: 3 } });
+	const round = relayApi.parseRotationHistory(JSON.stringify(history));
+	assert.deepEqual(round, history, "a written history round-trips");
+});
+
 test("quotaPrefix64: the /64 is derived from the address, never asked of the proxy (S5)", () => {
 	assert.equal(quotaPrefix64(V6_A), "2001:0db8:0001:0002::/64");
 	assert.equal(quotaPrefix64("2001:DB8::1"), "2001:0db8:0000:0000::/64", "the padded form is the normalised one");
@@ -10682,4 +10698,76 @@ test("shouldSkipWarpRecycle: only a parked exit plus a clean one spares the rota
 	assert.equal(shouldSkipWarpRecycle(ordered, []), false, "no clean exit to prefer: a fresh address is the way out");
 	assert.equal(shouldSkipWarpRecycle(ordered, ordered.slice(1)), true, "one parked, others clean: the clean exit is the answer");
 	assert.equal(shouldSkipWarpRecycle([ordered[0]], [ordered[0]]), false, "a one-exit pool has nothing to skip to");
+});
+
+// ---------------------------------------------------------------------------
+// warp-adoption T2/T3: a confirmed rotation must be a fresh EGRESS, and it
+// leaves a record beside the ledger.
+// ---------------------------------------------------------------------------
+async function driveRotationWithExits(oldIp, freshIp, run) {
+	const dir = mkdtempSync(join(tmpdir(), "pfb-rot-hist-"));
+	const historyFile = join(dir, "rotations.json");
+	process.env.RELAY_ROTATION_HISTORY_PATH = historyFile;
+	resetWarpStateForTests();
+	setWarpRotationTimingForTests(500, 1);
+	let healthCalls = 0;
+	let recycled = false;
+	const states = [
+		{ recycling: false, exits: ["old (ready, served=0, streams=0)"] },
+		{ recycling: true, exits: ["old (ready, served=0, streams=0)"] },
+		{ recycling: false, exits: ["new (ready, served=0, streams=0)"] },
+	];
+	const fake = installFakeFetch((call) => {
+		if (call.url.endsWith("/health")) return healthJson(states[Math.min(healthCalls++, 2)]);
+		if (call.url.endsWith("/recycle")) {
+			recycled = true;
+			return new Response("", { status: 200 });
+		}
+		if (call.url.endsWith("/exits") && call.method === "GET") {
+			const id = recycled ? "new" : "old";
+			const body = JSON.stringify([
+				{ id, state: "ready", ip: recycled ? freshIp : oldIp, observed_at: Math.floor(Date.now() / 1000) },
+			]);
+			return new Response(body, { status: 200, headers: { "content-type": "application/json" } });
+		}
+		return new Response("", { status: 200 });
+	});
+	try {
+		return await run({ historyFile, fake });
+	} finally {
+		fake.restore();
+		delete process.env.RELAY_ROTATION_HISTORY_PATH;
+		setWarpRotationTimingForTests();
+		rmSync(dir, { recursive: true, force: true });
+	}
+}
+
+test("rotateWarpExit rejects a fresh exit on the same egress and records it (T2, T3)", async () => {
+	await driveRotationWithExits("203.0.113.7", "::ffff:203.0.113.7", async ({ historyFile }) => {
+		const rotated = await rotateWarpExit(WARP_CONFIG, undefined);
+		assert.equal(rotated, false, "a fresh exit id on the same burnt IP is not a fresh egress");
+		const history = relayApi.readRotationHistory(historyFile);
+		assert.equal(history.rotations.length, 1);
+		assert.equal(history.rotations[0].status, "rejected");
+		assert.equal(history.rotations[0].error, "same_ip");
+		assert.equal(history.rotations[0].exit_before, "old");
+		assert.equal(history.rotations[0].exit_after, "new");
+		assert.equal(history.rotations[0].ip_before, "203.0.113.7");
+		assert.equal(history.rotations[0].ip_after, "203.0.113.7");
+	});
+});
+
+test("rotateWarpExit confirms a fresh egress and records ip_before/ip_after (T2, T3)", async () => {
+	await driveRotationWithExits("203.0.113.7", "198.51.100.9", async ({ historyFile }) => {
+		const rotated = await rotateWarpExit(WARP_CONFIG, undefined);
+		assert.equal(rotated, true);
+		const history = relayApi.readRotationHistory(historyFile);
+		assert.equal(history.rotations.length, 1);
+		assert.equal(history.rotations[0].status, "ok");
+		assert.equal(history.rotations[0].ip_before, "203.0.113.7");
+		assert.equal(history.rotations[0].ip_after, "198.51.100.9");
+		assert.equal(history.rotations[0].exit_after, "new");
+		const usage = relayApi.rotationIpUsage(history);
+		assert.equal(usage["198.51.100.9"].rotations, 1);
+	});
 });
