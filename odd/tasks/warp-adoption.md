@@ -116,3 +116,25 @@ null sin rate limit, `capabilities.exits_history === true` top-level,
 `eb4b8af`; la cadena es el PR a abrir por el dueño (no pusheado ni mergeado).
 Docker E2E (Pi + opencode + bridge + warp `41a8246`) queda pendiente de
 coordinación, siempre con timeout.
+
+**L7** — Docker E2E de flujo completo (sesión real) con warp `41a8246`:
+contenedor `warp-e2e` con WARP real (2 exits sanos), bridge `70df6de` en
+contenedor `pi-free-bridge-e2e`, config compartida `listen` apuntando al warp
+remoto (`pfb-warp-e2e:8789`). Pi `-p "Responde unicamente con la palabra: hola"`
+con `crux-alpha-free` respondió `hola` a través de relay → warp → WARP → modelo;
+`/health` del relay mostró `warpMode:on`, `warpProxy` remoto, `warpExits:structured`
+y `warpExitsDetail.usable:2`; `/exits` del warp expuso `enrolled_at`,
+`error_class:""` y `retry_after_seconds` omitido; `capabilities.exits_history:true`
+top-level, `swap_verified:true` y `rekey:true`. `POST /warp/recycle` hizo un swap
+aceptado y el warp actualizó `last_rotation` (`2a09:bac5:3052:323c::501:16` →
+`2a09:bac5:3057:323c::501:59`); el segundo prompt post-rotación volvió a responder
+`hola`. Hallazgos externos del entorno: los exits WARP comparten cuota gratis de
+opencode.ai (429 → park/recycle del relay; registro WARP devuelve 429/1015 con
+`retry_after_seconds`), y el barrido manual con pool sano usa `swap`
+(`rotated:false` en el relay), que actualiza `last_rotation` del warp pero no
+escribe `pi-free-bridge-warp-rotations.json` (el historial del bridge sólo se
+registra en el camino `runWarpRotation`). En Docker también quedaron verdes:
+`go vet ./...`, `go test -count=1 ./...` y build de warp `41a8246`
+(`GOFLAGS=-buildvcs=false` por montaje read-only), container E2E de Pi y de
+opencode (`opencode models` listó 10 modelos y el prompt devolvió `hola`; el
+primer intento de `opencode models` fue intermitente y el reintento pasó).
