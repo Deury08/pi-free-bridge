@@ -865,3 +865,93 @@ test("T5: warpCommandLineMatches checks the binary and config path, and unknown 
 	assert.equal(warp.warpCommandLineMatches(undefined, { bin, configPath: config }), undefined);
 });
 
+test("T5: stopWarpProxy refuses a recorded pid whose command line is not our proxy or config", async () => {
+	const config = warp.warpConfigPath();
+	const bin = "/home/u/warp/warp-minimal";
+	const base = {
+		probe: async () => ({ ok: true }),
+		recorded: () => ({ pid: 4242, bin }),
+		exeOf: () => bin,
+		attempts: 2,
+		sleep: async () => undefined,
+	};
+	let kills = 0;
+	const refusedBinary = await warp.stopWarpProxy({
+		...base,
+		cmdlineOf: async () => ["/usr/bin/python3", "server.py"],
+		kill: () => {
+			kills += 1;
+		},
+	});
+	assert.equal(refusedBinary, "refused");
+	assert.equal(kills, 0, "a recycled pid with another command line is never killed");
+
+	const refusedConfig = await warp.stopWarpProxy({
+		...base,
+		cmdlineOf: async () => [bin, "-config", "/tmp/other-config.json"],
+		kill: () => {
+			kills += 1;
+		},
+	});
+	assert.equal(refusedConfig, "refused");
+	assert.equal(kills, 0, "a different config path is not the proxy we installed");
+});
+
+test("T5: stopWarpProxy kills a matching command line and tolerates an unreadable one", async () => {
+	const config = warp.warpConfigPath();
+	const bin = "/home/u/warp/warp-minimal";
+	for (const cmdlineOf of [
+		async () => [bin, "-config", config],
+		async () => undefined,
+		async () => {
+			throw new Error("no /proc");
+		},
+	]) {
+		let alive = true;
+		const signals = [];
+		const result = await warp.stopWarpProxy({
+			probe: async () => (alive ? { ok: true } : undefined),
+			recorded: () => ({ pid: 4242, bin }),
+			exeOf: () => bin,
+			cmdlineOf,
+			kill: (_pid, signal) => {
+				signals.push(signal);
+				alive = false;
+			},
+			sleep: async () => undefined,
+			attempts: 2,
+		});
+		assert.equal(result, "stopped");
+		assert.deepEqual(signals, ["SIGTERM"]);
+	}
+});
+
+test("T5 preserve: a path mismatch still refuses and an unreadable executable still stops", async () => {
+	const bin = "/home/u/warp/warp-minimal";
+	let kills = 0;
+	const refused = await warp.stopWarpProxy({
+		probe: async () => ({ ok: true }),
+		recorded: () => ({ pid: 4242, bin }),
+		exeOf: () => "/usr/bin/something-else",
+		kill: () => {
+			kills += 1;
+		},
+		sleep: async () => undefined,
+		attempts: 2,
+	});
+	assert.equal(refused, "refused");
+	assert.equal(kills, 0);
+
+	let alive = true;
+	const stopped = await warp.stopWarpProxy({
+		probe: async () => (alive ? { ok: true } : undefined),
+		recorded: () => ({ pid: 4242, bin }),
+		exeOf: () => undefined,
+		kill: () => {
+			alive = false;
+		},
+		sleep: async () => undefined,
+		attempts: 2,
+	});
+	assert.equal(stopped, "stopped");
+});
