@@ -214,6 +214,8 @@ test("T1 S4: egress.now is local when WARP is off or the pool is empty, with the
 			assert.equal(off.egress.local.key, "local");
 			assert.ok(off.egress.local.parkedForMs > 0);
 			assert.deepEqual(off.egress.local.parkedByModel, []);
+			assert.equal(off.relay.localParkedForMs, off.egress.local.parkedForMs);
+			assert.equal(off.relay.gate429?.cause, "egress_parked");
 		} finally {
 			offMock.restore();
 		}
@@ -230,6 +232,8 @@ test("T1 S4: egress.now is local when WARP is off or the pool is empty, with the
 			assert.equal(empty.egress.now.kind, "local", "no exits means no WARP egress to report");
 			assert.equal(empty.egress.now.parked, false, "an unparked local egress is clearly not parked");
 			assert.equal(empty.egress.now.parkedForMs, 0);
+			assert.equal(empty.relay.localParkedForMs, 0);
+			assert.notEqual(empty.relay.gate429?.cause, "egress_parked");
 		} finally {
 			emptyMock.restore();
 		}

@@ -494,6 +494,33 @@ test("the panel renders the local egress IP escaped with its checked age", () =>
 	assert.doesNotMatch(hostile, /<img src=x>/);
 });
 
+test("the panel has no telemetry wording and shows the real local IP even when active egress is warp", () => {
+	const checked = Date.now() - 120_000;
+	const html = renderPanel({
+		...state(),
+		egress: {
+			local: { key: "local", ip: "198.51.100.42", ipCheckedAt: checked, parkedForMs: 300_000, parkedByModel: [] },
+			now: { kind: "warp", exitId: "warp-a", ip: "2a09:bac5:3057:aa::11:1eb", parked: false, parkedForMs: 0 },
+		},
+	});
+	assert.doesNotMatch(html, /telemetr[ií]a/i, "panel header must not claim telemetry");
+	assert.match(html, /estado en vivo/);
+	assert.match(html, /IP local/);
+	assert.match(html, /198\.51\.100\.42/);
+	assert.match(html, /estado local/);
+	assert.match(html, /parkeada 5 min/);
+	assert.match(html, /IP local comprobada/);
+	assert.match(html, /hace 2 min/);
+	const hostile = renderPanel({
+		...state(),
+		egress: {
+			local: { key: "local", ip: "<img src=y>", ipCheckedAt: checked, parkedForMs: 0, parkedByModel: [] },
+			now: { kind: "warp", exitId: "warp-a", ip: "2a09:bac5:3057:aa::11:1eb", parked: false, parkedForMs: 0 },
+		},
+	});
+	assert.doesNotMatch(hostile, /<img src=y>/);
+});
+
 test("S2: the tuning controls are visible inputs with clear labels, styled like the console", () => {
 	const html = renderPanel({
 		...state(),

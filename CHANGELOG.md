@@ -4,6 +4,10 @@
 > `pi install` pulls this repository directly from `master`, so binary releases
 > were no longer needed). Content is verbatim from the GitHub release bodies.
 
+## 0.9.3
+
+- **IP local real en el panel y sin texto de telemetría**: `Egress actual` muestra `IP local`, `estado local` y `IP local comprobada` también cuando el tráfico sale por WARP; `relay.gate429` y `relay.localParkedForMs` usan el mismo `localParkedForMs` (memoria + ledger) que `egress.local` para no mostrar la IP local como libre si está parkeada en el ledger; el encabezado cambia «telemetría en vivo» por «estado en vivo».
+
 ## 0.9.2
 
 - **Watchdog encendido por defecto y panel completo**: el watchdog de salidas ahora viene activo salvo `"watchdog": false` o `enabled: false`; el panel expone el intervalo (`watchdog-interval`, `1..86400` s) y el modelo del watchdog, el modo de hilo (`wireMode` `v1`/`v2` vía `POST /panel/wire-mode`), el modo/reparto WARP, el tope de salidas, el pool del proxy y la política de reemplazo. La consola se reorganiza en Estado y egress, Configuración por tarjetas, Actividad y Modelos, manteniendo accesibilidad y breakpoints 1100/900/700/380.

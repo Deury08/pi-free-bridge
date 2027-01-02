@@ -222,7 +222,7 @@ devuelve el session id efectivo y de dónde salió, además de versión, modo WA
 tope de salidas, contadores de la escalera y `refill`:
 
 ```json
-{"service":"pi-free-bridge-relay","ok":true,"version":"0.9.2","sessionId":"ses_…","sessionSource":"opencode.db","warpMode":"auto","warpMaxExits":4}
+{"service":"pi-free-bridge-relay","ok":true,"version":"0.9.3","sessionId":"ses_…","sessionSource":"opencode.db","warpMode":"auto","warpMaxExits":4}
 ```
 
 `sessionSource` dice de dónde salió: `env`, `config`, `pi-harvest`, `service`,

@@ -6594,9 +6594,9 @@ export function panelDeps(config) {
 					gate429: classifyGate429({
 						sessionSource: config.sessionSource,
 						warp429Streak,
-						parkedSeconds: Math.ceil(parkedForMs / 1000),
+						parkedSeconds: Math.ceil(localParkedForMs / 1000),
 					}),
-					localParkedForMs: parkedForMs,
+					localParkedForMs,
 				},
 				warp: {
 					port: warpPort,
