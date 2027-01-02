@@ -860,8 +860,9 @@ export function renderPanel(state = {}) {
 			setHtml(host, '<p class="hint">sin datos</p>');
 			return;
 		}
-		const checkedAt = Number(now.ipCheckedAt);
+		const checkedAt = typeof now.ipCheckedAt === "number" && Number.isFinite(now.ipCheckedAt) ? now.ipCheckedAt : NaN;
 		const checkedText = Number.isFinite(checkedAt) ? "hace " + winText(Math.max(0, Date.now() - checkedAt)) : "—";
+		const localCheckedAt = local && typeof local === "object" && typeof local.ipCheckedAt === "number" && Number.isFinite(local.ipCheckedAt) ? local.ipCheckedAt : NaN;
 		const rows = now.kind === "warp"
 			? [
 				["salida actual", now.exitId ?? "—"],
@@ -877,8 +878,8 @@ export function renderPanel(state = {}) {
 						],
 						[
 							"IP local comprobada",
-							Number.isFinite(Number(local.ipCheckedAt))
-								? "hace " + winText(Math.max(0, Date.now() - Number(local.ipCheckedAt)))
+							Number.isFinite(localCheckedAt)
+								? "hace " + winText(Math.max(0, Date.now() - localCheckedAt))
 								: "—",
 						],
 					]
